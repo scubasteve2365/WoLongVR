@@ -1,12 +1,12 @@
 # Wo Long VR: handoff
 
-Updated 2026-11-20 evening. Phase 1, build 1 nearly ready (not handed off). Read `HOOK_MAP.md`, then `RE_NOTES.md`.
+Updated 2026-11-20 evening. Phase 1. Build 1 on RigA (deployed 2026-11-20 13:48, xinput1_4.dll sha256 58a9a2401d6c55f806038e292c519693c52b94c68f2406b389d079360f114dbc, commit on main), HUD still in the eyes. Read `HOOK_MAP.md`, then `RE_NOTES.md`.
 
 ## Where things stand
 - 2026-11-20 evening: render twice (one tick drawn once per eye) runs in VR on RigB at 3432x2984 per eye, 72 Hz, speed 1.000, stereo by script OK, mod menu in the headset. HUD still in the eye pictures (split crashed, back to Fable). Steve's decisions: held pass as fallback only (render twice is better), DOF, lens flare and camera shake off. See RE_NOTES.md.
 - Signature check passes (55 of 55 static, all live hooks found once in the running game).
 - Feasibility probe (`mod\`, builds to `build\xinput1_4.dll`, last sha256 `ee2b78d6240e6876df0a46d461303d320fa417d862d5fa090554b69229354b54`, lab only, flat, no OpenXR): camera moved per eye (verified by script), game speed holds at 72 (flat), held second pass timing works at 144 frames, spare camera slot does not draw.
-- Nothing has gone to RigA.
+- Build 1 handed to RigA 2026-11-20 (files: xinput1_4.dll, openxr_loader.dll, fonts\EBGaramond.ttf). Steve agreed to test it with the HUD in the eyes; the HUD fix stays in the build thread, no more Fable passes on it (Steve, 2026-11-20).
 - RigB game settings: Custom, Borderless 1920x1080, VSync off, AO, SSR, motion blur, chromatic aberration, film grain, DOF, lens flare off, DLSS Balanced, the rest Standard, volumetric clouds Low. Saves backed up in `C:\VRLab\backup\WoLongVR_saves_2026-11-20`.
 
 ## Open questions
