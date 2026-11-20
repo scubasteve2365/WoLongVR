@@ -1,0 +1,229 @@
+# Wo Long VR: hook map (Phase 1)
+
+**The mod must scan these signatures only after SteamStub has decrypted `.text` (for example on the first D3D12 device or first Present), never in `DllMain`.**
+
+Written by the one-time reversing pass, 2026-11-20. Static reading only: the game was not launched, nothing in the game folder was changed, no mod code was written. Phase 1 hooks only.
+
+## The exe this map was written against
+
+| Item | Value |
+|---|---|
+| File | `D:\SteamLibrary\steamapps\common\WoLongFallenDynasty\WoLong.exe` on RigB |
+| FileVersion | 1.0.26.0 (matches the brief) |
+| sha256, original | `43600c45ced5ca7e26f717a16dc2643105bb4132d89be2d20eb1205359e16fbb` (matches the brief) |
+| Size, PE timestamp | 56,524,256 bytes, 1775749265 (2026-04-09) |
+| Steam build | 22723098 (from the brief, not re-read) |
+| DRM | SteamStub variant 3.1 x64 (`.bind` section, `.text` encrypted on disk) |
+| Analysis copy | `C:\VRLab\games\WoLongVR\re\WoLong_1.0.26.0_decrypted.analysis.bin` on RigB, made with Steamless 3.1.0.5 (`Steamless.CLI.exe --keepbind`) from a copy of the exe |
+| sha256, analysis copy | `0cf28212c2fbd8fbf645eec3cb6162cd3684bb15c9d065c84ce58423a62981a2` |
+| Image base | 0x140000000. Addresses below are `exe+offset` (RVA) |
+
+The analysis copy is for reading only: never run it, never ship it, never put it in the game folder or the repo (`re/` is in `.gitignore`).
+
+**Further protection: none found.** With the code readable: `.text` entropy is 6.3, 97 percent of it is covered by normal function records, there are 9,206 RTTI class names, and there are no Denuvo, VMProtect, Themida, Arxan, EasyAntiCheat or BattlEye strings or sections. The only executable sections are `.text` and `.bind` (the stub).
+
+## How to read the signatures
+
+- Every pattern matches exactly once in the executable sections of the analysis copy (`tools\sigcheck.py`, 55 of 55 rows). `??` is a wildcard: every 4-byte displacement, 4-byte immediate and call or jump distance is wildcarded.
+- No pattern starts on a function's first bytes. A function is found either from a **call site** (take the call's target and check it) or from a pattern **inside the body** (function start = match minus the delta given). Where both exist they must agree.
+- "disp32 resolves to" means: read the 4-byte displacement at that offset; the address is the end of that instruction plus the displacement.
+- Classes named with RTTI can also be found by their type name (`.?AV...@@`): sigcheck prints 7 vtable slots found that way. The engine's own objects (camera object, 3D view, post effect parameters) have **no RTTI**.
+- Signatures were only checked on the Steam build 1.0.26.0. Other stores are untested.
+
+## The frame, in order
+
+1. `FRAME_SYNC`: app frame setup (rate, dt, pause), then the engine sync: the frame limiter loop and the engine dt.
+2. `TICK_FIXED_DT` (PreUpdate worker): game dt = 1 / target rate. Game update tasks run.
+3. `VIEW_BEGIN`: for each camera slot, read the game camera (`CAMOBJ_FILL`), build the frame camera record (`FRAMECAM_CTOR`, with the culling frustum from `FRUSTUM_BUILD`) and store it (`FRAMECAM_SLOT_STORE`).
+4. 3D view task nodes register lights and scene objects against the frame camera's frustum (`CULL_LIGHT`, `CULL_VIEWTASK`).
+5. `FRAME_KICK`: the view is committed and the render job starts. Render nodes copy the frame camera (`CAM_COPY`, `VIEWSETTING_RN`) and draw. DLSS is evaluated through Streamline (`SL_EVALUATE_DLSS`).
+6. `RENDER_END` (message pump), then `PRESENT`.
+
+## The camera record
+
+`CKIDSCamera` (derived from `ktgl::CCamera`), used for the game camera's copy and, grown to 0x2a20 bytes, for the frame camera record.
+
+| Offset | What |
+|---|---|
+| +0x00 | vtable (exe+2159258 `CKIDSCamera`, base exe+2906c40 `ktgl::CCamera`) |
+| +0x10, +0x20, +0x30 | eye position, target position, up (4 floats each) |
+| +0x40 | view matrix as built (look-at) |
+| +0x80 | view matrix used (rolled by +0x150), world to view |
+| +0xc0 | projection matrix, view to clip |
+| +0x100 | world to clip (view times projection) |
+| +0x140, +0x144 | near, far |
+| +0x148, +0x14c | FOV in radians, aspect |
+| +0x150, +0x154 | roll, orthographic size |
+| +0x158 | flags: bit 0 orthographic, bit 1 near and far swapped |
+| +0x160, +0x161 | view needs rebuild, projection needs rebuild |
+| +0x170 and up | engine extras carried from the previous frame (exe+1a03370) |
+| +0x1d40, +0x1d44 | render scale x, y |
+| +0x25d0 | frame record only: culling frustum (6 planes, then sign bytes at +0x60) |
+
+Matrix layout (row or column major, handedness) was **not verified**: log one frame before changing anything.
+
+View data (3D view object +0x3ca0): +0x18 frame allocator, +0x150 array of 32 frame camera pointers, +0x280 view settings, +0xe60 mask of active cameras.
+
+## 1 and 2. Camera and projection
+
+| Name | What it does | Address | Signature | Found by | Proven or assumed |
+|---|---|---|---|---|---|
+| `FRAMECAM_CTOR.call` | **Main camera hook (the mod can't work without it).** Constructor of the frame camera record. Once per active camera slot per frame, the 3D view's begin step (`VIEW_BEGIN`) calls it with `rcx` = new 0x2a20 byte record, `rdx` = frame allocator, `r8` = source camera (a `CKIDSCamera` on the caller's stack, just filled from the game's camera object). It copies the source camera into the record and builds the culling frustum from the source's world-to-clip matrix. Changing the source camera (`r8`) before the call changes what this frame culls and draws. | match exe+19fb8dc; call at match+0xe goes to exe+1bc3ca0 | `4C 8D 85 ?? ?? ?? ?? 48 8D 57 18 48 8B C8 E8 ?? ?? ?? ?? 4C 8B E0` | Data flow: `CKatanaViewSettingRenderNode` copies its camera from view data +0x150[slot]; the only writer of that slot is `FRAMECAM_SLOT_STORE`, which stores this constructor's result | Proven statically: single caller, argument order, copy of the source (leaf copy at exe+1bbe4b0), frustum built from source +0x100. **Assumed:** that no later step overwrites the record's matrices before the render nodes read them (a jitter step at exe+1bbbc40 calls `CAM_UPDATE` on a frame camera and rebuilds the frustum). Check with a zero-difference control first. |
+| `FRAMECAM_CTOR.body` | Second signature for the same hook, inside the constructor right after the base copy (where it starts filling record +0x25d0). | match exe+1bc3cd6; function start exe+1bc3ca0 (match minus 0x36) | `0F 28 44 24 20 4C 8D B3 ?? ?? ?? ?? 0F 28 4C 24 30` | Same function, different bytes | Proven: same function (sigcheck resolves the same start) |
+| `FRAMECAM_SLOT_STORE` | Where the finished frame camera record is stored: `mov [viewdata + slot*8 + 0x150], r12` at match+8. Slot 0 is the first camera; view data +0xe60 is the bit mask of active slots (up to 32). | match exe+19fb97f | `09 5D A0 8B 45 80 8B D0 4C 89 A4 C7` | Follows `FRAMECAM_CTOR.call` in the same function | Proven statically. That slot 0 is the gameplay camera is **assumed** |
+| `VIEW_BEGIN.call` | The 3D view's begin-of-frame step (exe+19f8f60), called from a 3D view task node (exe+19272d0). For each camera slot it asks the camera object for its camera, builds the frame camera record and stores it. | match exe+19273d6; call at match+0x14 goes to exe+19f8f60 | `48 8D 44 24 40 48 89 44 24 28 8B 87 ?? ?? ?? ?? 89 44 24 20 E8` | Caller of `FRAMECAM_CTOR` | Proven statically: one caller. Which task node class owns exe+19272d0 is not known (the engine's own objects carry no RTTI) |
+| `CAMOBJ_FILL.site` | The call that reads the game's camera: `call [rax+0x420]` at match+0x16 on the camera object (`r12`), filling the source `CKIDSCamera` at `[rbp+0x120]`. This is the record the game camera lives in, as the renderer sees it. | match exe+19f91b7 | `4D 8B 60 20 4C 89 65 C0 49 8B 04 24 48 8D 95` | First virtual call on each camera slot inside `VIEW_BEGIN` | Proven: call shape. **Not found:** the function behind vtable +0x420 (no RTTI on engine objects), so hook the call site or `FRAMECAM_CTOR`, not the callee |
+| `CAM_UPDATE.call` | `ktgl::CCamera::Update(cam, bool forceView, bool forceProj)` (exe+169b530). Builds the view matrix from eye, target and up (+0x10, +0x20, +0x30) when the view flag (+0x160) or forceView is set, the projection when the projection flag (+0x161) or forceProj is set, then world-to-clip (+0x100) = view times projection. 39 call sites in 34 functions. | match exe+19f9848; call at match+0xc goes to exe+169b530 | `41 B0 01 33 D2 48 8D 8D ?? ?? ?? ?? E8 ?? ?? ?? ?? F3 0F 10 85` | WoLongFix's FOV pattern sits in the projection step this calls; RTTI vtables `ktgl::CCamera` (exe+2906c40) and `kids::impl_ktgl::CKIDSCamera` (exe+2159258) | Proven statically (read in full) |
+| `CAM_UPDATE.body` | Second signature inside `CAM_UPDATE` (the eye, target, up load). | match exe+169b562; function start exe+169b530 (match minus 0x32) | `0F 10 41 10 0F 10 51 30 0F 28 C8 0F 5C 49 20` | Same function | Proven |
+| `VIEW_LOOKAT.call` | The look-at view builder (exe+169bd50) as called from `CAM_UPDATE`: view matrix goes to camera +0x40, then to +0x80 (rolled by +0x150 when it is not 0). | match exe+169b562; call at match+0x16 goes to exe+169bd50 | `0F 10 41 10 0F 10 51 30 0F 28 C8 0F 5C 49 20 C6 81 ?? ?? ?? ?? 00 E8` | Inside `CAM_UPDATE` | Proven statically. 21 call sites in 19 functions use the same builder |
+| `PROJ_UPDATE.call` | **Projection builder.** exe+169b680 `(cam)`: writes the projection matrix at camera +0xc0 from near +0x140, far +0x144, vertical FOV in radians +0x148, aspect +0x14c and flags +0x158 (bit 0 = orthographic branch, bit 1 = near and far swapped). 15 call sites in 13 functions. | match exe+169b5e8; call at match+0xa goes to exe+169b680 | `48 8B CF C6 87 ?? ?? ?? ?? 00 E8 ?? ?? ?? ?? 48 8B DE 0F 10 03` | WoLongFix "FOV: Global" pattern matches inside it at exe+169b809 (xmm1 = FOV, xmm2 = aspect there) | Proven statically (read in full). That +0x148 is the vertical FOV is taken from WoLongFix's maths, **assumed** |
+| `PROJ_UPDATE.body` | Second signature inside the projection builder (start of the perspective branch; WoLongFix's hook point is match+0x25). | match exe+169b7e4; function start exe+169b680 (match minus 0x164) | `8B 83 ?? ?? ?? ?? 48 81 C1 ?? ?? ?? ?? F3 0F 10 05 ?? ?? ?? ?? F3 0F 10 93` | Same function | Proven |
+| `PROJ_PERSP.call` | The perspective matrix maker (exe+169ba00): `rcx` = out matrix (camera +0xc0), xmm1 = FOV, xmm2 = aspect, xmm3 and `[rsp+0x20]` = near and far (order by flag bit 1), `[rsp+0x28]` = 2, `[rsp+0x30]` = 1.0. Symmetric only: an off-centre eye projection must be written over its output. | match exe+169b81d; call at match+0x16 goes to exe+169ba00 | `F3 0F 10 83 ?? ?? ?? ?? F3 0F 10 9B ?? ?? ?? ?? F3 0F 11 44 24 20 E8 ?? ?? ?? ?? 48 83 C4 50 5B C3 F3 0F 10 83` | Called from both ends of `PROJ_UPDATE` | Proven: 4 call sites (2 here, exe+1772fed, exe+18f121f). Depth convention (reversed Z or not) **not verified** |
+| `FRUSTUM_BUILD.call` | **Culling.** Frustum builder exe+1656770 `(rcx = frustum out, rdx = world-to-clip matrix, r8b = flag bit 1)`. This call is inside `FRAMECAM_CTOR` and fills frame camera +0x25d0 (6 planes, 0x60 bytes, then sign bytes) from the source camera +0x100. For stereo the culling frustum must cover both eyes: pass a widened matrix here. | match exe+1bc4198; call at match+0x15 goes to exe+1656770 | `44 8B 82 ?? ?? ?? ?? 48 81 C2 ?? ?? ?? ?? 41 D1 E8 41 80 E0 01 E8 ?? ?? ?? ?? 44 8B 9C 24` | Last call in `FRAMECAM_CTOR`; `rdx` = source +0x100, `r8d` = source +0x158 shifted | Proven statically. 20 call sites in 19 functions build other frustums (list below) |
+| `FRUSTUM_BUILD.body` | Second signature inside the frustum builder. | match exe+165677e; function start exe+1656770 (match minus 0xe) | `0F 57 C0 0F 2F 03 0F 97 C0 88 43 60 0F 2F 43 04` | Same function | Proven |
+| `CULL_VIEWTASK.read` | Reader, **culling**: a 3D view task (exe+1927870) copies frame camera +0x25d0..+0x264f and tests scene objects against it. | match exe+1927956; function start exe+1927870 (match minus 0xe6) | `0F 28 80 ?? ?? ?? ?? 0F 29 45 D0 0F 28 88 ?? ?? ?? ?? 0F 29 4D E0` | Reads view data +0x150[0] then +0x25d0 | Proven statically (read in full) |
+| `CULL_LIGHT.read` | Reader, **culling**: light registration (exe+1a00350) tests each light cone against frame camera +0x25d0 for every active camera slot. | match exe+1a00783; function start exe+1a00350 (match minus 0x433) | `48 8D 97 ?? ?? ?? ?? 8B 45 90 85 C0 74 05 83 F8 03` | `lea rdx, [framecam+0x25d0]` then the cone test exe+1652350 | Proven statically |
+| `CAM_COPY.call` | Reader, **drawing**: the camera record copy (exe+d3130, `rcx` = dest, `rdx` = source). Render nodes copy the frame camera to their stack with it before drawing: 128 call sites in 117 functions. This match is the copy inside `CKatanaViewSettingRenderNode::Execute`. | match exe+b49f4; call at match+0x8 goes to exe+d3130 | `48 8B D3 48 8D 4C 24 30 E8 ?? ?? ?? ?? F3 0F 10 1D` | Copies the whole record field by field | Proven for the two readers opened (`VIEWSETTING_RN`, its base exe+198e740). The other 115 are **assumed** to be drawing passes from their place in the render node code (exe+1990d70 to exe+1d0e540) |
+| `VIEWSETTING_RN.body` | Reader, **drawing**: `CKatanaViewSettingRenderNode::Execute(node, engine, viewIndex, viewData)` (exe+b48e0). Picks the camera slot (`((node+0x58c) >> 24 & 0x7f)` plus engine object +0x5c4), copies it, passes the copy to a game callback (exe+dea8e0) and runs the engine's view setup (exe+198e740). Camera +0x1d40 and +0x1d44 are render scale factors. | match exe+b4934; function start exe+b48e0 (match minus 0x54) | `48 8B 82 ?? ?? ?? ?? 33 DB 48 85 C0 74 0C 8B 80` | RTTI class name; vtable exe+2159290 slot 1 (sigcheck row `RTTI.ViewSettingRN.slot1`) | Proven statically |
+| `CAMDATA_MGR.site` | Game side camera data: global pointer to `CCameraDataManager` (exe+31165e8). From WoLongFix: `[mgr+0x70]` = free camera data with FOV in degrees at +0x38 (default 50), `[mgr+0x80]` = lock-on camera data with FOV at +0x34. | match exe+f32f8; disp32 at match+0x3 resolves to exe+31165e8 | `48 8B 05 ?? ?? ?? ?? 48 8B 48 20 48 8B 40 18 48 3B C1 74 16 0F 1F 40 00 48 8B 10 80 7A 2C 00 74 71` | WoLongFix "CameraDataManager" pattern matches at match+7; RTTI name `CCameraDataManager` | Pattern confirmed (1 match). Offsets +0x70, +0x38, +0x80, +0x34 are WoLongFix's, **not checked by me** |
+
+**Stereo notes for the build agent (leads, not proven):** the source camera at `FRAMECAM_CTOR` is the one place where a changed view and projection reach both culling and every drawing pass. A projection written straight into +0xc0 is lost if anything calls `CAM_UPDATE` with the projection flag on that record afterwards, so count calls to `PROJ_UPDATE` per frame for the frame camera before relying on it. The view data holds up to 32 camera slots per view and a mask, and the view setting render node picks its slot by index: whether a second slot can carry the second eye in the same tick is not known. The previous frame's camera is also read in `VIEW_BEGIN` (second `call [..+0x420]` at exe+19f9816, into `[rbp+0x26f0]`) for motion vectors.
+
+### Other readers of the projection and camera, by kind
+
+| Group | Kind | Functions (exe+) |
+|---|---|---|
+| Callers of `PROJ_UPDATE` (13 functions, 15 call sites) | Rebuild a projection. `169b530` is `CAM_UPDATE`. The rest are other cameras or passes: **not classified** | exe+e22be0, exe+13742b0, exe+169b530, exe+16ed5d0, exe+1a291c0, exe+1bf1880, exe+1c7da20, exe+1cdf460, exe+1d75180, exe+1d77200, exe+1d7e7e0, exe+1d7ec10, exe+1d80ae0 |
+| Callers of `PROJ_PERSP` | Build a perspective matrix directly: **not classified** | exe+169b680, exe+1772d70, exe+18f1020 |
+| Callers of `FRUSTUM_BUILD` (19 functions) | **Culling** (they build planes from a world-to-clip matrix). `1bc3ca0` is the frame camera. `1bbbc40` rebuilds the frame camera's frustum after a jitter update. Others are shadow, reflection or probe views: not opened | exe+e7060, exe+f39f0, exe+e22be0, exe+e2bf90, exe+15aeed0, exe+16b8300, exe+16d6210, exe+16fe390, exe+1a10d00, exe+1abfa20, exe+1b6d060, exe+1bbbc40, exe+1bc3ca0, exe+1be4520, exe+1c30b80, exe+1c6c5d0, exe+1d75180, exe+1d77200, exe+1d7b200 |
+| Callers of `CAM_UPDATE` (34 functions) | Rebuild a camera copy's matrices. Mostly render nodes working on their own copy (**drawing**, assumed) | exe+6da4e0, exe+13742b0, exe+15aa690, exe+1607530, exe+16d6210, exe+16fc090, exe+16fc7e0, exe+16fd7b0, exe+1869160, exe+1869520, exe+18827e0, exe+1883170, exe+1952510, exe+19f8f60, exe+1a832e0, exe+1ac74c0, exe+1bbbc40, exe+1bbc960, exe+1bc9350, exe+1bd1bd0, exe+1be54a0, exe+1be65b0, exe+1bec850, exe+1bed900, exe+1bee390, exe+1bf0c00, exe+1bf91b0, exe+1c04ed0, exe+1c05370, exe+1c0e9a0, exe+1c0f1a0, exe+1c1af00, exe+1c36740, exe+1d7b200 |
+| Callers of `CAM_COPY` (117 functions) | **Drawing** (assumed for all but the two opened): each takes its own copy of the frame camera | first exe+b48e0, last exe+1d0e540; full list from the call scan of exe+d3130 |
+| Readers of frame camera +0x25d0 planes | **Culling** | 1927870, 1a00350, 1a0fae0, 1a10360, 1b6bae0, 1b6c280, 1b7a730, 1b7af30, 1b7d6d0, 1ba1c70, 1ba2470, 1c2d690, 1c2fd10, 1c36e60, 1c38bf0, 1c80470, 1c85af0 to 1c97250 (14 functions) |
+
+Direct readers of camera +0xc0 or +0x100 through a plain pointer can't be listed by static search (the offsets are too common). The counters in the first build are the check.
+
+## 3. Render path
+
+| Name | What it does | Address | Signature | Found by | Proven or assumed |
+|---|---|---|---|---|---|
+| `PRESENT.call` | **Present (the mod can't work without it).** Renderer vtable slot 30 (exe+19ed8e0, profiler label "Present") calls the device's present function exe+16287c0 `(rcx = CDX12GraphicsDevice)`. Once per frame. | match exe+19ed933; call at match+0x16 goes to exe+16287c0 | `48 8B 5E 18 48 8D 8E ?? ?? ?? ?? 4C 8B C6 E8 ?? ?? ?? ?? 48 8B CB E8` | String "Present"; RTTI `CDX12KatanaRenderer` slot 30 (sigcheck row `RTTI.Renderer.slot30`); vsync field reader | Proven statically |
+| `PRESENT.body` | Second signature, inside the device present function: `mov edx, [device+0x28cc]` (sync interval). At match+0x36 is `call [rax+0x40]` = `IDXGISwapChain::Present(rcx = [device+0x28f8], edx = sync interval, r8d = flags from device+0x28a0)`. | match exe+1628a5e; function start exe+16287c0 (match minus 0x29e) | `8B 97 ?? ?? ?? ?? 48 85 ED 0F B6 C3 8B CE 0F 45 C8` | The option code writes device +0x28cc from the vsync option (`OPT_VSYNC.present`) | Proven statically. If device +0x28a8 is not null, that swap chain is presented instead: purpose **not known** |
+| `SWAPCHAIN_CREATE.call` | **Swap chain creation.** Device function exe+161ed20 `(device, modeDesc, windowDesc)`, called from the device reset exe+161d5b0 (which the app's reset exe+f33a0 calls on start and on every resolution or display mode change). | match exe+161d991; call at match+0xc goes to exe+161ed20 | `4C 8D 45 90 49 8B CF 48 8D 54 24 60 E8` | Writer of device +0x28f8 | Proven statically: one caller |
+| `SWAPCHAIN_CREATE.body` | Second signature inside it: at match+0xa `call [rax+0x50]` = `IDXGIFactory::CreateSwapChain(factory, [device+0x28f0] command queue, desc on stack, out device+0x28f8)`. The factory comes from the exe's own import `dxgi!CreateDXGIFactory1`. A retry with another format follows on failure, then `MakeWindowAssociation(hwnd, 3)`. | match exe+161ee82; function start exe+161ed20 (match minus 0x162) | `8B 47 3C 89 44 24 70 48 8B 01 FF 50 50 85 C0` | Imports: `CreateDXGIFactory1` (IAT exe+20c89a8), `DwmGetCompositionTimingInfo` | Proven statically. Swap chain is later used as `IDXGISwapChain3` (vtable +0x130) |
+| `FRAME_KICK.body` | Where the frame's render is kicked: `CKatanaEndRegisterPrimitive3DViewTaskNode::Execute` (exe+b4040). Waits while a device reset is running (app +0x470), then runs the view's commit to the renderer (exe+19fc910) and starts the render job (`[x+0x20]->vtable+8`, handle kept at engine +0x118). Once per frame, after culling. | match exe+b4160; function start exe+b4040 (match minus 0x120) | `49 8B 46 08 33 D2 48 8B 58 10 49 8B 47 18` | RTTI class name; vtable slot 1 (sigcheck row `RTTI.FrameKickNode.slot1`) | Proven: what it calls. **Assumed:** that this is the only kick per frame and which thread runs the render nodes |
+| `FRAME_SYNC.call` | Start of frame: `CKatanaFrameSyncTaskNode::Execute` (exe+b4490) calls the app's frame setup (`FRAME_SETUP`, exe+e6170) and then the engine frame sync (exe+1956a70), which holds the frame limiter and the time step. | match exe+b44db; call at match+0x15 goes to exe+e6170 | `48 8B 8D ?? ?? ?? ?? 4C 8B 70 20 4D 8B CE 48 8B 89 ?? ?? ?? ?? E8` | RTTI class name; vtable slot 1 (sigcheck row `RTTI.FrameSyncNode.slot1`); profiler label "Sync" | Proven statically |
+| `RENDER_END.body` | End of render, renderer vtable slot 29 (exe+dbd90, label "EndRenderNode"): pumps Windows messages (`PeekMessageA`, `TranslateMessage`, `DispatchMessageA`), then finishes the render (exe+19ed6f0). Slot 30 (Present) follows. | match exe+dbe2b; function start exe+dbd90 (match minus 0x9b) | `FF 15 ?? ?? ?? ?? 85 C0 75 BB 48 8B CF E8 ?? ?? ?? ?? 80 BB ?? ?? ?? ?? 00` | String "EndRenderNode"; RTTI `CDX12KatanaRenderer` slot 29 | Proven statically. So the window thread is the thread that ends the frame |
+| `SL_LOAD` | **Streamline.** The exe does not import `sl.interposer.dll`: it loads it here with `LoadLibraryW` (exe+1410ed0) and looks up 17 functions by name into a wrapper object (+0x4f0 `slInit` ... +0x570 `slSetD3DDevice`). | match exe+1410fac; disp32 at match+0x3 resolves to exe+28f99a8 | `48 8D 0D ?? ?? ?? ?? FF 15 ?? ?? ?? ?? 48 8B D8 48 85 C0 0F 84` | Wide string "sl.interposer.dll"; ANSI names "slInit" etc. | Proven statically |
+| `SL_SET_D3D_DEVICE.site` | The game hands its own D3D12 device to Streamline (`slSetD3DDevice`, call at match+0x10). `slUpgradeInterface` is looked up but never called from the wrapper (exe+140b000 to exe+1413000): the device and the swap chain the game uses are the real ones, not Streamline proxies. | match exe+140d15f | `80 78 01 01 75 1A 48 8B 80 ?? ?? ?? ?? 48 8B CF` | Search of every use of wrapper +0x548 and +0x570 | Proven for the wrapper code. A call from elsewhere through a copied pointer is not ruled out: **assumed** none |
+| `SL_EVALUATE_DLSS.site` | DLSS runs here: exe+140ed60 sets the constants (`SL_SET_CONSTANTS`) and calls `slEvaluateFeature` (through `r10`, call at exe+140ef9e) under a lock. | match exe+140ef4b; function start exe+140ed60 (match minus 0x1eb) | `0F 10 80 ?? ?? ?? ?? 4C 8B 90 ?? ?? ?? ?? 48 8D 54 24 30 0F 10 88` | String "slEvaluateFeature_DLSS" | Proven statically |
+| `SL_SET_CONSTANTS.site` | Reader, **drawing**: exe+1411680 calls `slSetConstants` (camera matrices, jitter and motion vector scale for DLSS). The wrapper keeps its own camera copy (made at exe+140d2f0). | match exe+1411733; function start exe+1411680 (match minus 0xb3) | `48 8B 86 ?? ?? ?? ?? 4C 8D 86 ?? ?? ?? ?? 48 8B 96 ?? ?? ?? ?? 48 8B CB` | String "slSetConstants" | Call proven. Which camera fields go into the constants was **not read** |
+| `SL_SET_TAG.site` | Resource tagging for DLSS and NIS (`slSetTag`, exe+140e9c0). | match exe+140ec7c; function start exe+140e9c0 (match minus 0x2bc) | `0F 28 45 D0 48 8D 8A ?? ?? ?? ?? 48 8B 82 ?? ?? ?? ?? 45 8D 42 02` | String "slSetTag_dlss_nis" | Proven: call shape only |
+
+**How Streamline sits in the path:** it is loaded by name at run time and used only through explicit calls (`slSetD3DDevice`, `slSetTag`, `slSetConstants`, `slEvaluateFeature`, Reflex markers). The game creates its factory with the real `dxgi.dll` import and presents on the real swap chain, so a hook on the DXGI swap chain's Present sees the game's own call. Features asked for: DLSS, NIS and Reflex (`slIsFeatureSupported_DLSS`, `_NIS`, `_REFLEX`). **No DLSS frame generation code was found in the exe**: no `slDLSSG*` name, no frame generation option, and no proxy swap chain. The `sl.dlss_g.dll` and `nvngx_dlssg.dll` files in the game folder look unused (assumed from the exe, not verified at run time).
+
+Device object (`ktgl::CDX12GraphicsDevice`, reached as `[[[app+0x10]+0xe0]+0x18]`): +0x560 command list, +0x28a0 present flags, +0x28cc sync interval, +0x28f0 command queue, +0x28f8 swap chain, +0x2900 monitor refresh rate (float, from DWM).
+
+## 4. Game tick
+
+| Name | What it does | Address | Signature | Found by | Proven or assumed |
+|---|---|---|---|---|---|
+| `TICK_FIXED_DT.body` | **Game time step (the mod can't work without it).** `PreUpdateTaskWorker` (exe+e9040), once per frame: copies target rate app +0x484 to +0x480 (and +0x48c to +0x488), then **dt = 1.0 / rate** into app +0x490 and into the frame context (`[app+0x2f8]` +0x10 and +0x18 = dt in seconds, +0x14 and +0x1c = dt times 60). The step is fixed, not measured: the game runs at the right speed only when the real frame rate equals app +0x484. It also measures the real frame time (app +0x498, microseconds) but only for statistics. | match exe+e9137; function start exe+e9040 (match minus 0xf7) | `8B 86 ?? ?? ?? ?? 0F 57 C0 8B 8E ?? ?? ?? ?? F3 0F 10 0D ?? ?? ?? ?? 48 8B 7C 24 78` | Readers of the fps option; RTTI `PreUpdateTaskWorker@CApplication` slot 2 (sigcheck row) | Proven statically. **Assumed (decides the design):** that writing 72 to app +0x484 and +0x48c gives correct speed at 72 Hz. Game code reads the rate as a whole number (for example `imul ecx, [app+0x484], 0x3c` at exe+e6a8a) and at least one place compares a +0x484 field with 30 (exe+4fdf14, object not confirmed), so values other than 30, 60, 120 must be tested on the game's own clock |
+| `TICK_FPS_APPLY.call` | The per-frame option step exe+7e45c0 (called from the app update exe+e7060): when the fps option byte differs from its cache (exe+4141fd8) it writes 30, 60 or 120 to app +0x484 and +0x48c. It does not rewrite them otherwise, so a value the mod writes stays until the player changes the option. | match exe+e7985; call at match+0x7 goes to exe+7e45c0 | `48 8D 8D ?? ?? ?? ?? E8 ?? ?? ?? ?? 49 8B 55 00 0F 10 4A 40` | Reader of the fps option | Proven statically |
+| `TICK_FPS_APPLY.glob` | Second signature for the same data: the fps option byte (exe+4141ed8: 0 = 60, 1 = 120, 2 = 30). | match exe+7e47f6; disp32 at match+0x3 resolves to exe+4141ed8 | `0F B6 05 ?? ?? ?? ?? 3A 05 ?? ?? ?? ?? 0F 84 ?? ?? ?? ?? 0F B6 C8 84 C0` | Option name table exe+2f5ed30 | Proven statically |
+| `G_APP.glob` | Global pointer to the application object (`CDX12Application`, exe+413a280). Fields used in this map: +0x10 engine, +0x2f8 frame context, +0x378 state flags (bit 2 = paused: dt becomes 0), +0x37c flags asked for next frame, +0x470 and +0x471 reset handshake, +0x480 to +0x494 rates and dt, +0x918 HWND, +0x929 windowed flag, +0x93d active flag. | match exe+7e481a; disp32 at match+0x3 resolves to exe+413a280 | `48 8B 05 ?? ?? ?? ?? C7 80 ?? ?? ?? ?? ?? ?? ?? ?? 48 8B 05 ?? ?? ?? ?? C7 80 ?? ?? ?? ?? ?? ?? ?? ?? EB 46` | Used by the option step | Proven statically for the fields named |
+| `FRAME_LIMITER.loop` | **Frame rate limit.** Inside the engine frame sync (exe+1956a70): `while (now - lastFrame < QPCfrequency / rate) { run jobs; Sleep(0); }`. The `jae` at match+9 leaves the loop. `rate` is the value the app passed in (`FRAME_SETUP`, from app +0x480). There is no "unlimited" option: 30, 60 or 120. | match exe+1956e10 | `48 8B C3 48 2B C7 49 3B C7 0F 83 ?? ?? ?? ?? 49 8B 7E 08` | Profiler label "Sync"; clock reads around a Sleep(0) loop | Proven statically |
+| `FRAME_LIMITER.dtmode` | Right after the limiter: the engine's own dt. If the fixed-step flag (bit 0 of sync object +0xe4) is set, dt = 1.0 / rate, else dt = measured time. Stored at timer +0x18. | match exe+1956fa0 | `F6 84 24 ?? ?? ?? ?? 01 0F 57 C0 74 1C 8B 9C 24` | Same function | Proven statically. Which mode the game runs in is **not verified** (the app side dt in `TICK_FIXED_DT` is fixed either way) |
+| `FRAME_SETUP.body` | The app's frame setup (exe+e6170): passes {rate = app +0x480, flags, dt = app +0x490} to the engine. **Pause:** when bit 2 of app +0x378 is set it sends dt = 0 and zeroes frame context +0x10. | match exe+e6257; function start exe+e6170 (match minus 0xe7) | `F3 41 0F 10 84 24 ?? ?? ?? ?? F3 0F 11 45 E3 41 8B 84 24` | Called first in `FRAME_SYNC` | Proven statically |
+
+**Time scale: not found as one global.** The game dt is `1 / app+0x484` with no multiplier at the point it is made. Pause is the app flag (dt = 0). Hit stop is per character (`CActionHitStopManager`), not a world clock. If a world time scale exists it is applied further down and was not mapped.
+
+**What this means for 72 Hz:** with the game's own options the step is 1/60 or 1/120 while the headset shows 72 frames, so the game would run 20 percent fast or 40 percent slow. The mod has to make the rate 72 (app +0x484 and +0x48c, which also sets the limiter to 72) or replace dt, and then measure game speed on the game's clock. A dynamic quality step (exe+7f2640) also compares frame time with 1 / rate.
+
+## 5. Settings the game's own menu reads
+
+| Name | What it does | Address | Signature | Found by | Proven or assumed |
+|---|---|---|---|---|---|
+| `OPT_VSYNC.load` | **The option block.** The settings loader (exe+7e5d10) reads `graphics_option.json` into globals; this match resolves the VSync field (exe+4141f50). The other fields sit at fixed offsets from it (table below). The game's menu page writes the same globals (exe+12200c0), then `OPT_APPLY` runs and the saver (exe+7e61e0) writes the file. | match exe+7e5d77; disp32 at match+0xd resolves to exe+4141f50 | `4C 8D 05 ?? ?? ?? ?? 48 8B CD 48 8D 15 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8D 15 ?? ?? ?? ?? 48 8B CD E8 ?? ?? ?? ?? 48 8D 15 ?? ?? ?? ?? 48 8B CD E8 ?? ?? ?? ?? 48 8D 15` | Strings "vsync", "./graphics_option.json" and the other key names | Proven statically: loader, saver, defaults (exe+7e6c70) and menu write all use the same addresses |
+| `OPT_VSYNC.present` | Second reader of the VSync field: the app's per-frame window step (exe+1402c20, `CDX12Application` slot 6) turns it into the sync interval at device +0x28cc (option 0 = ON gives 1, option 1 = OFF gives 0). | match exe+1402d3e; disp32 at match+0xb resolves to exe+4141f50 | `40 38 BE ?? ?? ?? ?? 75 45 39 3D ?? ?? ?? ?? 40 0F 94 C7 39 3D` | Reader of exe+4141f50 next to the device pointer chain app +0x10, +0xe0, +0x18 | Proven statically |
+| `OPT_DISPLAY_MODE.glob` | Display mode field (exe+4141ed0: 0 = WINDOW, 1 = FULLSCREEN, 2 = BORDERLESS), read in the display apply step. | match exe+1404fa0; disp32 at match+0x2 resolves to exe+4141ed0 | `83 3D ?? ?? ?? ?? 01 0F B6 87 ?? ?? ?? ?? 75 0D 84 C0 74 14` | Option name table exe+2f5ee08 | Proven statically |
+| `OPT_SCALING.glob` | Upscaler choice (exe+4141f90: 0 = BILINEAR, 1 = FSR1, 2 = FSR2, 3 = XESS, 4 = DLSS), read by the app's device reset (exe+f33a0), which builds the matching setting object (`DLSSSetting`, `XessSetting` ...). | match exe+f33e9; disp32 at match+0x2 resolves to exe+4141f90 | `8B 15 ?? ?? ?? ?? 48 8D 4D 28 E8 ?? ?? ?? ?? 90 48 8B 55 28` | Option name table exe+2f5e598; RTTI `resolution_scaling::*Setting` | Proven statically |
+| `OPT_EFFECTS.frame` | Per-frame effect switches (exe+7e4ee0, `rcx` = post effect parameters): when an option is 1 (OFF) it zeroes the matching field: ambient occlusion +0x1118, chromatic aberration +0x156c, screen space reflection +0xf0c, depth of field +0x14c4, lens flare +0x38, film grain +0x1650 and +0x165c. | match exe+7e51d5; disp32 at match+0x2 resolves to exe+4141f68 | `83 3D ?? ?? ?? ?? 01 75 06 89 BB ?? ?? ?? ?? 83 3D ?? ?? ?? ?? 01 75 06 89 BB ?? ?? ?? ?? 83 3D ?? ?? ?? ?? 01 75 06 89 BB ?? ?? ?? ?? 83 3D ?? ?? ?? ?? 01 75 06` | Readers of the option fields | Proven statically. Meaning of each zeroed field is taken from the option that guards it |
+| `OPT_EFFECTS.call` | Second signature: the call to the effect switch function from the app update (exe+e7060). | match exe+e7b50; call at match+0x5 goes to exe+7e4ee0 | `33 D2 48 8B CB E8 ?? ?? ?? ?? 48 8D 7D D8 49 8B F6` | Caller | Proven |
+| `OPT_APPLY.call` | Apply after a menu change (exe+7e7a10, called from exe+7bba40): pushes the option block into the engine and the system save data. Motion blur is applied here only (`[[exe+412c538]+0xfe1df8]+0xb7c`), not in the per-frame switches. | match exe+7bba63; call at match+0x12 goes to exe+7e7a10 | `33 FF 48 8B 98 ?? ?? ?? ?? 48 85 DB 0F 84 ?? ?? ?? ?? E8 ?? ?? ?? ?? 39 BB` | Readers of the option fields | Proven: call and the motion blur write. The rest of the function was not read |
+
+File: `Documents\KoeiTecmo\Wolong\Savedata\graphics_option.json` (read at start, written on apply). Option block, all 4-byte fields unless noted. ON/OFF fields: **0 = ON, 1 = OFF**.
+
+| Setting | JSON key | Address | Values |
+|---|---|---|---|
+| VSync | `vsync` | exe+4141f50 | 0 ON, 1 OFF |
+| Frame rate limit | `fps` | exe+4141ed8 (1 byte) | 0 = 60, 1 = 120, 2 = 30. No unlimited choice |
+| Upscaler | `resolution_scaling_type` | exe+4141f90 | 0 BILINEAR, 1 FSR1, 2 FSR2, 3 XESS, 4 DLSS |
+| DLSS mode | `dlss_parameters_mode` | exe+4141fa8 | 0 ULTRA_QUALITY, 1 QUALITY, 2 BALANCED, 3 PERFORMANCE, 4 ULTRA_PERFORMANCE |
+| XeSS mode | `xess_parameters_mode` | exe+4141fa4 | same list |
+| FSR1 and FSR2 mode, sharpness | `fsr1_parameters_mode` ... | exe+4141f94, f98 (float), f9c, fa0 (float) | same list |
+| DLSS frame generation | none | none | **Not in the exe** (see section 3) |
+| Ambient occlusion | `ambient_occlusion` | exe+4141f68 | 0 ON, 1 OFF |
+| Screen space reflections | `screen_space_reflection` | exe+4141f64 | 0 ON, 1 OFF |
+| Motion blur | `motion_blur` | exe+4141f6c | 0 ON, 1 OFF |
+| Chromatic aberration | `chromatic_aberration` | exe+4141f70 | 0 ON, 1 OFF |
+| Film grain | `film_grain` | exe+4141f74 | 0 ON, 1 OFF |
+| Bloom | none | none | **No menu option.** Shader parameter "BloomScale" is looked up by name at exe+1743692 (lookup exe+1761ea0, value at result +0x10); kids parameter names "BloomWeight", "LensSimulationBloomScale". Turning it off needs another way, **not mapped** |
+| Depth of field, lens flare | `dof`, `lens_flare` | exe+4141f78, exe+4141f7c | 0 ON, 1 OFF |
+| Display mode | `display_mode` | exe+4141ed0 | 0 WINDOW, 1 FULLSCREEN, 2 BORDERLESS |
+| Resolution | `resolution` | exe+4141f4c | index: 0 = 3840x2160, 1 = 3440x1440, 2 = 2560x1440, 3 = 2560x1080, 4 = 2048x1152, 5 = 1920x1080, 6 = 1600x900, 7 = 1366x768, 8 = 1280x720 |
+| Render scale | `rendering_resolution` | exe+4141f54 | 0 = 100%, 1 = 90% ... 5 = 50% |
+| Others | `config_type`, `game_mode`, `texture_detail`, `model_lod`, `volumetric_fog`, `volumetric_cloud`, `subsurface_scattering` | exe+4141f48, edc, f60, f80, f84, f88, f8c | `game_mode`: 0 RESOLUTION_PRIORITY, 1 FPS_PRIORITY. Shadow quality and distance are assumed at exe+4141f58 and f5c |
+
+Resolution table: exe+2f6f7a0, 15 entries of 0x1c bytes (id byte at +4, width at +8, height at +0xc), filled by code at start (only the first entry is in the file). WoLongFix's custom resolution rewrites the 3440x1440 entry in memory; its pattern is run-time data and can't be checked statically.
+
+## 6. Focus loss and window checks
+
+| Name | What it does | Address | Signature | Found by | Proven or assumed |
+|---|---|---|---|---|---|
+| `WNDPROC.activateapp` | **Focus loss.** Main window procedure (exe+1401a90), `WM_ACTIVATEAPP`: when app +0x929 is 0 (display mode FULLSCREEN) and the app loses focus, the game **minimises its window** (`ShowWindow(SW_MINIMIZE)`), and restores it on return. In WINDOW and BORDERLESS (app +0x929 = 1) it does nothing. | match exe+1401b01; function start exe+1401a90 (match minus 0x71) | `80 B8 ?? ?? ?? ?? 00 0F 85 ?? ?? ?? ?? 80 B8 ?? ?? ?? ?? 00 74 41 85 ED` | `RegisterClassExA` caller exe+1401f30; `DefWindowProcA` tail call | Proven statically. No pause is set in the window procedure |
+| `WNDPROC.size` | Window size check, `WM_SIZE` in WINDOW mode: if the chosen resolution is taller than the desktop work area (exe+7e7650, exe+7e7140) the game switches the option to FULLSCREEN. | match exe+1401c84; function start exe+1401a90 (match minus 0x1f4) | `83 3D ?? ?? ?? ?? 00 75 A8 E8 ?? ?? ?? ?? 48 8D 4C 24 68 E8` | Reader of the display mode option | Proven statically (branch read; the comparison's exact units **assumed**) |
+| `INPUT_FOCUS.site` | Input focus: the input update (exe+141de70) sets input object +0x110 = (`GetForegroundWindow()` == own HWND at +0x48) every frame. | match exe+141def0; function start exe+141de70 (match minus 0x80) | `FF 15 ?? ?? ?? ?? 48 39 43 48 0F 94 C0 88 83 ?? ?? ?? ?? 48 8B 7B 18` | Only caller of `GetForegroundWindow` | Proven statically. That the game drops pad input when this is 0 is **assumed** |
+| `DISPLAY_APPLY.call` | Display mode apply (exe+1404ef0), from the per-frame window step: sets app +0x929 (0 only for FULLSCREEN), places the window (exe+1402db0: `GetSystemMetrics`, `GetMonitorInfoA`, `AdjustWindowRectEx`). | match exe+1402d36; call at match+0x3 goes to exe+1404ef0 | `48 8B CE E8 ?? ?? ?? ?? 40 38 BE ?? ?? ?? ?? 75 45 39 3D ?? ?? ?? ?? 40 0F 94 C7` | Readers of the display mode option | Proven statically |
+
+**Pause on focus loss: none found.** The window procedure does not pause, and no code was found that sets the pause flag from the focus state. What focus loss does do: FULLSCREEN minimises the window (which will stop or starve rendering), and the input focus flag goes to 0. For VR use WINDOW or BORDERLESS and make the focus flag stay 1. Not verified at run time.
+
+Desktop and monitor size readers: exe+7e71e0 (resolution list: `GetSystemMetrics`, `EnumDisplaySettingsA`, `GetMonitorInfoA`, `DwmGetCompositionTimingInfo`), exe+7e7650 (desktop size), exe+1402db0 (window rectangle), exe+161d5b0 and exe+162a000 (device reset: `EnumDisplaySettingsA`), `SWAPCHAIN_CREATE` (refresh rate from DWM).
+
+Input imports, for blocking game input while the menu is open: `XINPUT1_4` by ordinal, IAT slots exe+20c87a8 (ordinal 2, `XInputGetState`), exe+20c87a0 (ordinal 3), exe+20c8798 (ordinal 4); `DINPUT8` is also imported. Not mapped further.
+
+## WoLongFix patterns confirmed
+
+Lyall's WoLongFix (MIT, commit e08edb3, 2025-07-18, read from codeberg.org/Lyall/WoLongFix) was used as a lead. On this build:
+
+| WoLongFix pattern | Matches | Where it lands |
+|---|---|---|
+| FOV: Global | 1 | exe+169b809, inside `PROJ_UPDATE` (led to the whole camera class) |
+| FOV: CameraDataManager | 1 | exe+f32ff, `CAMDATA_MGR.site` |
+| Current Resolution | 1 | exe+140f3b6, inside the Streamline options function exe+140f040 |
+| Resolution String | 2 | exe+1212f56 and exe+1213145 (not used here) |
+| HUD: Size, HUD: Objects, HUD: Gameplay, Model Quality Distance | 1 each | later phases, not mapped |
+| Custom Resolution | 0 in the file | run-time data (the resolution table) |
+
+If any of its findings are used in the mod, credit Lyall.
+
+## Not found, or left open
+
+1. The function behind the camera object's vtable +0x420, and the game-side class that owns the gameplay camera (hook the call site instead).
+2. A global time scale.
+3. A pause on focus loss.
+4. A bloom switch.
+5. DLSS frame generation (looks absent).
+6. Which thread runs the render nodes, and whether `FRAME_KICK` can be run twice in one tick.
+7. Matrix conventions and depth direction.
+8. The purpose of the second swap chain pointer at device +0x28a8.
+9. Each of the 117 camera copy users and 13 projection rebuild users one by one.
+
+## Checking the signatures
+
+On RigB:
+
+```powershell
+py -3.12 C:\VRLab\games\WoLongVR\tools\sigcheck.py
+```
+
+It scans the analysis copy in `re\` by default (pass another path as the first argument), every executable section by its flags, and prints the match count per signature. Expected last line: `RESULT: 55 of 55 rows pass (every signature matches exactly once)`. Pointing it at the Steam exe gives 0 matches, because `.text` is encrypted there. After a game patch: make a new analysis copy with Steamless, run the check, and send any row that is not 1 back to Fable.

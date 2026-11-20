@@ -1,0 +1,222 @@
+"""Wo Long VR: signature check for HOOK_MAP.md.
+
+Usage:  py -3.12 sigcheck.py [path to the DECRYPTED analysis copy of WoLong.exe]
+Default path: ..\\re\\WoLong_1.0.26.0_decrypted.analysis.bin (next to this repo's tools folder).
+
+WoLong.exe is SteamStub wrapped: its .text is encrypted on disk, so the exe in the Steam
+folder can not be scanned. Scan the analysis-only copy made with Steamless (never run it,
+never ship it), or in the mod scan process memory after the stub has decrypted .text.
+
+Every executable section is scanned (by section flags, not by name). Each row prints the
+match count. A pass is exactly 1 match for every row, and every resolved call target,
+function start and global agreeing with the address the map was written against.
+Needs: pip install pefile
+"""
+import sys, os, re, hashlib, math, collections, struct
+import pefile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DEFAULT = os.path.join(HERE, "..", "re", "WoLong_1.0.26.0_decrypted.analysis.bin")
+MAP_VERSION = "1.0.26.0"
+MAP_SHA256_ORIGINAL = "43600c45ced5ca7e26f717a16dc2643105bb4132d89be2d20eb1205359e16fbb"
+MAP_SHA256_ANALYSIS = "0cf28212c2fbd8fbf645eec3cb6162cd3684bb15c9d065c84ce58423a62981a2"
+
+# name, pattern, expected match rva, check
+#   ("call", offset of the E8 in the match, expected callee rva)
+#   ("func", match - function start, expected function start rva)
+#   ("glob", offset of the disp32, offset of the instruction end, expected global rva)
+SIGS = [
+    ('CAM_UPDATE.call', '41 B0 01 33 D2 48 8D 8D ?? ?? ?? ?? E8 ?? ?? ?? ?? F3 0F 10 85', 27236424, ('call', 12, 23704880)),
+    ('CAM_UPDATE.body', '0F 10 41 10 0F 10 51 30 0F 28 C8 0F 5C 49 20', 23704930, ('func', 50, 23704880)),
+    ('PROJ_UPDATE.call', '48 8B CF C6 87 ?? ?? ?? ?? 00 E8 ?? ?? ?? ?? 48 8B DE 0F 10 03', 23705064, ('call', 10, 23705216)),
+    ('PROJ_UPDATE.body', '8B 83 ?? ?? ?? ?? 48 81 C1 ?? ?? ?? ?? F3 0F 10 05 ?? ?? ?? ?? F3 0F 10 93', 23705572, ('func', 356, 23705216)),
+    ('PROJ_PERSP.call', 'F3 0F 10 83 ?? ?? ?? ?? F3 0F 10 9B ?? ?? ?? ?? F3 0F 11 44 24 20 E8 ?? ?? ?? ?? 48 83 C4 50 5B C3 F3 0F 10 83', 23705629, ('call', 22, 23706112)),
+    ('VIEW_LOOKAT.call', '0F 10 41 10 0F 10 51 30 0F 28 C8 0F 5C 49 20 C6 81 ?? ?? ?? ?? 00 E8', 23704930, ('call', 22, 23706960)),
+    ('FRAMECAM_CTOR.call', '4C 8D 85 ?? ?? ?? ?? 48 8D 57 18 48 8B C8 E8 ?? ?? ?? ?? 4C 8B E0', 27244764, ('call', 14, 29113504)),
+    ('FRAMECAM_CTOR.body', '0F 28 44 24 20 4C 8D B3 ?? ?? ?? ?? 0F 28 4C 24 30', 29113558, ('func', 54, 29113504)),
+    ('FRAMECAM_SLOT_STORE', '09 5D A0 8B 45 80 8B D0 4C 89 A4 C7', 27244927, None),
+    ('FRUSTUM_BUILD.call', '44 8B 82 ?? ?? ?? ?? 48 81 C2 ?? ?? ?? ?? 41 D1 E8 41 80 E0 01 E8 ?? ?? ?? ?? 44 8B 9C 24', 29114776, ('call', 21, 23422832)),
+    ('FRUSTUM_BUILD.body', '0F 57 C0 0F 2F 03 0F 97 C0 88 43 60 0F 2F 43 04', 23422846, ('func', 14, 23422832)),
+    ('VIEW_BEGIN.call', '48 8D 44 24 40 48 89 44 24 28 8B 87 ?? ?? ?? ?? 89 44 24 20 E8', 26375126, ('call', 20, 27234144)),
+    ('CAMOBJ_FILL.site', '4D 8B 60 20 4C 89 65 C0 49 8B 04 24 48 8D 95', 27234743, None),
+    ('CAM_COPY.call', '48 8B D3 48 8D 4C 24 30 E8 ?? ?? ?? ?? F3 0F 10 1D', 739828, ('call', 8, 864560)),
+    ('VIEWSETTING_RN.body', '48 8B 82 ?? ?? ?? ?? 33 DB 48 85 C0 74 0C 8B 80', 739636, ('func', 84, 739552)),
+    ('CULL_VIEWTASK.read', '0F 28 80 ?? ?? ?? ?? 0F 29 45 D0 0F 28 88 ?? ?? ?? ?? 0F 29 4D E0', 26376534, ('func', 230, 26376304)),
+    ('CULL_LIGHT.read', '48 8D 97 ?? ?? ?? ?? 8B 45 90 85 C0 74 05 83 F8 03', 27264899, ('func', 1075, 27263824)),
+    ('CAMDATA_MGR.site', '48 8B 05 ?? ?? ?? ?? 48 8B 48 20 48 8B 40 18 48 3B C1 74 16 0F 1F 40 00 48 8B 10 80 7A 2C 00 74 71', 996088, ('glob', 3, 7, 51471848)),
+    ('PRESENT.call', '48 8B 5E 18 48 8D 8E ?? ?? ?? ?? 4C 8B C6 E8 ?? ?? ?? ?? 48 8B CB E8', 27187507, ('call', 22, 23234496)),
+    ('PRESENT.body', '8B 97 ?? ?? ?? ?? 48 85 ED 0F B6 C3 8B CE 0F 45 C8', 23235166, ('func', 670, 23234496)),
+    ('SWAPCHAIN_CREATE.call', '4C 8D 45 90 49 8B CF 48 8D 54 24 60 E8', 23189905, ('call', 12, 23194912)),
+    ('SWAPCHAIN_CREATE.body', '8B 47 3C 89 44 24 70 48 8B 01 FF 50 50 85 C0', 23195266, ('func', 354, 23194912)),
+    ('FRAME_KICK.body', '49 8B 46 08 33 D2 48 8B 58 10 49 8B 47 18', 737632, ('func', 288, 737344)),
+    ('FRAME_SYNC.call', '48 8B 8D ?? ?? ?? ?? 4C 8B 70 20 4D 8B CE 48 8B 89 ?? ?? ?? ?? E8', 738523, ('call', 21, 942448)),
+    ('RENDER_END.body', 'FF 15 ?? ?? ?? ?? 85 C0 75 BB 48 8B CF E8 ?? ?? ?? ?? 80 BB ?? ?? ?? ?? 00', 900651, ('func', 155, 900496)),
+    ('SL_LOAD', '48 8D 0D ?? ?? ?? ?? FF 15 ?? ?? ?? ?? 48 8B D8 48 85 C0 0F 84', 21041068, ('glob', 3, 7, 42965416)),
+    ('SL_SET_CONSTANTS.site', '48 8B 86 ?? ?? ?? ?? 4C 8D 86 ?? ?? ?? ?? 48 8B 96 ?? ?? ?? ?? 48 8B CB', 21042995, ('func', 179, 21042816)),
+    ('SL_EVALUATE_DLSS.site', '0F 10 80 ?? ?? ?? ?? 4C 8B 90 ?? ?? ?? ?? 48 8D 54 24 30 0F 10 88', 21032779, ('func', 491, 21032288)),
+    ('SL_SET_TAG.site', '0F 28 45 D0 48 8D 8A ?? ?? ?? ?? 48 8B 82 ?? ?? ?? ?? 45 8D 42 02', 21032060, ('func', 700, 21031360)),
+    ('SL_SET_D3D_DEVICE.site', '80 78 01 01 75 1A 48 8B 80 ?? ?? ?? ?? 48 8B CF', 21025119, None),
+    ('TICK_FIXED_DT.body', '8B 86 ?? ?? ?? ?? 0F 57 C0 8B 8E ?? ?? ?? ?? F3 0F 10 0D ?? ?? ?? ?? 48 8B 7C 24 78', 954679, ('func', 247, 954432)),
+    ('TICK_FPS_APPLY.call', '48 8D 8D ?? ?? ?? ?? E8 ?? ?? ?? ?? 49 8B 55 00 0F 10 4A 40', 948613, ('call', 7, 8275392)),
+    ('TICK_FPS_APPLY.glob', '0F B6 05 ?? ?? ?? ?? 3A 05 ?? ?? ?? ?? 0F 84 ?? ?? ?? ?? 0F B6 C8 84 C0', 8275958, ('glob', 3, 7, 68427480)),
+    ('G_APP.glob', '48 8B 05 ?? ?? ?? ?? C7 80 ?? ?? ?? ?? ?? ?? ?? ?? 48 8B 05 ?? ?? ?? ?? C7 80 ?? ?? ?? ?? ?? ?? ?? ?? EB 46', 8275994, ('glob', 3, 7, 68395648)),
+    ('FRAME_LIMITER.loop', '48 8B C3 48 2B C7 49 3B C7 0F 83 ?? ?? ?? ?? 49 8B 7E 08', 26570256, None),
+    ('FRAME_LIMITER.dtmode', 'F6 84 24 ?? ?? ?? ?? 01 0F 57 C0 74 1C 8B 9C 24', 26570656, None),
+    ('FRAME_SETUP.body', 'F3 41 0F 10 84 24 ?? ?? ?? ?? F3 0F 11 45 E3 41 8B 84 24', 942679, ('func', 231, 942448)),
+    ('OPT_VSYNC.load', '4C 8D 05 ?? ?? ?? ?? 48 8B CD 48 8D 15 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8D 15 ?? ?? ?? ?? 48 8B CD E8 ?? ?? ?? ?? 48 8D 15 ?? ?? ?? ?? 48 8B CD E8 ?? ?? ?? ?? 48 8D 15', 8281463, ('glob', 13, 17, 68427600)),
+    ('OPT_VSYNC.present', '40 38 BE ?? ?? ?? ?? 75 45 39 3D ?? ?? ?? ?? 40 0F 94 C7 39 3D', 20983102, ('glob', 11, 15, 68427600)),
+    ('OPT_DISPLAY_MODE.glob', '83 3D ?? ?? ?? ?? 01 0F B6 87 ?? ?? ?? ?? 75 0D 84 C0 74 14', 20991904, ('glob', 2, 7, 68427472)),
+    ('OPT_SCALING.glob', '8B 15 ?? ?? ?? ?? 48 8D 4D 28 E8 ?? ?? ?? ?? 90 48 8B 55 28', 996329, ('glob', 2, 6, 68427664)),
+    ('OPT_EFFECTS.frame', '83 3D ?? ?? ?? ?? 01 75 06 89 BB ?? ?? ?? ?? 83 3D ?? ?? ?? ?? 01 75 06 89 BB ?? ?? ?? ?? 83 3D ?? ?? ?? ?? 01 75 06 89 BB ?? ?? ?? ?? 83 3D ?? ?? ?? ?? 01 75 06', 8278485, ('glob', 2, 7, 68427624)),
+    ('OPT_EFFECTS.call', '33 D2 48 8B CB E8 ?? ?? ?? ?? 48 8D 7D D8 49 8B F6', 949072, ('call', 5, 8277728)),
+    ('OPT_APPLY.call', '33 FF 48 8B 98 ?? ?? ?? ?? 48 85 DB 0F 84 ?? ?? ?? ?? E8 ?? ?? ?? ?? 39 BB', 8108643, ('call', 18, 8288784)),
+    ('WNDPROC.activateapp', '80 B8 ?? ?? ?? ?? 00 0F 85 ?? ?? ?? ?? 80 B8 ?? ?? ?? ?? 00 74 41 85 ED', 20978433, ('func', 113, 20978320)),
+    ('WNDPROC.size', '83 3D ?? ?? ?? ?? 00 75 A8 E8 ?? ?? ?? ?? 48 8D 4C 24 68 E8', 20978820, ('func', 500, 20978320)),
+    ('INPUT_FOCUS.site', 'FF 15 ?? ?? ?? ?? 48 39 43 48 0F 94 C0 88 83 ?? ?? ?? ?? 48 8B 7B 18', 21094128, ('func', 128, 21094000)),
+    ('DISPLAY_APPLY.call', '48 8B CE E8 ?? ?? ?? ?? 40 38 BE ?? ?? ?? ?? 75 45 39 3D ?? ?? ?? ?? 40 0F 94 C7', 20983094, ('call', 3, 20991728)),
+]
+
+# name, RTTI type name, vtable slot, expected function rva
+RTTI = [
+    ('RTTI.FrameKickNode.slot1', '.?AVCKatanaEndRegisterPrimitive3DViewTaskNode@kids_katana@@', 1, 737344),
+    ('RTTI.FrameSyncNode.slot1', '.?AVCKatanaFrameSyncTaskNode@kids_katana@@', 1, 738448),
+    ('RTTI.ViewSettingRN.slot1', '.?AVCKatanaViewSettingRenderNode@kids_katana@@', 1, 739552),
+    ('RTTI.Renderer.slot29', '.?AVCDX12KatanaRenderer@kids_katana@@', 29, 900496),
+    ('RTTI.Renderer.slot30', '.?AVCDX12KatanaRenderer@kids_katana@@', 30, 27187424),
+    ('RTTI.PreUpdateWorker.slot2', '.?AVPreUpdateTaskWorker@CApplication@@', 2, 954432),
+    ('RTTI.DX12App.slot6', '.?AVCDX12Application@@', 6, 20982816),
+]
+
+# reference patterns from Lyall's WoLongFix (MIT), confirmed on this build; not hooks of this mod
+REF = [
+    ('WoLongFix.FOV_Global', 'D1 ?? F3 0F ?? ?? ?? ?? C7 ?? ?? ?? 02 00 00 00 A8 01 74 ??', 23705609),
+    ('WoLongFix.CameraDataManager', '48 8B ?? ?? 48 8B ?? ?? 48 ?? ?? 74 ?? 0F ?? ?? 00 48 8B ?? 80 ?? ?? 00 74 ?? 48 83 ?? ?? 48 ?? ?? 75 ?? 48 8B ?? ?? ?? ?? ??', 996095),
+    ('WoLongFix.CurrentResolution', '89 ?? ?? ?? ?? ?? 44 88 ?? ?? ?? ?? ?? 44 88 ?? ?? ?? ?? ?? C7 ?? ?? ?? ?? ?? E8 03 00 00', 21033910),
+]
+
+
+def compile_pat(p):
+    return re.compile(b"(?s)(?=(" + b"".join(b"." if t in ("??", "?") else re.escape(bytes([int(t, 16)])) for t in p.split()) + b"))")
+
+
+def main():
+    path = sys.argv[1] if len(sys.argv) > 1 else DEFAULT
+    path = os.path.abspath(path)
+    data = open(path, "rb").read()
+    sha = hashlib.sha256(data).hexdigest()
+    pe = pefile.PE(data=data, fast_load=True)
+    pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_RESOURCE"]])
+    ver = "?"
+    if getattr(pe, "VS_FIXEDFILEINFO", None):
+        f = pe.VS_FIXEDFILEINFO[0]
+        ver = "%d.%d.%d.%d" % (f.FileVersionMS >> 16, f.FileVersionMS & 0xFFFF, f.FileVersionLS >> 16, f.FileVersionLS & 0xFFFF)
+    base = pe.OPTIONAL_HEADER.ImageBase
+    print("file    :", path)
+    print("version :", ver, "(map written against %s)" % MAP_VERSION)
+    print("sha256  :", sha)
+    if sha == MAP_SHA256_ORIGINAL:
+        print("NOTE    : this is the original SteamStub exe. Its .text is encrypted; expect 0 matches.")
+    elif sha == MAP_SHA256_ANALYSIS:
+        print("NOTE    : this is the analysis copy the map was written against.")
+    else:
+        print("NOTE    : not the file the map was written against; address checks may differ.")
+
+    secs = []
+    for s in pe.sections:
+        name = s.Name.rstrip(b"\0").decode(errors="replace")
+        ex = bool(s.Characteristics & 0x20000000)
+        blob = data[s.PointerToRawData:s.PointerToRawData + s.SizeOfRawData]
+        if ex:
+            c = collections.Counter(blob[:1 << 22]); n = max(1, min(len(blob), 1 << 22))
+            ent = -sum(v / n * math.log2(v / n) for v in c.values())
+            print("exec section %-8s rva %08x size %08x entropy %.2f%s" % (name, s.VirtualAddress, len(blob), ent, "  (looks encrypted or packed)" if ent > 7.5 else ""))
+            secs.append((s.VirtualAddress, blob))
+
+    def rd(rva, n):
+        for s in pe.sections:
+            if s.VirtualAddress <= rva < s.VirtualAddress + s.SizeOfRawData:
+                o = s.PointerToRawData + rva - s.VirtualAddress
+                return data[o:o + n]
+        return b"\0" * n
+
+    def scan(pat):
+        rx = compile_pat(pat); out = []
+        for va, blob in secs:
+            out += [va + m.start() for m in rx.finditer(blob)]
+        return out
+
+    bad = 0
+    print()
+    print("%-28s %5s  %-10s %s" % ("signature", "count", "match", "check"))
+    for name, pat, exp, chk in SIGS:
+        hits = scan(pat)
+        note = ""
+        ok = len(hits) == 1
+        if ok:
+            h = hits[0]
+            if chk is None:
+                note = "hook point exe+%x" % h
+            elif chk[0] == "call":
+                tgt = h + chk[1] + 5 + struct.unpack("<i", rd(h + chk[1] + 1, 4))[0]
+                note = "call target exe+%x" % tgt
+                if tgt != chk[2]: note += "  (map says exe+%x)" % chk[2]; ok = False
+            elif chk[0] == "func":
+                note = "function start exe+%x" % (h - chk[1])
+                if h - chk[1] != chk[2]: note += "  (map says exe+%x)" % chk[2]; ok = False
+            elif chk[0] == "glob":
+                g = h + chk[2] + struct.unpack("<i", rd(h + chk[1], 4))[0]
+                note = "global exe+%x" % g
+                if g != chk[3]: note += "  (map says exe+%x)" % chk[3]; ok = False
+            if h != exp: note += "  (match moved, map says exe+%x)" % exp; ok = False
+        if not ok: bad += 1
+        print("%-28s %5d  %-10s %s%s" % (name, len(hits), ("exe+%x" % hits[0]) if hits else "-", note, "" if ok else "   <-- FAIL"))
+
+    print()
+    print("%-28s %5s  %s" % ("RTTI vtable slot", "count", "function"))
+    for name, tname, slot, exp in RTTI:
+        cnt = 0; fn = None
+        tb = tname.encode() + b"\0"
+        offs = [m.start() for m in re.finditer(re.escape(tb), data)]
+        tds = []
+        for o in offs:
+            for s in pe.sections:
+                if s.PointerToRawData <= o < s.PointerToRawData + s.SizeOfRawData:
+                    tds.append(s.VirtualAddress + o - s.PointerToRawData - 0x10)
+        for td in tds:
+            # complete object locator: signature 1, offset 0, cdOffset, pTypeDescriptor rva, pClassDescriptor rva, pSelf rva
+            key = struct.pack("<I", td)
+            for s in pe.sections:
+                blob = data[s.PointerToRawData:s.PointerToRawData + s.SizeOfRawData]
+                i = blob.find(key)
+                while i >= 0:
+                    col = s.VirtualAddress + i - 12
+                    if i >= 12 and i % 4 == 0 and blob[i - 12:i - 4] == struct.pack("<II", 1, 0) and blob[i + 8:i + 12] == struct.pack("<I", col):
+                        ptr = struct.pack("<Q", base + col)
+                        for s2 in pe.sections:
+                            b2 = data[s2.PointerToRawData:s2.PointerToRawData + s2.SizeOfRawData]
+                            j = b2.find(ptr)
+                            while j >= 0:
+                                if j % 8 == 0:
+                                    vt = s2.VirtualAddress + j + 8
+                                    fn = struct.unpack("<Q", rd(vt + slot * 8, 8))[0] - base
+                                    cnt += 1
+                                j = b2.find(ptr, j + 1)
+                    i = blob.find(key, i + 1)
+        ok = cnt == 1 and fn == exp
+        if not ok: bad += 1
+        print("%-28s %5d  %s%s" % (name, cnt, ("exe+%x" % fn) if fn is not None else "-", "" if ok else "  (map says exe+%x)   <-- FAIL" % exp))
+
+    print()
+    print("reference patterns (WoLongFix by Lyall, MIT; leads, not hooks of this mod)")
+    for name, pat, exp in REF:
+        hits = scan(pat)
+        print("%-28s %5d  %s" % (name, len(hits), ", ".join("exe+%x" % h for h in hits[:4])))
+
+    print()
+    total = len(SIGS) + len(RTTI)
+    print("RESULT: %d of %d rows pass%s" % (total - bad, total, "" if bad else " (every signature matches exactly once)"))
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
