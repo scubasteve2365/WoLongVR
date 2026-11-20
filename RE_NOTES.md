@@ -122,3 +122,10 @@ Same exe. Steve chose the held second pass (afternoon), then Fable's second pass
 - Keep list (containers, check-skip pairs, the clear and layout at 303/304, and the tail 305 to 307): 64 of 308 runs. The UI-only draw then faulted inside Streamline (`sl.common.dll` +0x455eb, 3.5 s after the list was built) and the game hung (log stopped, process alive).
 - A re-apply of the eye size at 8 s (title loading) crashed in ntdll as at 0.6 s; the mod now waits 30 s and 600 presents.
 - Three launches on the split without a working HUD picture. Build 1 candidate runs with `HudSplit=0`.
+
+## 2026-11-20: Steve's build 1 run on RigA (14:13 to 14:16, Pimax Dream Air, RTX 5090, SteamVR 72 Hz)
+Log `C:\VRLab\evidence\WoLongVR\2026-11-20\riga_20261120_143240_WoLongVR.log`, fpsVR `fpsvr\History_1795184012.json`.
+- Steve: loading from black and into the world far too long; HUD in the eyes "frankly terrible", needs a proper fix; about 60 fps.
+- Log: headset asks 3628x3156; GAMESET DLSS mode 1 (Quality), resolution option 1 (3440x1440), effects off; game 72 ticks a second at speed 1.000, but 120 draws (60 pairs) a second; GPU per draw left 8.8 to 9.1 ms, right 7.0 to 7.3 ms (max about 10.7): GPU-bound, about 16 ms a pair against 13.9 ms. fpsVR: 11012 frames, 1608 reprojected (15 %), 0 dropped.
+- Eye size applied at 30 s (the mod's delay), device reset during loading; loading frames drawn twice at eye size.
+- One RATE flip 72 -> 36 -> 72 at 30.4 s (period read during the reset): harmless, worth filtering.
