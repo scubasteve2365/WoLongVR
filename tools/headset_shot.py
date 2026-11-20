@@ -1,4 +1,4 @@
-"""Save RigB's SteamVR Headset Window (the fake headset's view).  py -3.12 headset_shot.py <out.png>
+"""Save RigB's SteamVR Headset Window (the fake headset's view). Copied from RiftApartVR tools (same lab), game window found by title.  py -3.12 headset_shot.py <out.png>
 The game's full-screen window covers it and it cannot be brought over that, so the game window is slid off-screen for
 the grab and put back. The mod keeps the game running meanwhile. Lab tool only.
 """
@@ -17,7 +17,7 @@ def cb(h, _):
     if u.IsWindowVisible(h):
         if "headset" in b.value.lower():
             head.append(h)
-        if c.value == "GameNxApp":
+        if b.value.startswith("Wo Long"):
             game.append(h)
     return True
 u.EnumWindows(cb, 0)

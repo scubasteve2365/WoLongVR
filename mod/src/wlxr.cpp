@@ -174,7 +174,8 @@ static bool CreatePanelPass() {
     D3D11_RASTERIZER_DESC rd{}; rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_NONE; rd.DepthClipEnable = TRUE;
     g_dev->CreateRasterizerState(&rd, &g_noCull);
     D3D11_BLEND_DESC bd{}; auto& rt = bd.RenderTarget[0];
-    rt.BlendEnable = TRUE; rt.SrcBlend = D3D11_BLEND_SRC_ALPHA; rt.DestBlend = D3D11_BLEND_INV_SRC_ALPHA; rt.BlendOp = D3D11_BLEND_OP_ADD;
+    rt.BlendEnable = TRUE; rt.SrcBlend = D3D11_BLEND_ONE;  // ImGui leaves the panel premultiplied by alpha
+    rt.DestBlend = D3D11_BLEND_INV_SRC_ALPHA; rt.BlendOp = D3D11_BLEND_OP_ADD;
     rt.SrcBlendAlpha = D3D11_BLEND_ONE; rt.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA; rt.BlendOpAlpha = D3D11_BLEND_OP_ADD; rt.RenderTargetWriteMask = 15;
     g_dev->CreateBlendState(&bd, &g_alphaBlend);
     return g_vs && g_ps && g_cb && g_linear && g_noCull && g_alphaBlend;
@@ -423,7 +424,7 @@ static bool MenuQuad(XrCompositionLayerQuad& q) {
     g_ctx->CopyResource(g_menuSwap.images[idx].texture, MenuTexture());
     p_release(g_menuSwap.handle, nullptr);
     q = {XR_TYPE_COMPOSITION_LAYER_QUAD};
-    q.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT | XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT;
+    q.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;  // premultiplied, as ImGui leaves it
     q.space = g_space; q.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
     q.subImage.swapchain = g_menuSwap.handle; q.subImage.imageRect.extent = {MenuWidth(), MenuHeight()};
     q.pose.position = {g_menuPose[0], g_menuPose[1], g_menuPose[2]};
@@ -551,15 +552,18 @@ static void DumpNow() {
     std::string base;
     { std::lock_guard<std::mutex> lk(g_dumpMx); base.swap(g_dumpPath); }
     if (base.empty() || !g_shown) return;
-    for (int e = 0; e < 2; e++) {
-        D3D11_TEXTURE2D_DESC d; g_shown->xrTex[e]->GetDesc(&d);
+    for (int e = 0; e < 3; e++) {
+        ID3D11Texture2D* srcTex = e < 2 ? g_shown->xrTex[e] : MenuTexture();
+        if (!srcTex) break;
+        bool bgr = e < 2 && g_bgra;
+        D3D11_TEXTURE2D_DESC d; srcTex->GetDesc(&d);
         d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ; d.MiscFlags = 0;
         ID3D11Texture2D* st = nullptr;
         if (FAILED(g_dev->CreateTexture2D(&d, nullptr, &st))) return;
-        g_ctx->CopyResource(st, g_shown->xrTex[e]);
+        g_ctx->CopyResource(st, srcTex);
         D3D11_MAPPED_SUBRESOURCE m;
         if (SUCCEEDED(g_ctx->Map(st, 0, D3D11_MAP_READ, 0, &m))) {
-            std::string path = base + (e ? "_R.bmp" : "_L.bmp");
+            std::string path = base + (e == 0 ? "_L.bmp" : e == 1 ? "_R.bmp" : "_menu.bmp");
             FILE* f = nullptr;
             if (fopen_s(&f, path.c_str(), "wb") == 0 && f) {
                 int w = (int)d.Width, h = (int)d.Height, row = w * 4;
@@ -571,7 +575,7 @@ static void DumpNow() {
                 for (int y = 0; y < h; y++) {
                     const uint8_t* src = (const uint8_t*)m.pData + (size_t)y * m.RowPitch;
                     memcpy(line.data(), src, row);
-                    if (!g_bgra) for (int x = 0; x < w; x++) std::swap(line[x * 4], line[x * 4 + 2]);
+                    if (!bgr) for (int x = 0; x < w; x++) std::swap(line[x * 4], line[x * 4 + 2]);
                     fwrite(line.data(), row, 1, f);
                 }
                 fclose(f);
@@ -605,6 +609,9 @@ static bool CopyEye(int e, XrCompositionLayerProjectionView& out) {
         XrFovf fov{v.fov[e][0], v.fov[e][1], v.fov[e][2], v.fov[e][3]};
         float corners[16];
         Corners(g_menuPose, g_menuSize, pose, fov, corners);
+        static int told = 0;
+        if (told++ < 2) Log("MENU drawn into eye %d image %u rtv %p corners (%.3f %.3f %.3f %.3f) (%.3f %.3f %.3f %.3f) menu at (%.2f %.2f %.2f) size %.2f x %.2f", e, idx, (void*)g_projRtv[e][idx],
+            corners[0], corners[1], corners[2], corners[3], corners[12], corners[13], corners[14], corners[15], g_menuPose[0], g_menuPose[1], g_menuPose[2], g_menuSize[0], g_menuSize[1]);
         DrawRect(g_menuSrv, corners);
         g_ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);
         ID3D11RenderTargetView* none = nullptr; g_ctx->OMSetRenderTargets(1, &none, nullptr);
