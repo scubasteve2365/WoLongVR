@@ -129,3 +129,9 @@ Log `C:\VRLab\evidence\WoLongVR\2026-11-20\riga_20261120_143240_WoLongVR.log`, f
 - Log: headset asks 3628x3156; GAMESET DLSS mode 1 (Quality), resolution option 1 (3440x1440), effects off; game 72 ticks a second at speed 1.000, but 120 draws (60 pairs) a second; GPU per draw left 8.8 to 9.1 ms, right 7.0 to 7.3 ms (max about 10.7): GPU-bound, about 16 ms a pair against 13.9 ms. fpsVR: 11012 frames, 1608 reprojected (15 %), 0 dropped.
 - Eye size applied at 30 s (the mod's delay), device reset during loading; loading frames drawn twice at eye size.
 - One RATE flip 72 -> 36 -> 72 at 30.4 s (period read during the reset): harmless, worth filtering.
+
+### HUD probes after build 1 (2026-11-20, RigB, 3432x2984 eyes)
+- Engine texture object: the D3D12 resource is at [texture +0x30] +0 (found by QueryInterface on pointers inside the object; the back buffer textures, format 87, 3432x2984). Engine texture size at +0x48/+0x4c.
+- Two layout nodes run per draw: one with a target provider (node +0x128 set, mode bits 1, stack index 1: inside the scene) and the final one (no provider, mode 0, stack index 0: the back buffer). Renderer +0xd68 reads 3 (bit 6, the HDR UI plane, off).
+- Skipping either or both layout nodes, or setting renderer +0xd68 bit 6: no visible change in gameplay, because **the gameplay HUD is not drawn at all at 3432x2984**. The game's pause menu at that size shows only its blurred background and its footer bar; the menu itself is missing. At 1920x1080 the HUD was there. Fits Fable's fourth pass: the UI fit code only handles 16:9 and wider.
+- `uipair 3432 1930` (the current size pair exe+4141ec4/ec8 at 16:9) also shrinks the 3D viewport to the top 1930 rows: the pair is the output viewport too, not only the UI's.

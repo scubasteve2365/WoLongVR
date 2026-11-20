@@ -403,8 +403,62 @@ static RtClearFn g_rtClear = nullptr;
 static std::atomic<uint64_t> c_uiSkipped{0}, c_uiDrawn{0}, c_nodesSkipped{0};
 static size_t g_keepVt[16]; static int g_keepCount = 0;
 static bool g_nodeListLogged = false;
+// Lab probe for the HDR UI plane (third pass: with renderer +0xd68 bit 6 set and a target provider at node +0x128,
+// the layout node draws the UI onto its own texture). `hudplane 1` sets the bit; `hudprobe` logs what the nodes hold.
+static std::atomic<int> g_hudPlane{0}, g_hudProbe{0}, g_uiSkipMask{0};
+static bool SafeRead(const void* p, void* out, size_t n) { __try { memcpy(out, p, n); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; } }
+// A pointer is taken as an ID3D12Resource only if it answers QueryInterface for one (inside a fault guard).
+static bool ResDescRaw(void* p, D3D12_RESOURCE_DESC* d) {
+    __try {
+        ID3D12Resource* res = nullptr;
+        if (FAILED(((IUnknown*)p)->QueryInterface(__uuidof(ID3D12Resource), (void**)&res)) || !res) return false;
+        *d = res->GetDesc();
+        res->Release();
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+static bool ResDesc(void* p, D3D12_RESOURCE_DESC* d) { return ResDescRaw(p, d); }
+static void ProbeTexture(const char* tag, uint8_t* tex) {
+    HMODULE d12 = GetModuleHandleW(L"D3D12Core.dll"); HMODULE d12b = GetModuleHandleW(L"d3d12.dll");
+    MODULEINFO mi{}, mb{};
+    if (d12) GetModuleInformation(GetCurrentProcess(), d12, &mi, sizeof mi);
+    if (d12b) GetModuleInformation(GetCurrentProcess(), d12b, &mb, sizeof mb);
+    uint64_t w[0x40] = {};
+    if (!tex || !SafeRead(tex, w, sizeof w)) { Log("HUDPROBE %s texture %p unreadable", tag, tex); return; }
+    Log("HUDPROBE %s texture %p vt exe+%zx size %d x %d format %d", tag, tex, Rva((void*)w[0]), *(int*)(tex + 0x48), *(int*)(tex + 0x4c), *(int*)(tex + 0x58));
+    for (int i = 0; i < 0x40; i++) {
+        uint8_t* q = (uint8_t*)w[i];
+        uint64_t inner[8] = {};
+        if ((uintptr_t)q < 0x10000 || !SafeRead(q, inner, sizeof inner)) continue;
+        for (int k = 0; k < 8; k++) {
+            uint64_t vt = 0;
+            uint8_t* r = (uint8_t*)inner[k];
+            if ((uintptr_t)r < 0x10000 || !SafeRead(r, &vt, 8)) continue;
+            bool inCore = (mi.lpBaseOfDll && vt >= (uint64_t)mi.lpBaseOfDll && vt < (uint64_t)mi.lpBaseOfDll + mi.SizeOfImage) ||
+                          (mb.lpBaseOfDll && vt >= (uint64_t)mb.lpBaseOfDll && vt < (uint64_t)mb.lpBaseOfDll + mb.SizeOfImage);
+            if (inCore) {
+                D3D12_RESOURCE_DESC d{};
+                if (ResDesc(r, &d))
+                    Log("HUDPROBE %s  +0x%x -> +0x%x : ID3D12Resource %p %llux%u format %d, word after = %llx", tag, i * 8, k * 8, r, (unsigned long long)d.Width, d.Height, (int)d.Format, k < 7 ? (unsigned long long)inner[k + 1] : 0ull);
+                else Log("HUDPROBE %s  +0x%x -> +0x%x : D3D12 object %p (not a resource)", tag, i * 8, k * 8, r);
+            }
+        }
+    }
+}
 static uint64_t __fastcall H_uiLayout(uint8_t* node, uint8_t* engine, uint32_t frameId, uint8_t* vd) {
     int ph = g_uiPhase;
+    uint8_t* rr = engine ? *(uint8_t**)(engine + 0xe0) : nullptr;
+    if (rr && g_hudPlane) *(uint32_t*)(rr + 0xd68) |= 0x40;
+    { int m = g_uiSkipMask; bool prov = *(void**)(node + 0x128) != nullptr; if ((prov && (m & 1)) || (!prov && (m & 2))) return 0; }
+    if (rr && g_hudProbe > 0) {
+        g_hudProbe--;
+        uint8_t* prov = *(uint8_t**)(node + 0x128);
+        Log("HUDPROBE layout node %p mode %x list %p provider %p renderer +0xd68 %08x stack %d", node, *(uint32_t*)(node + 0x168), *(void**)(node + 0x110), prov,
+            *(uint32_t*)(rr + 0xd68), *(uint8_t**)(rr + 0x18) ? *(int*)(*(uint8_t**)(rr + 0x18) + 0x2034) : -9);
+        uint8_t* dev = *(uint8_t**)(rr + 0x18);
+        int si = dev ? *(int*)(dev + 0x2034) : -1;
+        if (si >= 0) ProbeTexture("top colour", *(uint8_t**)(*(uint8_t**)(dev + 0x2028) + si * 0x268 + 0x10));
+    }
     if (ph == 2 && g_rtClear && engine) {
         uint8_t* renderer = *(uint8_t**)(engine + 0xe0);
         void* device = renderer ? *(void**)(renderer + 0x18) : nullptr;
@@ -833,6 +887,9 @@ static void Command(const std::string& line) {
     else if (c == "freeze") g_freeze = a != 0;
     else if (c == "seq") g_seq = a;
     else if (c == "recenter") wxr::Recenter();
+    else if (c == "hudplane") g_hudPlane = (int)a;
+    else if (c == "hudprobe") g_hudProbe = 4;
+    else if (c == "uiskip") g_uiSkipMask = (int)a;
     else if (c == "uipair" && g_resIdRender && n >= 3) { *(int*)(g_resIdRender - 8) = (int)a; *(int*)(g_resIdRender - 4) = (int)b; }
     else if (c == "eyes") { char b[300]; sscanf_s(line.c_str(), "%*s %299s", b, (unsigned)sizeof b); wxr::DumpPair(b); }
     else if (c == "twice") g_twiceFlat = n >= 2 ? a : -2.f;
@@ -1010,7 +1067,7 @@ static void InitThread() {
         for (wchar_t* t = extra; *t && g_keepCount < 16;) { size_t v = wcstoull(t, &t, 16); if (v) g_keepVt[g_keepCount++] = v; while (*t == L',' || *t == L' ') t++; if (!v) break; }
     }
     uint8_t* afterSite = Need("AFTER_NODE.site", "48 8B 89 ?? ?? ?? ?? E8 ?? ?? ?? ?? 80 BB ?? ?? ?? ?? 00 74 6C 44 8B 8B", 0, 7);
-    if (g_hudSplit && uiBody && nodeRun && g_rtClear && afterSite) {
+    if (uiBody && nodeRun && g_rtClear && afterSite) {  // installed always; HudSplit decides whether they change anything
         HookCall("AFTER_NODE", afterSite, (void*)H_after, (void**)&o_after);
         Hook("UI_LAYOUT_RN", uiBody, (void*)H_uiLayout, (void**)&o_uiLayout);
         Hook("RENDER_NODE_RUN", nodeRun, (void*)H_nodeRun, (void**)&o_nodeRun);
