@@ -84,3 +84,22 @@ Exe for everything below: `WoLong.exe` 1.0.26.0 (in-game "Version 1.305"), sha25
 ### Offline
 - Title: Press any button, then the menu's first choice continued the lab save straight into Mt. Dongshan ("Two Chivalrous Heroes", at a battle flag with Zhao Yun). No online prompt was seen on this route, and the probe logged **no network attempt** (connect, WSAConnect, getaddrinfo, GetAddrInfoW, gethostbyname all blocked except loopback). Steve, 2026-11-20: no firewall rule needed for this game.
 - The game shows PlayStation button names with the lab's virtual Xbox pad. The lab pad disconnects between `lab.py pad` calls and the game often drops the first press: start each pad sequence with `wait:800`.
+
+## 2026-11-20 (later): build 1 work, render twice in VR
+
+Same exe. Steve chose the held second pass (afternoon), then Fable's second pass found the same-frame route; render twice is now the default (`Mode=1`), held pass is `Mode=0`.
+
+### Render twice (Fable's RENDER_EXEC), verified
+- Hook at the one call site of `RENDER_EXEC` (exe+18be944 -> exe+18d55b0, through a stub; callee untouched). Per packet: write the left eye into the frame camera record (view data +0x150[0]: eye, target, up, the eye's off-centre lens into +0xc0, `CAM_UPDATE(rec, 1, 0)`), call the executor, the same for the right eye, then restore the record.
+- Culling: in `FRAMECAM_CTOR` the source camera gets the head pose between the eyes with a symmetric lens covering both eyes plus 5 percent, so draw lists cover both eyes.
+- Flat, mod off-VR (`twice 0`): 144 presents a second, 72 ticks, game speed 0.9997 to 0.9999, no crash. `twice 30` shows the second draw moved, sharp.
+- VR, SteamVR null driver (144 Hz display, reported period 6.94 ms, the per-app throttle did not change the rate): session state 5 at 3.4 s, eye pairs every frame (720 pairs and 720 XR frames per 5 s, 0 skipped, no slot never), submit at most 0.21 ms, xrEndFrame 0.16 ms average. Game rate set to the headset's 144, speed 1.0000.
+- Stereo by script on the pair the headset gets (`eyes` dump of the shown ring slot, `vr1_L.bmp` / `vr1_R.bmp`, picture `vr1_pair.jpg`): vertical mean -0.009 px, 76 % of blocks exactly 0, horizontal median -9 px, lower third -23 px, upper third -3 px. Right way round.
+- The game's back buffer is format 87 (B8G8R8A8_UNORM); the ring and the eye swapchains follow it (swapchain 91, BGRA sRGB).
+- Mod menu: drawn into both eyes' projection images (Picture Steady) and seen in SteamVR's Headset Window (`hs_menu3.png`); menu texture dump `menu2_menu.png`. Insert opened it (`MENU opened (key 45)`). Blending fixed to premultiplied after that shot (ImGui output is premultiplied).
+- `tools\headset_shot.py`: finds Wo Long's window by title (Rift Apart's version looked for its own window class and grabbed the game instead).
+
+### Open
+- **Render size**: images are the 1920x1080 back buffer; the null headset asks 4200x3652. Resolution table entry 3 rewritten to 2100x1826 and marked available about 1 s after start, json WINDOW + 3440x1440: the game loaded resolution index 5 (1920x1080), the back buffer stayed 1920x1080, and Screen Resolution is greyed in Windowed mode. Sent to Fable (third pass).
+- **HUD** is in both eye images (at infinity). The game's 2D screens (title, notices) too. Sent to Fable (third pass): the 2D render nodes.
+- DLSS history alternates between the eyes (Fable: the wrapper keeps current/previous view and projection in globals and rebuilds a symmetric projection). Not looked at yet.
