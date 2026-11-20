@@ -1,0 +1,19 @@
+cmake_minimum_required(VERSION 3.20)
+project(WoLongVR LANGUAGES C CXX)
+if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+  message(FATAL_ERROR "Configure with -A x64. The game is 64-bit.")
+endif()
+add_library(minhook STATIC
+  third_party/minhook/src/buffer.c
+  third_party/minhook/src/hook.c
+  third_party/minhook/src/trampoline.c
+  third_party/minhook/src/hde/hde64.c)
+target_include_directories(minhook PUBLIC third_party/minhook/include)
+# The mod loads as XINPUT1_4.dll: the game imports it statically, it is not a KnownDLL, and the menu needs XInput anyway.
+add_library(xinput1_4 SHARED src/main.cpp src/proxy.cpp src/xinput1_4.def)
+target_compile_features(xinput1_4 PRIVATE cxx_std_17)
+target_compile_definitions(xinput1_4 PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(xinput1_4 PRIVATE minhook ws2_32)
+set_property(TARGET xinput1_4 minhook PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
+add_custom_command(TARGET xinput1_4 POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:xinput1_4> ${CMAKE_CURRENT_SOURCE_DIR}/../build/xinput1_4.dll)

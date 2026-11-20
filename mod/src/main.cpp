@@ -1,0 +1,547 @@
+// WoLongVR feasibility probe. Copyright (c) 2026 scubasteve2365. MIT licence.
+// Lab build only: no OpenXR yet. Finds the hooks from HOOK_MAP.md by signature once SteamStub has decrypted
+// the code, logs each one and a call counter, and offers live switches through vrlab_command.txt:
+//   camdump            log the next source camera handed to the frame camera constructor
+//   eye <m>            move the camera sideways by m world units (left eye negative) before culling and drawing
+//   ctl <0|1>          zero-difference control: rebuild the camera matrices without changing anything
+//   freeze <0|1>       game time step 0 every frame (world held still, picture still drawn)
+//   rate <hz>          write the game's frame rate (time step 1/hz and the game's limiter)
+//   vsync <0|1>        game VSync option (1 on, 0 off)
+//   slot <n> <m>       copy frame camera slot 0 into slot n, moved m sideways (0 m turns it off), before the render
+//   seq <m>            held second pass: even frames left eye (time step doubled), odd frames right eye (step 0)
+//   stats <s>          seconds between STAT lines
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <psapi.h>
+#include <atomic>
+#include <cmath>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+#include "MinHook.h"
+#include "proxy.h"
+
+static const char* kVersion = "probe 1";
+static FILE* g_log = nullptr;
+static std::mutex g_logLock;
+static ULONGLONG g_t0 = 0;
+static std::wstring g_dir;
+static uint8_t* g_base = nullptr;
+static size_t g_imageSize = 0;
+
+static void Log(const char* fmt, ...) {
+    std::lock_guard<std::mutex> lk(g_logLock);
+    if (!g_log) return;
+    double t = (GetTickCount64() - g_t0) / 1000.0;
+    fprintf(g_log, "%9.3f ", t);
+    va_list a;
+    va_start(a, fmt);
+    vfprintf(g_log, fmt, a);
+    va_end(a);
+    fputc('\n', g_log);
+    fflush(g_log);
+}
+
+// ---------------------------------------------------------------- signatures
+struct Sec { uint8_t* p; size_t n; };
+static std::vector<Sec> ExecSections() {
+    std::vector<Sec> out;
+    auto dos = (IMAGE_DOS_HEADER*)g_base;
+    auto nt = (IMAGE_NT_HEADERS64*)(g_base + dos->e_lfanew);
+    auto s = IMAGE_FIRST_SECTION(nt);
+    for (int i = 0; i < nt->FileHeader.NumberOfSections; i++, s++)
+        if (s->Characteristics & IMAGE_SCN_MEM_EXECUTE) out.push_back({g_base + s->VirtualAddress, s->Misc.VirtualSize});
+    return out;
+}
+static bool ParsePat(const char* pat, std::vector<int>& out) {
+    out.clear();
+    for (const char* p = pat; *p;) {
+        if (*p == ' ') { p++; continue; }
+        if (p[0] == '?') { out.push_back(-1); p += (p[1] == '?') ? 2 : 1; continue; }
+        int v = 0;
+        if (sscanf_s(p, "%2x", &v) != 1) return false;
+        out.push_back(v);
+        p += 2;
+    }
+    return !out.empty();
+}
+// Matches in one section, at most 4. No C++ objects here, so a fault while SteamStub is busy is caught.
+static int ScanRaw(const uint8_t* p, size_t n, const int* b, size_t bn, uint8_t** first, int count) {
+    __try {
+        if (n < bn) return count;
+        size_t last = n - bn;
+        for (size_t i = 0; i <= last; i++) {
+            if (b[0] >= 0 && p[i] != b[0]) continue;
+            size_t k = 1;
+            for (; k < bn; k++) if (b[k] >= 0 && p[i + k] != (uint8_t)b[k]) break;
+            if (k == bn) {
+                if (!count) *first = (uint8_t*)p + i;
+                if (++count > 3) return count;
+            }
+        }
+        return count;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+// Every match in the executable sections (found by their flags, not their names), at most 4. -1 if the code could not be read.
+static int Scan(const char* pat, uint8_t** first) {
+    std::vector<int> b;
+    if (!ParsePat(pat, b)) return 0;
+    int count = 0;
+    *first = nullptr;
+    for (auto& s : ExecSections()) {
+        count = ScanRaw(s.p, s.n, b.data(), b.size(), first, count);
+        if (count < 0 || count > 3) return count;
+    }
+    return count;
+}
+static uint8_t* Rel32(uint8_t* at) { return at + 4 + *(int32_t*)at; }  // at = the 4-byte displacement, last in its instruction
+static size_t Rva(const void* p) { return (const uint8_t*)p - g_base; }
+
+struct Found { const char* name; uint8_t* addr; int count; };
+static std::vector<Found> g_found;
+static uint8_t* Need(const char* name, const char* pat, int kind, int off) {
+    // kind 0: match + off is the point. 1: call at match+off, return its target. 2: disp32 at match+off.
+    uint8_t* m = nullptr;
+    int c = Scan(pat, &m);
+    uint8_t* r = nullptr;
+    if (c == 1) {
+        if (kind == 0) r = m + off;
+        else if (kind == 1) r = (m[off] == 0xE8) ? Rel32(m + off + 1) : nullptr;
+        else r = Rel32(m + off);
+    }
+    Log("HOOK %-22s matches %d  %s exe+%zx", name, c, r ? "found" : "NOT FOUND", r ? Rva(r) : 0);
+    g_found.push_back({name, r, c});
+    return r;
+}
+
+// ---------------------------------------------------------------- game pointers and switches
+static uint8_t** g_appGlobal = nullptr;     // CDX12Application*
+static int32_t* g_optVsync = nullptr;       // 0 ON, 1 OFF
+static uint8_t* g_optFps = nullptr;         // 0 = 60, 1 = 120, 2 = 30
+using CamUpdateFn = void(__fastcall*)(void*, bool, bool);
+using FrustumFn = void(__fastcall*)(void*, const void*, uint8_t);
+static CamUpdateFn g_camUpdate = nullptr;
+static FrustumFn g_frustum = nullptr;
+
+static std::atomic<bool> g_camDump{false}, g_ctl{false}, g_freeze{false};
+static std::atomic<float> g_eye{0.f}, g_seq{0.f}, g_slotOff{0.f};
+static std::atomic<int> g_slot{0};
+static std::atomic<int> g_statsMs{5000};
+
+// counters (per stats window)
+static std::atomic<uint64_t> c_ctor{0}, c_viewBegin{0}, c_vsrn{0}, c_nodeA{0}, c_nodeB{0}, c_tick{0}, c_present{0}, c_slotDone{0};
+static std::atomic<uint64_t> c_vsrnSlot[40];
+static std::atomic<uint32_t> g_maskSeen{0}, g_maskOr{0};
+static std::atomic<uint64_t> g_frame{0};          // counted at the game tick
+static std::atomic<int> g_parity{0};              // eye this frame in seq mode: 0 left, 1 right
+static std::atomic<uint32_t> g_ctorThisFrame{0};
+static double g_dtSum = 0;                        // game seconds stepped in the window
+static std::mutex g_dtLock;
+static std::atomic<DWORD> g_tidTick{0}, g_tidCtor{0}, g_tidVsrn{0}, g_tidPresent{0};
+
+static uint8_t* App() { return g_appGlobal ? *g_appGlobal : nullptr; }
+
+static bool Readable(const void* p, size_t n) {
+    MEMORY_BASIC_INFORMATION mbi;
+    if (!VirtualQuery(p, &mbi, sizeof mbi)) return false;
+    if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return false;
+    return (uint8_t*)p + n <= (uint8_t*)mbi.BaseAddress + mbi.RegionSize;
+}
+
+static void LogMat(const char* what, const float* m) {
+    Log("  %s [%9.4f %9.4f %9.4f %9.4f] [%9.4f %9.4f %9.4f %9.4f] [%9.4f %9.4f %9.4f %9.4f] [%9.4f %9.4f %9.4f %9.4f]", what,
+        m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12], m[13], m[14], m[15]);
+}
+static void DumpCamera(const char* tag, const uint8_t* c) {
+    const float* f = (const float*)c;
+    Log("CAM %s vt exe+%zx eye (%.4f %.4f %.4f) target (%.4f %.4f %.4f) up (%.4f %.4f %.4f)", tag, Rva(*(void**)c),
+        f[4], f[5], f[6], f[8], f[9], f[10], f[12], f[13], f[14]);
+    LogMat("view built +40", (const float*)(c + 0x40));
+    LogMat("view used +80", (const float*)(c + 0x80));
+    LogMat("proj +c0", (const float*)(c + 0xc0));
+    LogMat("w2clip +100", (const float*)(c + 0x100));
+    const float* n = (const float*)(c + 0x140);
+    Log("  near %.4f far %.4f fov %.5f aspect %.5f roll %.4f ortho %.4f flags %08x dirty %d %d scale %.3f %.3f", n[0], n[1], n[2], n[3], n[4], n[5],
+        *(uint32_t*)(c + 0x158), c[0x160], c[0x161], *(float*)(c + 0x1d40), *(float*)(c + 0x1d44));
+}
+
+// Sideways move of a camera record: eye and target along right = forward x up, then the view rebuilt.
+static void MoveSideways(uint8_t* c, float m, bool rebuild) {
+    float* f = (float*)c;
+    float fx = f[8] - f[4], fy = f[9] - f[5], fz = f[10] - f[6];
+    float ux = f[12], uy = f[13], uz = f[14];
+    float rx = fy * uz - fz * uy, ry = fz * ux - fx * uz, rz = fx * uy - fy * ux;
+    float l = std::sqrt(rx * rx + ry * ry + rz * rz);
+    if (l > 1e-6f && m != 0.f) {
+        rx /= l; ry /= l; rz /= l;
+        f[4] += rx * m; f[5] += ry * m; f[6] += rz * m;
+        f[8] += rx * m; f[9] += ry * m; f[10] += rz * m;
+    }
+    if (rebuild && g_camUpdate) g_camUpdate(c, true, false);
+}
+
+// ---------------------------------------------------------------- hooks
+using CtorFn = void*(__fastcall*)(void*, void*, uint8_t*, float, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
+                                  uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+static CtorFn o_ctor;
+static void* __fastcall H_ctor(void* rec, void* alloc, uint8_t* src, float a4, uint64_t a5, uint64_t a6, uint64_t a7, uint64_t a8, uint64_t a9,
+                               uint64_t a10, uint64_t a11, uint64_t a12, uint64_t a13, uint64_t a14, uint64_t a15, uint64_t a16, uint64_t a17,
+                               uint64_t a18, uint64_t a19, uint64_t a20, uint64_t a21, uint64_t a22) {
+    c_ctor++;
+    g_tidCtor = GetCurrentThreadId();
+    uint32_t idx = g_ctorThisFrame++;
+    if (g_camDump.exchange(false)) {
+        Log("CAMDUMP ctor call %u this frame, a4 %.4f a5 %llx", idx, a4, (unsigned long long)a5);
+        DumpCamera("source", src);
+    }
+    float seq = g_seq.load();
+    float m = seq != 0.f ? (g_parity ? seq * 0.5f : -seq * 0.5f) : g_eye.load();
+    bool touch = idx == 0 && (m != 0.f || g_ctl.load());
+    alignas(16) uint8_t save[0x170];
+    if (touch) {
+        memcpy(save, src, sizeof save);
+        MoveSideways(src, m, true);
+    }
+    void* r = o_ctor(rec, alloc, src, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22);
+    if (touch) memcpy(src, save, sizeof save);
+    return r;
+}
+
+// Our own frame camera records for the slot test: a small ring so the render side never sees one rewritten mid-use.
+static uint8_t* g_slotRing[4] = {};
+static int g_slotAt = 0;
+using ViewBeginFn = void(__fastcall*)(uint8_t*, void*, void*, void*, void*, void*);
+static ViewBeginFn o_viewBegin;
+static void __fastcall H_viewBegin(uint8_t* view, void* a2, void* a3, void* a4, void* a5, void* a6) {
+    c_viewBegin++;
+    o_viewBegin(view, a2, a3, a4, a5, a6);
+    uint8_t* vd = *(uint8_t**)(view + 0x3ca0);
+    if (!vd) return;
+    uint32_t mask = *(uint32_t*)(vd + 0xe60);
+    g_maskSeen = mask;
+    g_maskOr |= mask;
+    int slot = g_slot.load();
+    if (slot > 0 && slot < 32) {
+        uint8_t* rec0 = *(uint8_t**)(vd + 0x150);
+        if (rec0) {
+            if (!g_slotRing[0])
+                for (auto& p : g_slotRing) p = (uint8_t*)VirtualAlloc(nullptr, 0x3000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+            uint8_t* copy = g_slotRing[g_slotAt++ & 3];
+            memcpy(copy, rec0, 0x2a20);
+            MoveSideways(copy, g_slotOff.load(), true);
+            if (g_frustum) g_frustum(copy + 0x25d0, copy + 0x100, (uint8_t)((*(uint32_t*)(copy + 0x158) >> 1) & 1));
+            *(uint8_t**)(vd + 0x150 + slot * 8) = copy;
+            *(uint32_t*)(vd + 0xe60) = mask | (1u << slot);
+            c_slotDone++;
+        }
+    }
+}
+
+using NodeFn = bool(__fastcall*)(uint8_t*, uint8_t*, uint32_t, uint8_t*);
+static NodeFn o_vsrn, o_nodeA, o_nodeB;
+static bool __fastcall H_vsrn(uint8_t* node, uint8_t* engine, uint32_t vi, uint8_t* vd) {
+    c_vsrn++;
+    g_tidVsrn = GetCurrentThreadId();
+    if (vd) {
+        uint8_t* r = *(uint8_t**)(engine + 0xe0);
+        uint32_t base = r ? (*(uint32_t*)(r + 0x5c4) & 0x7fffffff) : 0;
+        uint32_t s = ((*(uint32_t*)(node + 0x58c) >> 24) & 0x7f) + base;
+        c_vsrnSlot[s < 39 ? s : 39]++;
+    }
+    return o_vsrn(node, engine, vi, vd);
+}
+static bool __fastcall H_nodeA(uint8_t* n, uint8_t* e, uint32_t vi, uint8_t* vd) { c_nodeA++; return o_nodeA(n, e, vi, vd); }
+static bool __fastcall H_nodeB(uint8_t* n, uint8_t* e, uint32_t vi, uint8_t* vd) { c_nodeB++; return o_nodeB(n, e, vi, vd); }
+
+using TickFn = void(__fastcall*)(uint8_t*, void*, void*, void*);
+static TickFn o_tick;
+static void __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4) {
+    o_tick(worker, a2, a3, a4);
+    c_tick++;
+    g_tidTick = GetCurrentThreadId();
+    uint64_t f = g_frame++;
+    g_ctorThisFrame = 0;
+    uint8_t* app = App();
+    if (!app) return;
+    uint8_t* ctx = *(uint8_t**)(app + 0x2f8);
+    float mul = 1.f;
+    if (g_freeze) mul = 0.f;
+    else if (g_seq.load() != 0.f) {
+        g_parity = (int)(f & 1);
+        mul = (f & 1) ? 0.f : 2.f;
+    }
+    if (mul != 1.f) {
+        *(float*)(app + 0x490) *= mul;
+        *(float*)(app + 0x494) *= mul;
+        if (ctx) for (int i = 0; i < 4; i++) *(float*)(ctx + 0x10 + 4 * i) *= mul;
+    }
+    if (ctx) {
+        std::lock_guard<std::mutex> lk(g_dtLock);
+        g_dtSum += *(float*)(ctx + 0x10);
+    }
+}
+
+using PresentFn = void*(__fastcall*)(uint8_t*, void*, void*, void*);
+static PresentFn o_present;
+static LARGE_INTEGER g_qpf, g_winStart;
+static uint64_t g_winFrames = 0;
+static double g_maxGap = 0;
+static LARGE_INTEGER g_lastPresent{};
+static void __fastcall StatsMaybe();
+static void* __fastcall H_present(uint8_t* dev, void* a2, void* a3, void* a4) {
+    void* r = o_present(dev, a2, a3, a4);
+    c_present++;
+    g_tidPresent = GetCurrentThreadId();
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    if (g_lastPresent.QuadPart) {
+        double gap = double(now.QuadPart - g_lastPresent.QuadPart) / g_qpf.QuadPart;
+        if (gap > g_maxGap) g_maxGap = gap;
+    }
+    g_lastPresent = now;
+    g_winFrames++;
+    StatsMaybe();
+    return r;
+}
+
+static void __fastcall StatsMaybe() {
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    if (!g_winStart.QuadPart) { g_winStart = now; return; }
+    double secs = double(now.QuadPart - g_winStart.QuadPart) / g_qpf.QuadPart;
+    if (secs * 1000 < g_statsMs) return;
+    double dt;
+    {
+        std::lock_guard<std::mutex> lk(g_dtLock);
+        dt = g_dtSum;
+        g_dtSum = 0;
+    }
+    uint64_t fr = g_winFrames, ticks = c_tick.exchange(0);
+    uint8_t* app = App();
+    int rate = app ? *(int*)(app + 0x484) : -1, rate2 = app ? *(int*)(app + 0x48c) : -1;
+    float appDt = app ? *(float*)(app + 0x490) : 0.f;
+    uint32_t paused = app ? *(uint32_t*)(app + 0x378) : 0;
+    double f = fr ? double(fr) : 1.0;
+    char slots[256] = {};
+    int at = 0;
+    for (int s = 0; s < 40; s++) {
+        uint64_t v = c_vsrnSlot[s].exchange(0);
+        if (v) at += snprintf(slots + at, sizeof slots - at, " s%d:%.2f", s, v / f);
+    }
+    Log("STAT %.1fs frames %llu (%.2f fps) ticks %llu max gap %.1f ms | game s per real s %.4f (dt sum %.3f) rate %d/%d appdt %.5f flags378 %x vsync opt %d fps opt %d"
+        " | per frame: ctor %.2f viewbegin %.2f vsrn %.2f nodeA %.2f nodeB %.2f slotcopies %.2f | mask now %x ever %x | vsrn slots%s | tids tick %lu ctor %lu vsrn %lu present %lu",
+        secs, (unsigned long long)fr, fr / secs, (unsigned long long)ticks, g_maxGap * 1000, dt / secs, dt, rate, rate2, appDt, paused,
+        g_optVsync ? *g_optVsync : -1, g_optFps ? *g_optFps : -1, c_ctor.exchange(0) / f, c_viewBegin.exchange(0) / f, c_vsrn.exchange(0) / f,
+        c_nodeA.exchange(0) / f, c_nodeB.exchange(0) / f, c_slotDone.exchange(0) / f, g_maskSeen.load(), g_maskOr.exchange(0), slots,
+        g_tidTick.load(), g_tidCtor.load(), g_tidVsrn.load(), g_tidPresent.load());
+    g_winStart = now;
+    g_winFrames = 0;
+    g_maxGap = 0;
+}
+
+void ProxyFilterState(DWORD, void*, DWORD) {}
+
+// ---------------------------------------------------------------- offline: the game's own network calls fail
+static std::atomic<int> g_netLogged{0};
+static void NetNote(const char* what, const char* host) {
+    if (g_netLogged++ < 40) Log("NET blocked %s %s", what, host ? host : "");
+}
+using ConnectFn = int(WSAAPI*)(SOCKET, const sockaddr*, int);
+using WsaConnectFn = int(WSAAPI*)(SOCKET, const sockaddr*, int, LPWSABUF, LPWSABUF, LPQOS, LPQOS);
+using GaiFn = INT(WSAAPI*)(PCSTR, PCSTR, const ADDRINFOA*, PADDRINFOA*);
+using GaiWFn = INT(WSAAPI*)(PCWSTR, PCWSTR, const ADDRINFOW*, PADDRINFOW*);
+using GhbnFn = hostent*(WSAAPI*)(const char*);
+static ConnectFn o_connect; static WsaConnectFn o_wsaConnect; static GaiFn o_gai; static GaiWFn o_gaiW; static GhbnFn o_ghbn;
+static bool Loopback(const sockaddr* a) {
+    if (a && a->sa_family == AF_INET) return (ntohl(((const sockaddr_in*)a)->sin_addr.s_addr) >> 24) == 127;
+    if (a && a->sa_family == AF_INET6) return IN6_IS_ADDR_LOOPBACK(&((const sockaddr_in6*)a)->sin6_addr);
+    return false;
+}
+static int WSAAPI H_connect(SOCKET s, const sockaddr* a, int n) {
+    if (Loopback(a)) return o_connect(s, a, n);
+    char buf[64] = {};
+    if (a && a->sa_family == AF_INET) inet_ntop(AF_INET, &((const sockaddr_in*)a)->sin_addr, buf, sizeof buf);
+    NetNote("connect", buf);
+    WSASetLastError(WSAENETUNREACH);
+    return SOCKET_ERROR;
+}
+static int WSAAPI H_wsaConnect(SOCKET s, const sockaddr* a, int n, LPWSABUF b, LPWSABUF c, LPQOS d, LPQOS e) {
+    if (Loopback(a)) return o_wsaConnect(s, a, n, b, c, d, e);
+    NetNote("WSAConnect", nullptr);
+    WSASetLastError(WSAENETUNREACH);
+    return SOCKET_ERROR;
+}
+static INT WSAAPI H_gai(PCSTR host, PCSTR port, const ADDRINFOA* h, PADDRINFOA* out) {
+    if (host && (!_stricmp(host, "localhost") || !strncmp(host, "127.", 4))) return o_gai(host, port, h, out);
+    NetNote("getaddrinfo", host);
+    if (out) *out = nullptr;
+    return WSAHOST_NOT_FOUND;
+}
+static INT WSAAPI H_gaiW(PCWSTR host, PCWSTR port, const ADDRINFOW* h, PADDRINFOW* out) {
+    if (host && (!_wcsicmp(host, L"localhost") || !wcsncmp(host, L"127.", 4))) return o_gaiW(host, port, h, out);
+    char b[256] = {};
+    if (host) WideCharToMultiByte(CP_UTF8, 0, host, -1, b, sizeof b - 1, nullptr, nullptr);
+    NetNote("GetAddrInfoW", b);
+    if (out) *out = nullptr;
+    return WSAHOST_NOT_FOUND;
+}
+static hostent* WSAAPI H_ghbn(const char* host) {
+    NetNote("gethostbyname", host);
+    WSASetLastError(WSAHOST_NOT_FOUND);
+    return nullptr;
+}
+static void BlockNetwork() {
+    HMODULE ws = LoadLibraryW(L"ws2_32.dll");
+    struct { const char* n; void* d; void** o; } h[] = {{"connect", (void*)H_connect, (void**)&o_connect},
+        {"WSAConnect", (void*)H_wsaConnect, (void**)&o_wsaConnect}, {"getaddrinfo", (void*)H_gai, (void**)&o_gai},
+        {"GetAddrInfoW", (void*)H_gaiW, (void**)&o_gaiW}, {"gethostbyname", (void*)H_ghbn, (void**)&o_ghbn}};
+    int ok = 0;
+    for (auto& x : h) {
+        void* t = ws ? (void*)GetProcAddress(ws, x.n) : nullptr;
+        if (t && MH_CreateHook(t, x.d, x.o) == MH_OK && MH_EnableHook(t) == MH_OK) ok++;
+    }
+    Log("NET offline: %d of 5 ws2_32 calls blocked for the game process (loopback allowed)", ok);
+}
+
+// ---------------------------------------------------------------- commands
+static void Command(const std::string& line) {
+    char w[64] = {};
+    float a = 0, b = 0;
+    int n = sscanf_s(line.c_str(), "%63s %f %f", w, (unsigned)sizeof w, &a, &b);
+    if (n < 1) return;
+    std::string c = w;
+    uint8_t* app = App();
+    if (c == "camdump") g_camDump = true;
+    else if (c == "eye") g_eye = a;
+    else if (c == "ctl") g_ctl = a != 0;
+    else if (c == "freeze") g_freeze = a != 0;
+    else if (c == "seq") g_seq = a;
+    else if (c == "stats") g_statsMs = (int)(a * 1000);
+    else if (c == "slot") { g_slotOff = b; g_slot = (int)a; }
+    else if (c == "rate" && app) { *(int*)(app + 0x484) = (int)a; *(int*)(app + 0x48c) = (int)a; }
+    else if (c == "vsync" && g_optVsync) *g_optVsync = a != 0 ? 0 : 1;
+    else { Log("CMD unknown: %s", line.c_str()); return; }
+    Log("CMD %s", line.c_str());
+}
+static void CommandThread() {
+    std::wstring path = g_dir + L"\\vrlab_command.txt";
+    DeleteFileW(path.c_str());
+    long long pos = 0;
+    for (;;) {
+        Sleep(100);
+        HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        LARGE_INTEGER size;
+        GetFileSizeEx(h, &size);
+        if (size.QuadPart > pos) {
+            std::string buf((size_t)(size.QuadPart - pos), '\0');
+            LARGE_INTEGER p;
+            p.QuadPart = pos;
+            SetFilePointerEx(h, p, nullptr, FILE_BEGIN);
+            DWORD got = 0;
+            ReadFile(h, buf.data(), (DWORD)buf.size(), &got, nullptr);
+            size_t end = buf.rfind('\n');
+            if (end != std::string::npos) {
+                pos += end + 1;
+                size_t s = 0;
+                while (s <= end) {
+                    size_t e = buf.find('\n', s);
+                    std::string l = buf.substr(s, e - s);
+                    while (!l.empty() && (l.back() == '\r' || l.back() == ' ')) l.pop_back();
+                    if (!l.empty()) Command(l);
+                    s = e + 1;
+                }
+            }
+        }
+        CloseHandle(h);
+    }
+}
+
+// ---------------------------------------------------------------- start
+static bool Hook(const char* name, void* target, void* detour, void** orig) {
+    if (!target) return false;
+    MH_STATUS s = MH_CreateHook(target, detour, orig);
+    if (s == MH_OK) s = MH_EnableHook(target);
+    Log("HOOKED %-20s exe+%zx %s", name, Rva(target), s == MH_OK ? "in place" : MH_StatusToString(s));
+    return s == MH_OK;
+}
+static bool BytesAre(size_t rva, const char* hex) {
+    std::vector<int> b;
+    ParsePat(hex, b);
+    for (size_t i = 0; i < b.size(); i++) if (b[i] >= 0 && g_base[rva + i] != (uint8_t)b[i]) return false;
+    return true;
+}
+
+static void InitThread() {
+    // SteamStub decrypts .text after the loader has run us: wait until the code is readable.
+    const char* probe = "0F 28 44 24 20 4C 8D B3 ?? ?? ?? ?? 0F 28 4C 24 30";  // FRAMECAM_CTOR.body
+    MH_Initialize();
+    BlockNetwork();
+    ULONGLONG start = GetTickCount64();
+    uint8_t* m = nullptr;
+    while (Scan(probe, &m) != 1) {
+        if (GetTickCount64() - start > 120000) { Log("START code never became readable in 120 s, nothing hooked"); return; }
+        Sleep(50);
+    }
+    Log("START code readable after %llu ms", GetTickCount64() - start);
+    Sleep(200);
+
+    uint8_t* ctorA = Need("FRAMECAM_CTOR.call", "4C 8D 85 ?? ?? ?? ?? 48 8D 57 18 48 8B C8 E8 ?? ?? ?? ?? 4C 8B E0", 1, 0xe);
+    uint8_t* ctorB = Need("FRAMECAM_CTOR.body", "0F 28 44 24 20 4C 8D B3 ?? ?? ?? ?? 0F 28 4C 24 30", 0, -0x36);
+    uint8_t* viewBegin = Need("VIEW_BEGIN.call", "48 8D 44 24 40 48 89 44 24 28 8B 87 ?? ?? ?? ?? 89 44 24 20 E8", 1, 0x14);
+    uint8_t* vsrn = Need("VIEWSETTING_RN.body", "48 8B 82 ?? ?? ?? ?? 33 DB 48 85 C0 74 0C 8B 80", 0, -0x54);
+    uint8_t* camUpA = Need("CAM_UPDATE.call", "41 B0 01 33 D2 48 8D 8D ?? ?? ?? ?? E8 ?? ?? ?? ?? F3 0F 10 85", 1, 0xc);
+    uint8_t* camUpB = Need("CAM_UPDATE.body", "0F 10 41 10 0F 10 51 30 0F 28 C8 0F 5C 49 20", 0, -0x32);
+    uint8_t* frus = Need("FRUSTUM_BUILD.call", "44 8B 82 ?? ?? ?? ?? 48 81 C2 ?? ?? ?? ?? 41 D1 E8 41 80 E0 01 E8 ?? ?? ?? ?? 44 8B 9C 24", 1, 0x15);
+    uint8_t* tick = Need("TICK_FIXED_DT.body", "8B 86 ?? ?? ?? ?? 0F 57 C0 8B 8E ?? ?? ?? ?? F3 0F 10 0D ?? ?? ?? ?? 48 8B 7C 24 78", 0, -0xf7);
+    uint8_t* pres = Need("PRESENT.call", "48 8B 5E 18 48 8D 8E ?? ?? ?? ?? 4C 8B C6 E8 ?? ?? ?? ?? 48 8B CB E8", 1, 0x16);
+    uint8_t* presB = Need("PRESENT.body", "8B 97 ?? ?? ?? ?? 48 85 ED 0F B6 C3 8B CE 0F 45 C8", 0, -0x29e);
+    uint8_t* app = Need("G_APP.glob", "48 8B 05 ?? ?? ?? ?? C7 80 ?? ?? ?? ?? ?? ?? ?? ?? 48 8B 05 ?? ?? ?? ?? C7 80 ?? ?? ?? ?? ?? ?? ?? ?? EB 46", 2, 3);
+    uint8_t* vs = Need("OPT_VSYNC.load", "4C 8D 05 ?? ?? ?? ?? 48 8B CD 48 8D 15 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8D 15 ?? ?? ?? ?? 48 8B CD E8 ?? ?? ?? ?? 48 8D 15 ?? ?? ?? ?? 48 8B CD E8 ?? ?? ?? ?? 48 8D 15", 2, 0xd);
+    uint8_t* fps = Need("TICK_FPS_APPLY.glob", "0F B6 05 ?? ?? ?? ?? 3A 05 ?? ?? ?? ?? 0F 84 ?? ?? ?? ?? 0F B6 C8 84 C0", 2, 3);
+    Log("AGREE ctor %s, cam update %s, present %s", ctorA && ctorA == ctorB ? "yes" : "NO", camUpA && camUpA == camUpB ? "yes" : "NO",
+        pres && pres == presB ? "yes" : "NO");
+    g_appGlobal = (uint8_t**)app;
+    g_optVsync = (int32_t*)vs;
+    g_optFps = fps;
+    g_camUpdate = (CamUpdateFn)camUpA;
+    g_frustum = (FrustumFn)frus;
+
+    Hook("FRAMECAM_CTOR", ctorA && ctorA == ctorB ? ctorA : nullptr, (void*)H_ctor, (void**)&o_ctor);
+    Hook("VIEW_BEGIN", viewBegin, (void*)H_viewBegin, (void**)&o_viewBegin);
+    Hook("VIEWSETTING_RN", vsrn, (void*)H_vsrn, (void**)&o_vsrn);
+    Hook("TICK_FIXED_DT", tick, (void*)H_tick, (void**)&o_tick);
+    Hook("PRESENT", pres && pres == presB ? pres : nullptr, (void*)H_present, (void**)&o_present);
+    // Probe only, not in the hook map yet: render nodes that run a subtree per camera slot (exe 1.0.26.0 addresses, bytes checked).
+    if (BytesAre(0x198d340, "44 89 44 24 18 55 41 54 41 55 48 83 EC 60")) Hook("NODE_SLOTLIST", g_base + 0x198d340, (void*)H_nodeA, (void**)&o_nodeA);
+    else Log("HOOK NODE_SLOTLIST bytes differ, not hooked");
+    if (BytesAre(0x198d940, "48 89 5C 24 08 57 48 83 EC 30 48 8B 9A E0 00 00")) Hook("NODE_SLOTONE", g_base + 0x198d940, (void*)H_nodeB, (void**)&o_nodeB);
+    else Log("HOOK NODE_SLOTONE bytes differ, not hooked");
+    Log("SLOTLIST table exe+2763f70: %u %u", *(uint32_t*)(g_base + 0x2763f70), *(uint32_t*)(g_base + 0x2763f74));
+    std::thread(CommandThread).detach();
+}
+
+BOOL APIENTRY DllMain(HMODULE mod, DWORD reason, LPVOID) {
+    if (reason != DLL_PROCESS_ATTACH) return TRUE;
+    DisableThreadLibraryCalls(mod);
+    g_t0 = GetTickCount64();
+    QueryPerformanceFrequency(&g_qpf);
+    wchar_t exe[MAX_PATH];
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    g_dir = exe;
+    g_dir = g_dir.substr(0, g_dir.find_last_of(L"\\/"));
+    g_base = (uint8_t*)GetModuleHandleW(nullptr);
+    _wfopen_s(&g_log, (g_dir + L"\\WoLongVR.log").c_str(), L"w");
+    bool ok = ProxyLoad(g_dir);
+    Log("WoLongVR %s, exe %ls, real xinput %ls (%s)", kVersion, exe, ProxyRealPath(), ok ? "loaded" : "FAILED");
+    CreateThread(nullptr, 0, [](void*) -> DWORD { InitThread(); return 0; }, nullptr, 0, nullptr);
+    return TRUE;
+}
