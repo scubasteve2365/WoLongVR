@@ -1,0 +1,9 @@
+re/
+__pycache__/
+*.pyc
+*.exe
+*.bin
+*.dmp
+*.mdmp
+*.pdb
+build/
