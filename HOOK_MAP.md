@@ -24,7 +24,7 @@ The analysis copy is for reading only: never run it, never ship it, never put it
 
 ## How to read the signatures
 
-- Every pattern matches exactly once in the executable sections of the analysis copy (`tools\sigcheck.py`, 72 of 72 rows after the second pass). `??` is a wildcard: every 4-byte displacement, 4-byte immediate and call or jump distance is wildcarded.
+- Every pattern matches exactly once in the executable sections of the analysis copy (`tools\sigcheck.py`, 87 of 87 rows after the third pass). `??` is a wildcard: every 4-byte displacement, 4-byte immediate and call or jump distance is wildcarded.
 - No pattern starts on a function's first bytes. A function is found either from a **call site** (take the call's target and check it) or from a pattern **inside the body** (function start = match minus the delta given). Where both exist they must agree.
 - "disp32 resolves to" means: read the 4-byte displacement at that offset; the address is the end of that instruction plus the displacement.
 - Classes named with RTTI can also be found by their type name (`.?AV...@@`): sigcheck prints 7 vtable slots found that way. The engine's own objects (camera object, 3D view, post effect parameters) have **no RTTI**.
@@ -320,6 +320,121 @@ For DLSS in both eyes this means:
 
 New RTTI rows in sigcheck: `CDX12KatanaRenderer` slot 3 (exe+14273a0, skip repeated frames), slot 28 (exe+dbb30, begin), slot 66 (exe+dc0e0, DLSS camera step).
 
+## Third pass (2026-11-20): render size and the UI
+
+Static reading only, same analysis copy, game not launched. "Proven" means read in the code. Nothing in this section has run.
+
+### Question 1: render size and back buffer size, independent of the window
+
+**Every size in the game is a resolution table entry looked up by an id byte.** The option index (exe+4141f4c, `resolution` in the json) is only turned into ids in one small function. After that nobody reads the option for sizes. So the mod should leave the option and the menu alone and set the ids.
+
+Resolution table: exe+2f6f7a0, 15 entries of 0x1c bytes. Entry: +4 id byte, +8 width, +0xc height, +0x10 "valid" byte (1). Every lookup walks the table for the id, falls back to the entry with id 8 (1920x1080), then to the last entry.
+
+| What | Address | Used for |
+|---|---|---|
+| Option index to id table | exe+21d97d0 (bytes: index 0 to 8 give id 0, 3, 4, 7, 6, 8, 9, 10, 11) | `RES_OPTION_TO_ID` |
+| Id: render base size | exe+4141ecc (`RES_ID_RENDER`) | app reset: goes through the upscaler setting to renderer +0x5b0 (width) and +0x5b4 (height), the internal 3D size |
+| Id: output size | exe+4141ecd (`RES_ID_OUTPUT`) | **back buffer size** (all three reset callers), the renderer's output target size, UI and about 30 other readers |
+| Id: window size | exe+4141ece (`RES_ID_WINDOW`) | window placement only (exe+1402db0) |
+| Current size pair | exe+4141ec4 (width), exe+4141ec8 (height) | copy of the output entry's size, read by a few game functions |
+| Availability bytes by id | exe+30b46b8 (`RES_AVAIL`) | load check and menu only |
+
+How the pieces run:
+- **Id setter** exe+7e7e30 `(cl = flag)`: option index to id, writes that id to all three id bytes and exe+4141ec0, the size pair to exe+4141ec4, and with flag 0 sets app +0x93a (ask for a display apply). Called from the option load and from the menu's resolution page (exe+1221b40).
+- **Option load** exe+7e5830 (from the window init exe+1401f30, at start): defaults (exe+7e6c70, which already runs the availability refresh), reads the json, then checks the loaded index: its entry must have valid = 1 and availability[id] != 0, else it replaces the index with the best fit (exe+7e7140). Then the id setter. **This is why the lab test fell back to 1920x1080: the check runs once at start, before the table was changed, and the availability is rebuilt from the desktop size.**
+- **Availability refresh** exe+7e71e0 (through exe+7e7650): from the desktop and monitor size. Called by the defaults, the option load, the menu page (exe+121fd50) and `WM_SIZE`.
+- **`WM_SIZE`, display mode WINDOW only** (`WNDPROC.size`): refreshes availability, takes the best fitting option index, and if that index is larger than the option's index (the chosen option is bigger than what fits) it sets display mode FULLSCREEN (exe+4141ed0 = 1, app +0x92b = 1). It compares the **option index**, not the ids. With the option left at a size that fits, this never fires.
+- **Display apply** exe+1404ef0 (`DISPLAY_APPLY`, every frame): runs when one of app +0x928, +0x92a, +0x92b, +0x939, +0x93a, +0x93b is set. Places the window from the window id, and queues a device reset on the renderer (renderer +0x4880 mode code or +0x489c = 1, rectangles at +0x4884, +0x488c, +0x4894). With app +0x93a set it also copies the output id into the window id afterwards.
+- **Pending reset**: the renderer's begin (slot 28, exe+dbb30) sees the queued request and calls exe+e8f20, which calls the **app reset** exe+f33a0 (`APP_RESET.call`) with a small block {width, height, ...} taken from the output id's entry. The other two callers (app slots 21 and 24, exe+14035d0 and exe+1402aa0) do the same.
+- **App reset** exe+f33a0 `(rcx = app, rdx = block)`: device reset exe+161d5b0 with width and height from the block (this is the back buffer: `SWAPCHAIN_CREATE` at first, later `ResizeTarget` and `ResizeBuffers`, `SWAP_RESIZE.site`), then render size from the render id's entry through the upscaler setting object (app +0x738, vtable slot 3) into renderer +0x5b0, +0x5b4 (`RENDER_SIZE.store`), then the renderer's targets are rebuilt (exe+19edcb0) with the output id's entry as output size.
+
+**Recipe (one place, any aspect, larger than the desktop, window left alone):**
+1. Pick one table entry the menu does not offer (an id that is not in the index table: 1, 2, 5, 12, 13 or 14), or reuse id 3. Write the eye width and height to its +8 and +0xc.
+2. Write that id to exe+4141ecc (render) and exe+4141ecd (output). Write the size to exe+4141ec4 and +4141ec8. Leave exe+4141ece (window) and the option index alone.
+3. Ask for a re-apply: set **app +0x928 = 1**. The game's own path then queues the reset and the next render begin runs the app reset with the new output size. Do not set app +0x93a (it would make the window follow).
+4. Re-assert the two ids whenever the id setter runs (hook exe+7e7e30, it has two callers, or simply check the bytes every frame): the menu's resolution page and nothing else calls it after start.
+
+Things to watch (not proven, need the game):
+- `SWAP_RESIZE.site`: when the window block's flag bit 0 is set and the size changed, the device reset calls `IDXGISwapChain::ResizeTarget` before `ResizeBuffers`. In a window that asks Windows to resize the window to the eye size (Windows will clamp it to about the desktop). If the window jumps, make `ResizeTarget` (swap chain vtable slot 14) return 0 without doing anything while VR is on. `ResizeBuffers` with a size other than the window is fine for DXGI (it stretches on present).
+- A `WM_SIZE` from such a jump is harmless as long as the option index still fits the desktop.
+- Borderless (RigB's setting) never enters the `WM_SIZE` check.
+- Two different ids (render smaller than output) only make sense with an upscaler. Use the same id for both in Phase 1.
+
+**How the render scale feeds in:** the upscaler setting object (built by exe+806550 from `resolution_scaling_type`, classes `graphics::resolution_scaling::BilinearSetting`, `Fsr1Setting`, `Fsr2Setting`, `XessSetting`, `DLSSSetting`) has two size functions. Slot 3 `(setting, out, width, height, id)` gives the internal render size written to renderer +0x5b0, +0x5b4: Bilinear and FSR1 return the size unchanged (exe+806200), FSR2, XeSS and DLSS return it scaled by their mode (exe+806480, exe+8067a0, exe+806960, not read in detail). Slot 4 gives a scale factor: for Bilinear it is `x * table[rendering_resolution]` (exe+806210, float table exe+21d96c8, option exe+4141f54). So with Bilinear the `rendering_resolution` percentage is not in renderer +0x5b0: it is applied as a scale on top (the frame camera's render scale +0x1d40, +0x1d44 is the likely carrier, assumed). For a known size in Phase 1: Bilinear, `rendering_resolution` 100 %.
+
+Not traced: what greys the "Screen Resolution" row (the menu page class is `ui::menu::SettingPageGraphicResolution`, vtable exe+28e15d0). It does not matter for the recipe.
+
+### Question 2: the UI out of the eyes
+
+**The game's UI is the engine's screen layout system, drawn by one render node: `CStaticScreenLayoutRenderNode::Execute` (exe+1c81930, `UI_LAYOUT_RN`).** The `Layout...` classes in `ui::menu` are screen layout objects (script names `kids::placeable::screenlayout::*`). The 2D sprite nodes are thin: `CBegin2DRenderNode` (exe+1c39bd0) and `CEnd2DRenderNode` (exe+1c39c20) only switch the device into and out of 2D state (exe+162fac0, exe+162fbf0). That the whole HUD goes through the layout node is **assumed** from this: confirm by skipping it.
+
+What the layout node does `(rcx = node, rdx = engine, r8d = frame id, r9 = view data)`:
+- Returns at once when renderer +0x5b8 is negative or the camera slot (node +0x16b plus renderer +0x5c4) has no record.
+- **Mode bits = node +0x168, low 4 bits.** With mode 0 it first runs an off-screen pass ("OffScreenRendering": layouts drawn into their own textures, list at frame camera +0x2978, exe+1c81e20 and exe+1c82cb0).
+- Then, if the node has a layout list (node +0x110), it draws it with exe+1bf8d40 `(view data, engine, slot, list, flag)` (`UI_LAYOUT_DRAW.call`, and a second call site at exe+1c81dbc for mode 0).
+- **Target:** it draws into whatever is the device's current render target. That is the top of the device's target stack: device +0x2028 = array of 0x268 byte entries, device +0x2034 = current index, entry +0x10 = colour target 0 (an engine texture object: +0x48 width, +0x4c height, +0x58 format), entry +8 = depth.
+- One exception: when the mode is not 0, renderer +0xd68 bit 6 is set and the node has a target provider (node +0x128), it takes a target from the provider, pushes it on the stack, clears it to 0xff000000, draws the layout there and pops it. That looks like the HDR path (the UI on its own plane, merged later by `CHdrOutputRenderNode`, exe+1997260). Not used on RigB (no HDR). A lead only.
+- The node runs in every `RENDER_EXEC` call, so **the UI is drawn in both eye draws today.** Nothing ties it to the packet: skipping it in one or both calls is safe from the engine's side (assumed, it only draws).
+
+**Important for the design: the engine does not record D3D12 commands directly in the nodes.** Nodes write into the device's own command stream (write pointer at device +0x25d0, for example the clear exe+1630b90). So raw D3D12 calls made by the mod inside a node hook are not guaranteed to land between the engine's draws. Use the engine's own calls for anything that must be in order, or work at `PRESENT` as the mod does now. When the stream is turned into D3D12 commands was not traced.
+
+**Recommended way: a third, UI-only draw of the same packet.**
+1. Eye draws (the two `RENDER_EXEC` calls): in the `UI_LAYOUT_RN` hook return 0 without calling the original. The back buffer copies at `PRESENT` are then clean 3D pictures.
+2. Third `RENDER_EXEC` call for the same packet, with a `RENDER_NODE_RUN.call` hook that skips every node except the ones the UI needs. Start by keeping only the layout node(s) and the nodes that open and close the frame's targets, and add nodes back until the picture is right. This costs one begin, end and present plus the UI draw, not a 3D draw.
+3. In that third call, right before the layout node's original runs, clear the current target to transparent with the engine's own clear: `RT_CLEAR` exe+1630b90 `(rcx = device, dl = 1, r8d = 0xf, r9d = colour, [rsp+0x20] = float 1.0)`, colour 0 instead of the 0xff000000 the engine uses. It goes into the same command stream, so it is in order. The device is `[renderer+0x18]`.
+4. Copy the back buffer at that third `PRESENT` as the UI panel.
+
+Not proven, test in this order: (a) skipping the layout node removes the whole HUD and the menus; (b) the alpha that reaches the back buffer after UI blending is usable (if not, draw the UI over two different clear colours on alternate frames, or key on colour); (c) which nodes the UI-only draw needs: log the list once (`RENDER_NODE_RUN.call`: `rcx` = entry, node object at entry +0x30, its vtable tells the class, table below).
+
+Other 2D that is not the layout node:
+- `AFTER_NODE.call`: after every node the renderer's slot 32 (exe+dbf60) calls an app function (exe+e8960). After the node named "PE" (post effect) it draws photo mode, "TargetLine" (exe+c8f410) and video frames with its own D3D event labels. If a lock-on line or similar shows up in the wrong picture, this is where it comes from.
+- The end of render (`RENDER_END`, exe+e8370 before the engine's end) handles a "ktglkids_scl_capture_plane_1920x1080_rgba8" texture and "video_texture": movie playback into a layout plane. Not read further.
+
+Render node classes, for reading the node list at run time (vtable, Execute = slot 1; these classes have no RTTI on the node itself, the addresses come from their type info creators):
+
+| Class | Node vtable | Execute |
+|---|---|---|
+| `CStaticScreenLayoutRenderNode` | exe+29655b0 | exe+1c81930 |
+| `CBegin2DRenderNode` | exe+2964ad8 | exe+1c39bd0 |
+| `CEnd2DRenderNode` | exe+2964aa0 | exe+1c39c20 |
+| `CHdrOutputRenderNode` | exe+2935250 | exe+1997260 |
+| `CFadeRenderNode` | exe+29654f0 | exe+1c7b020 |
+| `CBeginSceneRenderNode` | exe+2955c40 | exe+1ac7c60 |
+| `CEndSceneRenderNode` | exe+2955c78 | exe+1ac8650 |
+| `CClearSceneRenderNode` | exe+2955cb0 | exe+1ac87a0 |
+| `CCopyColorRenderTargetRenderNode` | exe+2955c08 | exe+1ac8f10 |
+| `CCombineHDRPassRenderNode` | exe+2935410 | exe+1991390 |
+| `CScriptRenderNode` | exe+29353d8 | exe+1994040 |
+| `CBeginCheckSkipRenderBlockRenderNode` | exe+2935618 | exe+198cc10 |
+| `CEndCheckSkipRenderBlockRenderNode` | exe+2935688 | exe+198d2c0 |
+| `CRenderGraphRenderNode` | exe+2935650 | exe+198d340 |
+| `CCompoundRenderNode` | exe+29356f8 | exe+198d940 |
+| `CKatanaViewSettingRenderNode` | exe+2159290 | exe+b48e0 |
+
+Not found: the Execute of `CDraw2DSpriteRenderNode`, `CPostEffectApplyRenderNode`, `CViewRenderNode` and `COldEffectRenderNode` (their creators build the node in a way the scan did not follow), and where the D3D12 resource sits inside an engine texture object.
+
+The engine also has a ready call to copy the current colour target into an engine texture (`RT_COPY.call`, exe+162fd10 `(device, 0, 0, texture, 0)`, used by `CCopyColorRenderTargetRenderNode`). It needs an engine texture object as the destination, which the mod does not have, so it is listed as a lead only.
+
+### New signatures (third pass)
+
+| Name | What it is | Address | Signature | Proven or assumed |
+|---|---|---|---|---|
+| `APP_RESET.call` | Pending reset (exe+e8f20) calls the app device reset exe+f33a0 `(app, size block)` | match exe+e8fd5; call at match+0xc goes to exe+f33a0 | `48 8D 54 24 20 88 44 24 28 48 8B CB E8` | Proven statically. Three callers in all |
+| `RES_TABLE.glob` | Resolution table, as read in the app reset | match exe+f3606; disp32 at match+0x3 resolves to exe+2f6f7a0 | `48 8D 1D ?? ?? ?? ?? 48 8B C3 4C 8D 3D ?? ?? ?? ?? 0F B6 0D` | Proven statically |
+| `RES_ID_RENDER.glob` | Id byte for the render base size | match exe+f3617; disp32 at match+0x3 resolves to exe+4141ecc | `0F B6 0D ?? ?? ?? ?? 66 90 4C 8D 35 ?? ?? ?? ?? 38 48 04 74 1E` | Proven statically |
+| `RES_ID_OUTPUT.glob` | Id byte for the output and back buffer size | match exe+f36b5; disp32 at match+0x3 resolves to exe+4141ecd | `0F B6 0D ?? ?? ?? ?? 0F 1F 40 00 38 48 04 74 21` | Proven statically. That a size larger than the desktop is accepted by DXGI here is **assumed** |
+| `RES_ID_WINDOW.glob` | Id byte for the window size | match exe+1402aee; disp32 at match+0x3 resolves to exe+4141ece | `0F B6 0D ?? ?? ?? ?? 48 8D 1D ?? ?? ?? ?? 48 8B C3 48 8D 2D` | Proven statically |
+| `RES_OPTION_TO_ID.glob` | Inside the id setter exe+7e7e30 (function start = match minus 0xb): option index to id table | match exe+7e7e3b; disp32 at match+0x3 resolves to exe+21d97d0 | `48 8D 0D ?? ?? ?? ?? 44 0F B6 04 08 48 8D 05 ?? ?? ?? ?? 48 8B D0` | Proven statically |
+| `RES_AVAIL.glob` | Inside the availability refresh exe+7e71e0: availability bytes by id | match exe+7e73a7; disp32 at match+0x2 resolves to exe+30b46b8 | `80 3D ?? ?? ?? ?? 01 48 8D 3D ?? ?? ?? ?? 75 69 66 0F 6F 05 01 5E 1A 02` | Proven statically. The pattern ends inside a displacement, so it may need redoing after a patch |
+| `RENDER_SIZE.store` | App reset: `mov [renderer+0x5b0], width; mov [renderer+0x5b4], height` | match exe+f367c | `45 89 85 ?? ?? ?? ?? 41 89 95 ?? ?? ?? ?? 33 D2 41 B8 ?? ?? ?? ?? 48 8D 4D 50` | Proven statically |
+| `SWAP_RESIZE.site` | Device reset: `IDXGISwapChain::ResizeTarget` (`call [rax+0x70]` at match+0x14), then `ResizeBuffers` (`call [r10+0x68]` at exe+161da96) | match exe+161da47 | `89 75 B0 48 8D 55 B0 44 89 75 B4 48 8B CB` | Proven statically. When the flag that guards `ResizeTarget` is set was not traced |
+| `UI_LAYOUT_RN.body` | **The UI hook.** `CStaticScreenLayoutRenderNode::Execute` | match exe+1c8197b; function start exe+1c81930 (match minus 0x4b) | `44 0F B6 A1 ?? ?? ?? ?? 41 8B 86 ?? ?? ?? ?? 41 83 E4 7F 0F BA F0 1F` | Function proven statically. That it carries the whole HUD is **assumed** |
+| `UI_LAYOUT_DRAW.call` | Inside it: the layout draw exe+1bf8d40 | match exe+1c81d1a; call at match+0xb goes to exe+1bf8d40 | `48 8B D5 48 89 5C 24 58 48 8B CE E8` | Proven statically |
+| `UI_BEGIN2D.body` | `CBegin2DRenderNode::Execute` | match exe+1c39be4; function start exe+1c39bd0 (match minus 0x14) | `48 B8 13 00 00 00 00 00 00 10 48 89 5C 24 20` | Proven statically |
+| `RT_CLEAR.body` | Engine call: clear the current render target | match exe+1630bb9; function start exe+1630b90 (match minus 0x29) | `F3 0F 10 84 24 ?? ?? ?? ?? 48 8D 81 ?? ?? ?? ?? F3 0F 11 44 24 38` | Call shape proven from the layout node's own use. Colour byte order **not verified** |
+| `RT_COPY.call` | Engine call: copy the current colour target into an engine texture (exe+162fd10) | match exe+1ac90ef; call at match+0x15 goes to exe+162fd10 | `49 8B 4F 18 4C 8B C8 45 33 C0 48 C7 44 24 20 ?? ?? ?? ?? 33 D2 E8` | Call shape only |
+| `AFTER_NODE.call` | Renderer slot 32 calls the app's draw-after-node function (exe+e8960) | match exe+dbf70; call at match+0x7 goes to exe+e8960 | `48 8B 89 ?? ?? ?? ?? E8 ?? ?? ?? ?? 80 BB ?? ?? ?? ?? 00 74 6C 44 8B 8B` | Proven statically |
+
 ## Checking the signatures
 
 On RigB:
@@ -328,4 +443,4 @@ On RigB:
 py -3.12 C:\VRLab\games\WoLongVR\tools\sigcheck.py
 ```
 
-It scans the analysis copy in `re\` by default (pass another path as the first argument), every executable section by its flags, and prints the match count per signature. Expected last line: `RESULT: 72 of 72 rows pass (every signature matches exactly once)`. Pointing it at the Steam exe gives 0 matches, because `.text` is encrypted there. After a game patch: make a new analysis copy with Steamless, run the check, and send any row that is not 1 back to Fable.
+It scans the analysis copy in `re\` by default (pass another path as the first argument), every executable section by its flags, and prints the match count per signature. Expected last line: `RESULT: 87 of 87 rows pass (every signature matches exactly once)`. Pointing it at the Steam exe gives 0 matches, because `.text` is encrypted there. After a game patch: make a new analysis copy with Steamless, run the check, and send any row that is not 1 back to Fable.
