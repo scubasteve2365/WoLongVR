@@ -27,6 +27,9 @@
 #include <vector>
 #include "MinHook.h"
 #include "proxy.h"
+#include "wlxr.h"
+#include <d3d12.h>
+#include <dxgi1_4.h>
 
 static const char* kVersion = "probe 1";
 static FILE* g_log = nullptr;
@@ -148,6 +151,22 @@ static double g_dtSum = 0;                        // game seconds stepped in the
 static std::mutex g_dtLock;
 static std::atomic<DWORD> g_tidTick{0}, g_tidCtor{0}, g_tidVsrn{0}, g_tidPresent{0};
 
+// ---------------------------------------------------------------- VR: held second pass
+// Each game tick is drawn twice: an engine frame for the left eye with the game step doubled, then one for the right eye
+// with the step 0, so both eyes show the same tick. The views are taken once per pair, at the left frame's tick.
+static int Ini(const wchar_t* key, int def);
+static std::atomic<bool> g_vrOn{false};          // XR running and eyes being drawn
+static bool g_stereoIni = true;
+static wxr::Views g_pairViews;                   // tick thread
+static std::atomic<int> g_hz{0};
+struct EyeTag { float pos[3]; int eye; uint64_t frame; wxr::Views views; };
+static EyeTag g_tags[8];
+static int g_tagAt = 0;
+static std::mutex g_tagMx;
+static int g_renderEye = -1;                     // window thread: the eye this frame draws, found from its camera
+static wxr::Views g_renderViews;
+static std::atomic<uint64_t> c_eyeMatched{0}, c_eyeUnmatched{0}, c_submits{0};
+
 static uint8_t* App() { return g_appGlobal ? *g_appGlobal : nullptr; }
 
 static bool Readable(const void* p, size_t n) {
@@ -189,6 +208,37 @@ static void MoveSideways(uint8_t* c, float m, bool rebuild) {
     if (rebuild && g_camUpdate) g_camUpdate(c, true, false);
 }
 
+// Eye camera: the game camera's pose times the head pose relative to the recenter point, with the eye's own lens.
+// The game camera's axes: right = forward x up (proven by the stereo check), up, back. Units: centimetres.
+static void HeadCamera(uint8_t* c, int e, const wxr::Views& v) {
+    float* f = (float*)c;
+    float E[3] = {f[4], f[5], f[6]}, T[3] = {f[8], f[9], f[10]}, U[3] = {f[12], f[13], f[14]};
+    float F[3] = {T[0] - E[0], T[1] - E[1], T[2] - E[2]};
+    float dist = std::sqrt(F[0] * F[0] + F[1] * F[1] + F[2] * F[2]);
+    if (dist < 1e-3f) return;
+    for (auto& x : F) x /= dist;
+    float R[3] = {F[1] * U[2] - F[2] * U[1], F[2] * U[0] - F[0] * U[2], F[0] * U[1] - F[1] * U[0]};
+    float rl = std::sqrt(R[0] * R[0] + R[1] * R[1] + R[2] * R[2]);
+    if (rl < 1e-6f) return;
+    for (auto& x : R) x /= rl;
+    float Up[3] = {R[1] * F[2] - R[2] * F[1], R[2] * F[0] - R[0] * F[2], R[0] * F[1] - R[1] * F[0]};
+    auto W = [&](float x, float y, float z, float* o) { for (int i = 0; i < 3; i++) o[i] = R[i] * x + Up[i] * y - F[i] * z; };
+    auto Rot = [](const float* q, float x, float y, float z, float* o) {
+        float tx = 2 * (q[1] * z - q[2] * y), ty = 2 * (q[2] * x - q[0] * z), tz = 2 * (q[0] * y - q[1] * x);
+        o[0] = x + q[3] * tx + (q[1] * tz - q[2] * ty); o[1] = y + q[3] * ty + (q[2] * tx - q[0] * tz); o[2] = z + q[3] * tz + (q[0] * ty - q[1] * tx);
+    };
+    float off[3], fl[3], ul[3], nf[3], nu[3];
+    W(v.local[e][0] * 100.f, v.local[e][1] * 100.f, v.local[e][2] * 100.f, off);
+    Rot(v.rot[e], 0, 0, -1, fl); Rot(v.rot[e], 0, 1, 0, ul);
+    W(fl[0], fl[1], fl[2], nf); W(ul[0], ul[1], ul[2], nu);
+    for (int i = 0; i < 3; i++) { f[4 + i] = E[i] + off[i]; f[8 + i] = f[4 + i] + nf[i] * dist; f[12 + i] = nu[i]; }
+    float l = std::tan(v.fov[e][0]), r = std::tan(v.fov[e][1]), u = std::tan(v.fov[e][2]), d = std::tan(v.fov[e][3]);
+    float* P = (float*)(c + 0xc0);  // row vectors, reversed Z: keep the game's depth terms, replace the lens
+    P[0] = 2.f / (r - l); P[1] = 0; P[4] = 0; P[5] = 2.f / (u - d); P[8] = (r + l) / (r - l); P[9] = (u + d) / (u - d);
+    c[0x160] = 1; c[0x161] = 0;
+    if (g_camUpdate) g_camUpdate(c, true, false);
+}
+
 // ---------------------------------------------------------------- hooks
 // FRAMECAM_CTOR takes 28 arguments: 3 pointers, a float, then 24 on the stack (the callee reads up to its rsp+0x1c8; probe 1 forwarded only 18 and crashed).
 using CtorFn = void*(__fastcall*)(void*, void*, uint8_t*, float, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
@@ -208,11 +258,18 @@ static void* __fastcall H_ctor(void* rec, void* alloc, uint8_t* src, float a4, u
     }
     float seq = g_seq.load();
     float m = seq != 0.f ? (g_parity ? seq * 0.5f : -seq * 0.5f) : g_eye.load();
-    bool touch = idx == 0 && (m != 0.f || g_ctl.load());
+    bool vr = idx == 0 && g_vrOn.load();
+    bool touch = idx == 0 && (vr || m != 0.f || g_ctl.load());
     alignas(16) uint8_t save[0x170];
     if (touch) {
         memcpy(save, src, sizeof save);
-        MoveSideways(src, m, true);
+        if (vr) {
+            int eye = g_parity.load();
+            HeadCamera(src, eye, g_pairViews);
+            std::lock_guard<std::mutex> lk(g_tagMx);
+            EyeTag& t = g_tags[g_tagAt++ & 7];
+            memcpy(t.pos, src + 0x10, 12); t.eye = eye; t.frame = g_frame; t.views = g_pairViews;
+        } else MoveSideways(src, m, true);
     }
     void* r = o_ctor(rec, alloc, src, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28);
     if (touch) memcpy(src, save, sizeof save);
@@ -260,6 +317,15 @@ static uint64_t __fastcall H_vsrn(uint8_t* node, uint8_t* engine, uint32_t vi, u
         uint32_t base = r ? (*(uint32_t*)(r + 0x5c4) & 0x7fffffff) : 0;
         uint32_t s = ((*(uint32_t*)(node + 0x58c) >> 24) & 0x7f) + base;
         c_vsrnSlot[s < 39 ? s : 39]++;
+        uint8_t* rec = s == 0 ? *(uint8_t**)(vd + 0x150) : nullptr;
+        if (rec && g_vrOn) {
+            const float* p = (const float*)(rec + 0x10);
+            std::lock_guard<std::mutex> lk(g_tagMx);
+            int found = -1;
+            for (int i = 0; i < 8; i++) if (!memcmp(g_tags[i].pos, p, 12)) { found = i; break; }
+            if (found >= 0) { g_renderEye = g_tags[found].eye; g_renderViews = g_tags[found].views; c_eyeMatched++; }
+            else { g_renderEye = -1; c_eyeUnmatched++; }
+        }
     }
     return o_vsrn(node, engine, vi, vd);
 }
@@ -278,7 +344,24 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
     if (!app) return ret;
     uint8_t* ctx = *(uint8_t**)(app + 0x2f8);
     float mul = 1.f;
-    if (g_freeze) mul = 0.f;
+    wxr::Views v;
+    bool vr = wxr::GetState() == wxr::Running && wxr::GetViews(&v) && g_stereoIni;
+    if (vr && !g_vrOn) Log("VR eyes on: held second pass, headset period %.2f ms", v.periodSec * 1000);
+    if (!vr && g_vrOn) Log("VR eyes off");
+    g_vrOn = vr;
+    if (vr) {
+        int hz = v.periodSec > 0 ? (int)std::lround(1.0 / v.periodSec) : 72;
+        if (hz < 30 || hz > 250) hz = 72;
+        if (*(int*)(app + 0x484) != hz * 2) {
+            Log("RATE game frame rate %d -> %d (two engine frames per headset frame at %d Hz)", *(int*)(app + 0x484), hz * 2, hz);
+            *(int*)(app + 0x484) = hz * 2; *(int*)(app + 0x48c) = hz * 2;
+        }
+        g_hz = hz;
+        if (g_optVsync && *g_optVsync != 1) { *g_optVsync = 1; Log("GAMESET the game's VSync was on: turned off, the headset paces the game"); }
+        g_parity = (int)(f & 1);
+        if (!(f & 1)) g_pairViews = v;
+        mul = (f & 1) ? 0.f : 2.f;
+    } else if (g_freeze) mul = 0.f;
     else if (g_seq.load() != 0.f) {
         g_parity = (int)(f & 1);
         mul = (f & 1) ? 0.f : 2.f;
@@ -303,6 +386,16 @@ static double g_maxGap = 0;
 static LARGE_INTEGER g_lastPresent{};
 static void __fastcall StatsMaybe();
 static void* __fastcall H_present(uint8_t* dev, void* a2, void* a3, void* a4) {
+    if (g_vrOn && g_renderEye >= 0 && dev) {
+        auto* sc = *(IDXGISwapChain3**)(dev + 0x28f8);
+        auto* q = *(ID3D12CommandQueue**)(dev + 0x28f0);
+        ID3D12Resource* bb = nullptr;
+        if (sc && q && SUCCEEDED(sc->GetBuffer(sc->GetCurrentBackBufferIndex(), __uuidof(ID3D12Resource), (void**)&bb)) && bb) {
+            wxr::SubmitEye(q, bb, g_renderEye, g_renderViews);
+            bb->Release();
+            c_submits++;
+        }
+    }
     void* r = o_present(dev, a2, a3, a4);
     c_present++;
     g_tidPresent = GetCurrentThreadId();
@@ -348,6 +441,11 @@ static void __fastcall StatsMaybe() {
         g_optVsync ? *g_optVsync : -1, g_optFps ? *g_optFps : -1, c_ctor.exchange(0) / f, c_viewBegin.exchange(0) / f, c_vsrn.exchange(0) / f,
         c_nodeA.exchange(0) / f, c_nodeB.exchange(0) / f, c_slotDone.exchange(0) / f, g_maskSeen.load(), g_maskOr.exchange(0), slots,
         g_tidTick.load(), g_tidCtor.load(), g_tidVsrn.load(), g_tidPresent.load());
+    wxr::Stats xs;
+    wxr::TakeStats(&xs);
+    Log("XRSTAT state %d hz %d eyes matched %llu unmatched %llu submitted %llu | eyes in %u pairs %u skipped busy %u no slot %u | xr frames %u no new %u layers %u | wait %.2f/%.2f ms end %.2f/%.2f ms submit max %.2f ms | image %dx%d format %d",
+        wxr::GetState(), g_hz.load(), (unsigned long long)c_eyeMatched.exchange(0), (unsigned long long)c_eyeUnmatched.exchange(0), (unsigned long long)c_submits.exchange(0),
+        xs.eyesIn, xs.pairs, xs.skippedBusy, xs.skippedNoRing, xs.xrFrames, xs.xrNoNewImage, xs.layersSent, xs.waitMsAvg, xs.waitMsMax, xs.endMsAvg, xs.endMsMax, xs.submitMsMax, xs.eyeW, xs.eyeH, xs.format);
     g_winStart = now;
     g_winFrames = 0;
     g_maxGap = 0;
@@ -430,6 +528,7 @@ static void Command(const std::string& line) {
     else if (c == "ctl") g_ctl = a != 0;
     else if (c == "freeze") g_freeze = a != 0;
     else if (c == "seq") g_seq = a;
+    else if (c == "recenter") wxr::Recenter();
     else if (c == "stats") g_statsMs = (int)(a * 1000);
     else if (c == "slot") { g_slotOff = b; g_slot = (int)a; }
     else if (c == "rate" && app) { *(int*)(app + 0x484) = (int)a; *(int*)(app + 0x48c) = (int)a; }
@@ -579,6 +678,13 @@ static void InitThread() {
     else Log("HOOK NODE_SLOTONE bytes differ, not hooked");
     Log("SLOTLIST table exe+2763f70: %u %u", *(uint32_t*)(g_base + 0x2763f70), *(uint32_t*)(g_base + 0x2763f74));
     std::thread(CommandThread).detach();
+    g_stereoIni = Ini(L"Stereo", 1) != 0;
+    if (Ini(L"VR", 1)) {
+        wxr::SetLogger(Log);
+        wxr::Configure(Ini(L"Picture", 0));
+        wxr::Start();
+        Log("VR starting (ini VR=1)");
+    } else Log("VR off (ini VR=0)");
 }
 
 static std::atomic<int> g_exLogged{0};

@@ -12,8 +12,12 @@
   "_proxy_note": "The mod loads as XINPUT1_4.dll (picked 2026-11-20): WoLong.exe imports it statically by ordinal, it is not a KnownDLL, WoLongFix (dinput8) and ReShade (dxgi) don't use it, and the menu needs XInput anyway. It chain-loads xinput1_4_chain.dll if present. It loads before SteamStub decrypts .text, so signatures are scanned only once the code reads. openxr_loader.dll joins the lists with the first OpenXR build.",
   "deploy": [
     {
-      "from": "build\\xinput1_4.dll",
+      "from": "build/xinput1_4.dll",
       "to": "xinput1_4.dll"
+    },
+    {
+      "from": "build/openxr_loader.dll",
+      "to": "openxr_loader.dll"
     }
   ],
   "riga": {
@@ -21,8 +25,12 @@
     "game": "WoLongVR",
     "files": [
       {
-        "from": "build\\xinput1_4.dll",
+        "from": "build/xinput1_4.dll",
         "name": "xinput1_4.dll"
+      },
+      {
+        "from": "build/openxr_loader.dll",
+        "name": "openxr_loader.dll"
       }
     ]
   }

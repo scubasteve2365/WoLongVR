@@ -1,0 +1,52 @@
+// WoLongVR. Copyright (c) 2026 scubasteve2365. MIT licence.
+// OpenXR side. Threading and the shared ring follow Steve's Trine 5 VR / Ori WotW VR XR code (same author, MIT):
+// OpenXR runs on its own thread with its own D3D11 device, so the game never waits for the headset. The game's D3D12
+// queue copies each finished eye image into a ring of shared textures; GPU fences order the copies and the XR side's
+// reads, the CPU never waits on either side, and a busy slot is skipped and counted.
+#pragma once
+#include <cstdint>
+
+struct ID3D12CommandQueue;
+struct ID3D12Resource;
+
+namespace wxr {
+
+enum State { Off = 0, Starting = 1, Running = 2, Failed = 3, Stopped = 4 };
+
+struct Views {
+    bool valid = false;        // eye poses usable
+    bool focused = false;      // session state FOCUSED
+    int sessionState = 0;
+    double periodSec = 0;      // the runtime's display period
+    float local[2][3] = {};    // each eye relative to the recenter point, recenter frame, metres (x right, y up, z back)
+    float rot[2][4] = {};      // each eye's orientation relative to the recenter yaw, xyzw
+    float pose[2][7] = {};     // each eye as located: position xyz, orientation xyzw
+    float fov[2][4] = {};      // angles left, right, up, down (radians)
+    int64_t displayTime = 0;
+    uint32_t recenters = 0;
+};
+
+void SetLogger(void (*log)(const char* fmt, ...));
+void Configure(int picture /*0 Auto, 1 Steady, 2 Panel*/);
+void Start();
+int GetState();
+const char* RuntimeName();
+const char* HeadsetName();
+int RecommendedWidth();
+int RecommendedHeight();
+int LayerInUse();          // flat panels: 1 projection, 0 quad, -1 not decided
+bool GetViews(Views* out);
+void Recenter();
+
+// Game side, on the thread that presents, before the game's Present. Copies the image into this eye of the current
+// pair; eye 1 completes the pair, which is shown with the views given. Never waits.
+void SubmitEye(ID3D12CommandQueue* queue, ID3D12Resource* image, int eye, const Views& used);
+
+struct Stats {
+    uint32_t eyesIn, pairs, skippedBusy, skippedNoRing, xrFrames, xrNoNewImage, layersSent;
+    double waitMsAvg, waitMsMax, endMsAvg, endMsMax, submitMsMax;
+    int eyeW, eyeH, format;
+};
+void TakeStats(Stats* out);
+
+}  // namespace wxr
