@@ -169,6 +169,17 @@ static std::mutex g_tagMx;
 static int g_renderEye = -1;                     // window thread: the eye this frame draws, found from its camera
 static wxr::Views g_renderViews;
 static std::atomic<uint64_t> c_eyeMatched{0}, c_eyeUnmatched{0}, c_submits{0};
+// Render twice (Fable's second pass, RENDER_EXEC): the game ticks and culls once per headset frame; the render executor
+// is called once per eye with the same packet and the frame camera record changed to that eye. Mode 1 (default) this,
+// mode 0 the held second pass.
+static int g_mode = 1;
+static int g_drawEye = -1;                        // window thread: the eye RENDER_EXEC is drawing now
+static wxr::Views g_drawViews;
+struct RecViews { void* rec; wxr::Views views; };
+static RecViews g_recViews[8];
+static int g_recAt = 0;
+static std::atomic<uint64_t> c_exec{0}, c_execNoRec{0};
+static std::atomic<float> g_twiceFlat{-2.f};
 
 static uint8_t* App() { return g_appGlobal ? *g_appGlobal : nullptr; }
 
@@ -242,6 +253,17 @@ static void HeadCamera(uint8_t* c, int e, const wxr::Views& v) {
     if (g_camUpdate) g_camUpdate(c, true, false);
 }
 
+// Culling camera for render-twice mode: the head between the eyes, with a symmetric lens covering both eyes' lenses.
+static void CullCamera(uint8_t* c, const wxr::Views& v) {
+    wxr::Views m = v;
+    for (int i = 0; i < 3; i++) m.local[0][i] = (v.local[0][i] + v.local[1][i]) * 0.5f;
+    float l = std::fmin(std::tan(v.fov[0][0]), std::tan(v.fov[1][0])), r = std::fmax(std::tan(v.fov[0][1]), std::tan(v.fov[1][1]));
+    float u = std::fmax(std::tan(v.fov[0][2]), std::tan(v.fov[1][2])), d = std::fmin(std::tan(v.fov[0][3]), std::tan(v.fov[1][3]));
+    float h = std::fmax(-l, r) * 1.05f, vv = std::fmax(u, -d) * 1.05f;
+    m.fov[0][0] = -std::atan(h); m.fov[0][1] = std::atan(h); m.fov[0][2] = std::atan(vv); m.fov[0][3] = -std::atan(vv);
+    HeadCamera(c, 0, m);
+}
+
 #include "menu.inc"
 
 // ---------------------------------------------------------------- hooks
@@ -268,7 +290,9 @@ static void* __fastcall H_ctor(void* rec, void* alloc, uint8_t* src, float a4, u
     alignas(16) uint8_t save[0x170];
     if (touch) {
         memcpy(save, src, sizeof save);
-        if (vr) {
+        if (vr && g_mode == 1) {
+            CullCamera(src, g_pairViews);
+        } else if (vr) {
             int eye = g_parity.load();
             HeadCamera(src, eye, g_pairViews);
             std::lock_guard<std::mutex> lk(g_tagMx);
@@ -277,8 +301,50 @@ static void* __fastcall H_ctor(void* rec, void* alloc, uint8_t* src, float a4, u
         } else MoveSideways(src, m, true);
     }
     void* r = o_ctor(rec, alloc, src, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28);
+    if (vr && g_mode == 1) {
+        std::lock_guard<std::mutex> lk(g_tagMx);
+        RecViews& t = g_recViews[g_recAt++ & 7];
+        t.rec = r; t.views = g_pairViews;
+    }
     if (touch) memcpy(src, save, sizeof save);
     return r;
+}
+
+using ExecFn = uint64_t(__fastcall*)(void*, void*, void*, uint32_t, uint8_t*);
+static ExecFn o_exec;
+static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint32_t frameId, uint8_t* vd) {
+    c_exec++;
+    uint8_t* rec = (g_vrOn && g_mode == 1 && vd) ? *(uint8_t**)(vd + 0x150) : nullptr;
+    wxr::Views v;
+    bool have = false;
+    if (rec) {
+        std::lock_guard<std::mutex> lk(g_tagMx);
+        for (auto& t : g_recViews) if (t.rec == rec) { v = t.views; have = true; break; }
+    }
+    float tw = g_twiceFlat.load();
+    if (!have && tw > -1.f && vd && *(uint8_t**)(vd + 0x150)) {  // lab, flat: draw the packet twice, the second moved sideways by tw (0 = control)
+        uint8_t* r0 = *(uint8_t**)(vd + 0x150);
+        alignas(16) uint8_t keep[0x170];
+        memcpy(keep, r0, sizeof keep);
+        o_exec(renderer, engine, list, frameId, vd);
+        MoveSideways(r0, tw, true);
+        uint64_t rr = o_exec(renderer, engine, list, frameId, vd);
+        memcpy(r0, keep, sizeof keep);
+        return rr;
+    }
+    if (!have) { if (rec) c_execNoRec++; g_drawEye = -1; return o_exec(renderer, engine, list, frameId, vd); }
+    alignas(16) uint8_t save[0x170];
+    memcpy(save, rec, sizeof save);
+    uint64_t ret = 0;
+    for (int eye = 0; eye < 2; eye++) {
+        memcpy(rec, save, sizeof save);
+        HeadCamera(rec, eye, v);
+        g_drawEye = eye; g_drawViews = v;
+        ret = o_exec(renderer, engine, list, frameId, vd);
+    }
+    memcpy(rec, save, sizeof save);
+    g_drawEye = -1;
+    return ret;
 }
 
 // Our own frame camera records for the slot test: a small ring so the render side never sees one rewritten mid-use.
@@ -358,15 +424,19 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
     if (vr) {
         int hz = v.periodSec > 0 ? (int)std::lround(1.0 / v.periodSec) : 72;
         if (hz < 30 || hz > 250) hz = 72;
-        if (*(int*)(app + 0x484) != hz * 2) {
-            Log("RATE game frame rate %d -> %d (two engine frames per headset frame at %d Hz)", *(int*)(app + 0x484), hz * 2, hz);
-            *(int*)(app + 0x484) = hz * 2; *(int*)(app + 0x48c) = hz * 2;
+        int want = g_mode == 1 ? hz : hz * 2;
+        if (*(int*)(app + 0x484) != want) {
+            Log("RATE game frame rate %d -> %d (%s at %d Hz)", *(int*)(app + 0x484), want, g_mode == 1 ? "one tick per headset frame, drawn once per eye" : "two engine frames per headset frame", hz);
+            *(int*)(app + 0x484) = want; *(int*)(app + 0x48c) = want;
         }
         g_hz = hz;
         if (g_optVsync && *g_optVsync != 1) { *g_optVsync = 1; Log("GAMESET the game's VSync was on: turned off, the headset paces the game"); }
-        g_parity = (int)(f & 1);
-        if (!(f & 1)) g_pairViews = v;
-        mul = (f & 1) ? 0.f : 2.f;
+        if (g_mode == 1) { g_pairViews = v; g_parity = 0; }
+        else {
+            g_parity = (int)(f & 1);
+            if (!(f & 1)) g_pairViews = v;
+            mul = (f & 1) ? 0.f : 2.f;
+        }
     } else if (g_freeze) mul = 0.f;
     else if (g_seq.load() != 0.f) {
         g_parity = (int)(f & 1);
@@ -392,12 +462,14 @@ static double g_maxGap = 0;
 static LARGE_INTEGER g_lastPresent{};
 static void __fastcall StatsMaybe();
 static void* __fastcall H_present(uint8_t* dev, void* a2, void* a3, void* a4) {
-    if (g_vrOn && g_renderEye >= 0 && dev) {
+    int eyeNow = g_mode == 1 ? g_drawEye : g_renderEye;
+    const wxr::Views& viewsNow = g_mode == 1 ? g_drawViews : g_renderViews;
+    if (g_vrOn && eyeNow >= 0 && dev) {
         auto* sc = *(IDXGISwapChain3**)(dev + 0x28f8);
         auto* q = *(ID3D12CommandQueue**)(dev + 0x28f0);
         ID3D12Resource* bb = nullptr;
         if (sc && q && SUCCEEDED(sc->GetBuffer(sc->GetCurrentBackBufferIndex(), __uuidof(ID3D12Resource), (void**)&bb)) && bb) {
-            wxr::SubmitEye(q, bb, g_renderEye, g_renderViews);
+            wxr::SubmitEye(q, bb, eyeNow, viewsNow);
             bb->Release();
             c_submits++;
         }
@@ -449,6 +521,7 @@ static void __fastcall StatsMaybe() {
         g_tidTick.load(), g_tidCtor.load(), g_tidVsrn.load(), g_tidPresent.load());
     wxr::Stats xs;
     wxr::TakeStats(&xs);
+    Log("EXEC calls %llu without views %llu", (unsigned long long)c_exec.exchange(0), (unsigned long long)c_execNoRec.exchange(0));
     Log("XRSTAT state %d hz %d eyes matched %llu unmatched %llu submitted %llu | eyes in %u pairs %u skipped busy %u no slot %u | xr frames %u no new %u layers %u | wait %.2f/%.2f ms end %.2f/%.2f ms submit max %.2f ms | image %dx%d format %d",
         wxr::GetState(), g_hz.load(), (unsigned long long)c_eyeMatched.exchange(0), (unsigned long long)c_eyeUnmatched.exchange(0), (unsigned long long)c_submits.exchange(0),
         xs.eyesIn, xs.pairs, xs.skippedBusy, xs.skippedNoRing, xs.xrFrames, xs.xrNoNewImage, xs.layersSent, xs.waitMsAvg, xs.waitMsMax, xs.endMsAvg, xs.endMsMax, xs.submitMsMax, xs.eyeW, xs.eyeH, xs.format);
@@ -534,6 +607,7 @@ static void Command(const std::string& line) {
     else if (c == "freeze") g_freeze = a != 0;
     else if (c == "seq") g_seq = a;
     else if (c == "recenter") wxr::Recenter();
+    else if (c == "twice") g_twiceFlat = n >= 2 ? a : -2.f;
     else if (c == "restable") {  // lab: the resolution table (exe 1.0.26.0, address from the hook map) and the per-id availability bytes
         for (int i = 0; i < 15; i++) {
             const uint8_t* e = g_base + 0x2f6f7a0 + i * 0x1c;
@@ -684,6 +758,12 @@ static void InitThread() {
     Hook("TICK_FIXED_DT", tick, (void*)H_tick, (void**)&o_tick);
     Hook("PRESENT", pres && pres == presB ? pres : nullptr, (void*)H_present, (void**)&o_present);
     // Probe only, not in the hook map yet: render nodes that run a subtree per camera slot (exe 1.0.26.0 addresses, bytes checked).
+    uint8_t* execSite = Need("RENDER_EXEC.site", "45 8B CD 4C 89 7C 24 20 4D 8B C4 48 8B D3 48 8B CF E8", 0, 0x11);
+    uint8_t* execB = Need("RENDER_EXEC.body", "41 0F B7 86 ?? ?? ?? ?? 48 89 AC 24 ?? ?? ?? ?? 4C 89 BC 24", 0, -0xb7);
+    g_mode = Ini(L"Mode", 1);
+    if (execSite && execB && Rel32(execSite + 1) == execB) HookCall("RENDER_EXEC", execSite, (void*)H_exec, (void**)&o_exec);
+    else { Log("HOOK RENDER_EXEC signatures disagree: render-twice mode off, held second pass used"); g_mode = 0; }
+    Log("STEREO mode %s", g_mode == 1 ? "render twice (one tick, the packet drawn once per eye)" : "held second pass");
     if (!(hooks & 32)) Log("HOOK node probes off (ini)");
     else if (BytesAre(0x198d340, "44 89 44 24 18 55 41 54 41 55 48 83 EC 60")) Hook("NODE_SLOTLIST", g_base + 0x198d340, (void*)H_nodeA, (void**)&o_nodeA);
     else Log("HOOK NODE_SLOTLIST bytes differ, not hooked");
