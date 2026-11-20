@@ -3,6 +3,8 @@
 // without add-ons, the XR thread. New here: the game side is D3D12, so the ring is shared NT-handle textures with
 // two shared fences instead of keyed mutexes, and the world goes out as the eyes' projection layer.
 #include "wlxr.h"
+#include "menudraw.h"
+#include <d3dcompiler.h>
 #include <windows.h>
 #include <d3d11_4.h>
 #include <d3d12.h>
@@ -87,7 +89,8 @@ static PFN_xrAcquireSwapchainImage p_acquire; static PFN_xrWaitSwapchainImage p_
 // ------------------------------------------------------------------------------------------------ D3D11 (XR side) and the ring
 static ID3D11Device5* g_dev; static ID3D11DeviceContext4* g_ctx;
 struct Swap { XrSwapchain handle = XR_NULL_HANDLE; std::vector<XrSwapchainImageD3D11KHR> images; int w = 0, h = 0; };
-static Swap g_proj[2];
+static Swap g_proj[2], g_menuSwap;
+static ID3D11RenderTargetView* g_projRtv[2][8] = {};
 
 static const int kSlots = 4;
 enum SlotState { Free = 0, Writing = 1, Ready = 2, Shown = 3 };
@@ -131,6 +134,48 @@ static bool CreateDeviceForRuntime(const LUID& want) {
     if (FAILED(g_dev->CreateFence(0, D3D11_FENCE_FLAG_SHARED, __uuidof(ID3D11Fence), (void**)&g_xrFence11)) ||
         FAILED(g_xrFence11->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &g_xrFenceShare))) { Log("XR shared fence failed"); return false; }
     return true;
+}
+
+// Flat panels drawn into the eyes' projection images (Steady). From Trine 5 VR's stage pass (same author, MIT).
+static ID3D11VertexShader* g_vs; static ID3D11PixelShader* g_ps; static ID3D11Buffer* g_cb;
+static ID3D11SamplerState* g_linear; static ID3D11RasterizerState* g_noCull; static ID3D11BlendState* g_alphaBlend;
+static const char* kPanelShader = R"(
+Texture2D src : register(t0);
+SamplerState linearClamp : register(s0);
+cbuffer Panel : register(b0) { float4 corner[4]; };
+void vs(uint id : SV_VertexID, out float4 pos : SV_Position, out float2 uv : TEXCOORD0) {
+    uv = float2(id & 1, id >> 1);
+    pos = corner[id];
+}
+float4 ps(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    return src.Sample(linearClamp, uv);
+}
+)";
+static bool CreatePanelPass() {
+    HMODULE dc = LoadLibraryA("d3dcompiler_47.dll");
+    pD3DCompile compile = dc ? (pD3DCompile)GetProcAddress(dc, "D3DCompile") : nullptr;
+    if (!compile) { Log("XR no shader compiler (d3dcompiler_47.dll): panels go on quad layers"); return false; }
+    ID3DBlob *vsb = nullptr, *psb = nullptr, *err = nullptr;
+    size_t n = strlen(kPanelShader);
+    if (FAILED(compile(kPanelShader, n, "panel", nullptr, nullptr, "vs", "vs_5_0", 0, 0, &vsb, &err)) ||
+        FAILED(compile(kPanelShader, n, "panel", nullptr, nullptr, "ps", "ps_5_0", 0, 0, &psb, &err))) {
+        Log("XR panel shader error %s", err ? (const char*)err->GetBufferPointer() : "?"); return false;
+    }
+    g_dev->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &g_vs);
+    g_dev->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &g_ps);
+    vsb->Release(); psb->Release();
+    D3D11_BUFFER_DESC cb{}; cb.ByteWidth = 64; cb.Usage = D3D11_USAGE_DEFAULT; cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    g_dev->CreateBuffer(&cb, nullptr, &g_cb);
+    D3D11_SAMPLER_DESC sd{}; sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP; sd.MaxLOD = D3D11_FLOAT32_MAX;
+    g_dev->CreateSamplerState(&sd, &g_linear);
+    D3D11_RASTERIZER_DESC rd{}; rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_NONE; rd.DepthClipEnable = TRUE;
+    g_dev->CreateRasterizerState(&rd, &g_noCull);
+    D3D11_BLEND_DESC bd{}; auto& rt = bd.RenderTarget[0];
+    rt.BlendEnable = TRUE; rt.SrcBlend = D3D11_BLEND_SRC_ALPHA; rt.DestBlend = D3D11_BLEND_INV_SRC_ALPHA; rt.BlendOp = D3D11_BLEND_OP_ADD;
+    rt.SrcBlendAlpha = D3D11_BLEND_ONE; rt.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA; rt.BlendOpAlpha = D3D11_BLEND_OP_ADD; rt.RenderTargetWriteMask = 15;
+    g_dev->CreateBlendState(&bd, &g_alphaBlend);
+    return g_vs && g_ps && g_cb && g_linear && g_noCull && g_alphaBlend;
 }
 
 static bool MakeSwap(Swap& s, int w, int h, uint64_t usage) {
@@ -282,6 +327,7 @@ static bool StartXr() {
         !GetFn("xrWaitSwapchainImage", p_waitImage) || !GetFn("xrReleaseSwapchainImage", p_release)) return false;
     bool vd = strstr(g_runtime, "VirtualDesktop") || strstr(g_runtime, "Virtual Desktop");
     bool steady = g_picture == 1 || (g_picture == 0 && vd);
+    if (steady && !CreatePanelPass()) steady = false;
     g_layerInUse = steady ? 1 : 0;
     Log("XR PICTURE setting %s, runtime \"%s\", headset \"%s\", flat panels on %s; world on the projection layer; swapchain format %d",
         g_picture == 1 ? "Steady" : g_picture == 2 ? "Panel" : "Auto", g_runtime, g_headset, steady ? "Steady (projection)" : "Panel (quad)", (int)g_format);
@@ -312,6 +358,67 @@ static void PlaceCentre(const XrView* v) {
     memcpy(g_viewPoint, p, sizeof p);
     g_recenters++;
     Log("RECENTER view (%.3f, %.3f, %.3f) facing %.1f deg", p[0], p[1], p[2], yaw * 57.2958f);
+}
+
+// A room rectangle's corners in an eye's clip space (Ori VR's StageCorners, same author, MIT).
+static void Corners(const float* rect, const float* size, const XrPosef& eye, const XrFovf& fov, float out[16]) {
+    float inv[4] = {-eye.orientation.x, -eye.orientation.y, -eye.orientation.z, eye.orientation.w};
+    float hw = size[0] * 0.5f, hh = size[1] * 0.5f;
+    const V3 local[4] = {{-hw, hh, 0}, {hw, hh, 0}, {-hw, -hh, 0}, {hw, -hh, 0}};
+    float l = tanf(fov.angleLeft), r = tanf(fov.angleRight), u = tanf(fov.angleUp), d = tanf(fov.angleDown);
+    const float n = 0.05f, f = 100.0f;
+    for (int i = 0; i < 4; i++) {
+        V3 w = Rotate(rect + 3, local[i]);
+        V3 v = Rotate(inv, {rect[0] + w.x - eye.position.x, rect[1] + w.y - eye.position.y, rect[2] + w.z - eye.position.z});
+        out[i * 4 + 0] = (2 * v.x + (l + r) * v.z) / (r - l);
+        out[i * 4 + 1] = (2 * v.y + (u + d) * v.z) / (u - d);
+        out[i * 4 + 2] = (f / (f - n)) * -v.z - f * n / (f - n);
+        out[i * 4 + 3] = -v.z;
+    }
+}
+// Mod menu: fixed in the room where it opens, ahead of the head's facing at that moment (yaw only).
+static float g_menuPose[7] = {0, 0, -1.4f, 0, 0, 0, 1}, g_menuSize[2] = {1.0f, 0.625f};
+static bool g_menuWasShown = false;
+static MenuSnapshot g_lastPlace;
+static void PlaceMenu(const XrView* v, const MenuSnapshot& m) {
+    float p[3] = {(v[0].pose.position.x + v[1].pose.position.x) * 0.5f, (v[0].pose.position.y + v[1].pose.position.y) * 0.5f, (v[0].pose.position.z + v[1].pose.position.z) * 0.5f};
+    const XrQuaternionf& q = v[0].pose.orientation;
+    float qq[4] = {q.x, q.y, q.z, q.w};
+    V3 fwd = Rotate(qq, {0, 0, -1});
+    float yaw = atan2f(-fwd.x, -fwd.z);
+    float turn[4] = {0, sinf(yaw * 0.5f), 0, cosf(yaw * 0.5f)};
+    V3 at = Rotate(turn, {m.across, m.height, -m.distance});
+    g_menuPose[0] = p[0] + at.x; g_menuPose[1] = p[1] + at.y; g_menuPose[2] = p[2] + at.z;
+    memcpy(g_menuPose + 3, turn, sizeof turn);
+    g_menuSize[0] = 1.0f * m.size; g_menuSize[1] = g_menuSize[0] * MenuHeight() / (float)MenuWidth();
+}
+static void DrawRect(ID3D11ShaderResourceView* srv, const float* corners) {
+    g_ctx->UpdateSubresource(g_cb, 0, nullptr, corners, 0, 0);
+    g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    g_ctx->IASetInputLayout(nullptr);
+    g_ctx->VSSetShader(g_vs, nullptr, 0); g_ctx->VSSetConstantBuffers(0, 1, &g_cb);
+    g_ctx->PSSetShader(g_ps, nullptr, 0); g_ctx->PSSetSamplers(0, 1, &g_linear); g_ctx->PSSetShaderResources(0, 1, &srv);
+    g_ctx->Draw(4, 0);
+    ID3D11ShaderResourceView* no = nullptr; g_ctx->PSSetShaderResources(0, 1, &no);
+}
+static ID3D11ShaderResourceView* g_menuSrv;  // this frame's menu, null when hidden
+static bool MenuQuad(XrCompositionLayerQuad& q) {
+    if (!g_menuSrv) return false;
+    if (!g_menuSwap.handle && !MakeSwap(g_menuSwap, MenuWidth(), MenuHeight(), XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT)) return false;
+    uint32_t idx = 0;
+    if (XR_FAILED(p_acquire(g_menuSwap.handle, nullptr, &idx))) return false;
+    XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO}; wi.timeout = 100000000;
+    if (XR_FAILED(p_waitImage(g_menuSwap.handle, &wi))) { p_release(g_menuSwap.handle, nullptr); return false; }
+    g_ctx->CopyResource(g_menuSwap.images[idx].texture, MenuTexture());
+    p_release(g_menuSwap.handle, nullptr);
+    q = {XR_TYPE_COMPOSITION_LAYER_QUAD};
+    q.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT | XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT;
+    q.space = g_space; q.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+    q.subImage.swapchain = g_menuSwap.handle; q.subImage.imageRect.extent = {MenuWidth(), MenuHeight()};
+    q.pose.position = {g_menuPose[0], g_menuPose[1], g_menuPose[2]};
+    q.pose.orientation = {g_menuPose[3], g_menuPose[4], g_menuPose[5], g_menuPose[6]};
+    q.size = {g_menuSize[0], g_menuSize[1]};
+    return true;
 }
 
 // ------------------------------------------------------------------------------------------------ game side
@@ -430,8 +537,26 @@ static bool CopyEye(int e, XrCompositionLayerProjectionView& out) {
     XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO}; wi.timeout = 100000000;
     if (XR_FAILED(p_waitImage(s.handle, &wi))) { p_release(s.handle, nullptr); return false; }
     g_ctx->CopyResource(s.images[idx].texture, g_shown->xrTex[e]);
-    p_release(s.handle, nullptr);
     const Views& v = g_shown->views;
+    if (g_layerInUse == 1 && g_menuSrv && idx < 8) {
+        if (!g_projRtv[e][idx]) {
+            D3D11_RENDER_TARGET_VIEW_DESC rv{}; rv.Format = (DXGI_FORMAT)g_format; rv.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+            g_dev->CreateRenderTargetView(s.images[idx].texture, &rv, &g_projRtv[e][idx]);
+        }
+        D3D11_VIEWPORT vp{0, 0, (float)s.w, (float)s.h, 0, 1};
+        g_ctx->RSSetViewports(1, &vp); g_ctx->RSSetState(g_noCull);
+        g_ctx->OMSetRenderTargets(1, &g_projRtv[e][idx], nullptr);
+        g_ctx->OMSetDepthStencilState(nullptr, 0);
+        g_ctx->OMSetBlendState(g_alphaBlend, nullptr, 0xffffffff);
+        XrPosef pose; pose.position = {v.pose[e][0], v.pose[e][1], v.pose[e][2]}; pose.orientation = {v.pose[e][3], v.pose[e][4], v.pose[e][5], v.pose[e][6]};
+        XrFovf fov{v.fov[e][0], v.fov[e][1], v.fov[e][2], v.fov[e][3]};
+        float corners[16];
+        Corners(g_menuPose, g_menuSize, pose, fov, corners);
+        DrawRect(g_menuSrv, corners);
+        g_ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+        ID3D11RenderTargetView* none = nullptr; g_ctx->OMSetRenderTargets(1, &none, nullptr);
+    }
+    p_release(s.handle, nullptr);
     out = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
     out.pose.position = {v.pose[e][0], v.pose[e][1], v.pose[e][2]};
     out.pose.orientation = {v.pose[e][3], v.pose[e][4], v.pose[e][5], v.pose[e][6]};
@@ -498,14 +623,22 @@ static void XrThread() {
             }
         }
         bool fresh = g_ringReady && TakeNewest() != nullptr;
+        MenuSnapshot place;
+        g_menuSrv = valid ? DrawMenu(g_dev, g_ctx, g_format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, Log, &place) : nullptr;
+        if (g_menuSrv && (!g_menuWasShown || place.size != g_lastPlace.size || place.across != g_lastPlace.across || place.height != g_lastPlace.height || place.distance != g_lastPlace.distance)) {
+            PlaceMenu(views, place); g_lastPlace = place;
+        }
+        g_menuWasShown = g_menuSrv != nullptr;
         XrFrameEndInfo fe{XR_TYPE_FRAME_END_INFO};
         fe.displayTime = fs.predictedDisplayTime; fe.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
         XrCompositionLayerProjection proj{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
         XrCompositionLayerProjectionView pv[2];
-        const XrCompositionLayerBaseHeader* layers[2]; uint32_t nl = 0;
+        XrCompositionLayerQuad quads[2];
+        const XrCompositionLayerBaseHeader* layers[4]; uint32_t nl = 0;
         if (fs.shouldRender && g_shown && CopyEye(0, pv[0]) && CopyEye(1, pv[1])) {
             proj.space = g_space; proj.viewCount = 2; proj.views = pv; layers[nl++] = (XrCompositionLayerBaseHeader*)&proj;
         }
+        if (fs.shouldRender && g_layerInUse == 0 && MenuQuad(quads[0])) layers[nl++] = (XrCompositionLayerBaseHeader*)&quads[0];
         fe.layerCount = nl; fe.layers = layers;
         double t2 = Ms();
         p_endFrame(g_sess, &fe);

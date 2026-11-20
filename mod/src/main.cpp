@@ -28,10 +28,13 @@
 #include "MinHook.h"
 #include "proxy.h"
 #include "wlxr.h"
+#include "menudraw.h"
+#define DIRECTINPUT_VERSION 0x0800
+#include <dinput.h>
 #include <d3d12.h>
 #include <dxgi1_4.h>
 
-static const char* kVersion = "probe 1";
+static const char* kVersion = "build 1 (lab)";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -239,6 +242,8 @@ static void HeadCamera(uint8_t* c, int e, const wxr::Views& v) {
     if (g_camUpdate) g_camUpdate(c, true, false);
 }
 
+#include "menu.inc"
+
 // ---------------------------------------------------------------- hooks
 // FRAMECAM_CTOR takes 28 arguments: 3 pointers, a float, then 24 on the stack (the callee reads up to its rsp+0x1c8; probe 1 forwarded only 18 and crashed).
 using CtorFn = void*(__fastcall*)(void*, void*, uint8_t*, float, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
@@ -337,6 +342,7 @@ static TickFn o_tick;
 static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4) {
     uint64_t ret = o_tick(worker, a2, a3, a4);
     c_tick++;
+    menu::Update();
     g_tidTick = GetCurrentThreadId();
     uint64_t f = g_frame++;
     g_ctorThisFrame = 0;
@@ -451,7 +457,6 @@ static void __fastcall StatsMaybe() {
     g_maxGap = 0;
 }
 
-void ProxyFilterState(DWORD, void*, DWORD) {}
 
 // ---------------------------------------------------------------- offline: the game's own network calls fail
 static std::atomic<int> g_netLogged{0};
@@ -679,6 +684,8 @@ static void InitThread() {
     Log("SLOTLIST table exe+2763f70: %u %u", *(uint32_t*)(g_base + 0x2763f70), *(uint32_t*)(g_base + 0x2763f74));
     std::thread(CommandThread).detach();
     g_stereoIni = Ini(L"Stereo", 1) != 0;
+    LoadSettings();
+    HookKeyboard();
     if (Ini(L"VR", 1)) {
         wxr::SetLogger(Log);
         wxr::Configure(Ini(L"Picture", 0));

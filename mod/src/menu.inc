@@ -1,0 +1,283 @@
+// WoLongVR. Copyright (c) 2026 scubasteve2365. MIT licence.
+// Mod menu, Phase 1 rows only. Structure from Steve's Trine 5 VR / Ori WotW VR menu (same author, MIT). Runs once per
+// game tick; the XR thread draws the snapshot (menudraw.cpp). Opens with both sticks held 0.5 s on an Xbox pad, or the
+// menu key (Insert by default, MenuKey in the ini). While it is open the game gets no pad or keyboard input, and after
+// closing nothing reaches the game until every key and button is released.
+
+// ---------------------------------------------------------------- settings (WoLongVR.ini [Settings], saved on change)
+struct Settings {
+    float resolution = 1.0f;          // eye size = OpenXR's recommended size times this (next launch)
+    int hudMode = 0;                  // 0 Fixed in the room, 1 Follows head
+    float hudSize = 1.0f, hudAcross = 0.0f, hudHeight = -0.05f, hudDistance = 1.6f;
+    float menuSize = 1.0f, menuAcross = 0.0f, menuHeight = -0.15f, menuDistance = 1.4f;
+    int menuKey = VK_INSERT;
+};
+static Settings g_set;
+static std::wstring IniPath() { return g_dir + L"\\WoLongVR.ini"; }
+static float IniF(const wchar_t* k, float def) {
+    wchar_t b[64];
+    GetPrivateProfileStringW(L"Settings", k, L"", b, 64, IniPath().c_str());
+    return b[0] ? (float)_wtof(b) : def;
+}
+static void SaveF(const wchar_t* k, float v) { wchar_t b[64]; swprintf_s(b, L"%.3f", v); WritePrivateProfileStringW(L"Settings", k, b, IniPath().c_str()); }
+static void LoadSettings() {
+    g_set.resolution = IniF(L"Resolution", 1.0f);
+    g_set.hudMode = (int)IniF(L"HudMode", 0);
+    g_set.hudSize = IniF(L"HudSize", 1.0f); g_set.hudAcross = IniF(L"HudAcross", 0.0f);
+    g_set.hudHeight = IniF(L"HudHeight", -0.05f); g_set.hudDistance = IniF(L"HudDistance", 1.6f);
+    g_set.menuSize = IniF(L"MenuSize", 1.0f); g_set.menuAcross = IniF(L"MenuAcross", 0.0f);
+    g_set.menuHeight = IniF(L"MenuHeight", -0.15f); g_set.menuDistance = IniF(L"MenuDistance", 1.4f);
+    g_set.menuKey = (int)IniF(L"MenuKey", (float)VK_INSERT);
+    Log("SETTINGS resolution %.2f hud %s size %.2f across %.2f height %.2f distance %.2f menu size %.2f across %.2f height %.2f distance %.2f menu key %d",
+        g_set.resolution, g_set.hudMode ? "Follows head" : "Fixed", g_set.hudSize, g_set.hudAcross, g_set.hudHeight, g_set.hudDistance,
+        g_set.menuSize, g_set.menuAcross, g_set.menuHeight, g_set.menuDistance, g_set.menuKey);
+}
+static void SaveSettings() {
+    SaveF(L"Resolution", g_set.resolution); SaveF(L"HudMode", (float)g_set.hudMode);
+    SaveF(L"HudSize", g_set.hudSize); SaveF(L"HudAcross", g_set.hudAcross); SaveF(L"HudHeight", g_set.hudHeight); SaveF(L"HudDistance", g_set.hudDistance);
+    SaveF(L"MenuSize", g_set.menuSize); SaveF(L"MenuAcross", g_set.menuAcross); SaveF(L"MenuHeight", g_set.menuHeight); SaveF(L"MenuDistance", g_set.menuDistance);
+}
+static int g_eyeNowW = 0, g_eyeNowH = 0;  // eye image size running now
+static void NextEyeSize(int* w, int* h) {
+    *w = ((int)(wxr::RecommendedWidth() * g_set.resolution) + 1) & ~1;
+    *h = ((int)(wxr::RecommendedHeight() * g_set.resolution) + 1) & ~1;
+}
+
+namespace menu {
+
+enum Kind { Button, Value };
+struct Row { const char* label; Kind kind; const char* explain; };
+struct Tab { const char* name; std::vector<Row> rows; };
+static std::vector<Tab> g_tabs;
+static std::atomic<bool> g_open{false}, g_block{false};
+static int g_tab = 0, g_row = 0;
+static double g_bothSticksSince = -1;
+static bool g_comboUsed = false;
+static volatile uint16_t g_padButtons = 0;
+static volatile int16_t g_padLY = 0, g_padLX = 0;
+static volatile double g_padSeen = -1;
+enum { PadUp = 0x0001, PadDown = 0x0002, PadLeft = 0x0004, PadRight = 0x0008, PadL3 = 0x0040, PadR3 = 0x0080,
+       PadLB = 0x0100, PadRB = 0x0200, PadA = 0x1000, PadB = 0x2000 };
+
+static void Build() {
+    g_tabs = {
+        {"General", {
+            {"Recenter", Button, "Places the view, the HUD and this menu in front of you again, at your current height and facing. The headset's own recenter does the same."},
+            {"Resolution", Value, nullptr},
+            {"Close menu", Button, "Closes the mod menu. The menu key or both sticks held also close it."}}},
+        {"HUD", {
+            {"HUD", Value, "Fixed: the game's HUD stays in place in the room, ahead of where you recentered. Follows head: it stays in front of your eyes wherever you look."},
+            {"HUD size", Value, "Size of the HUD panel."},
+            {"HUD left / right", Value, "Moves the HUD panel left or right, in metres."},
+            {"HUD up / down", Value, "Moves the HUD panel up or down from eye height, in metres."},
+            {"HUD distance", Value, "How far the HUD panel stands in front of you, in metres."}}},
+        {"Mod Menu", {
+            {"Menu size", Value, "Size of this menu. It has its own place, separate from the HUD."},
+            {"Menu left / right", Value, "Moves this menu left or right, in metres."},
+            {"Menu up / down", Value, "Moves this menu up or down from eye height, in metres."},
+            {"Menu distance", Value, "How far this menu stands in front of you, in metres."}}},
+    };
+}
+
+static void ValueText(const std::string& l, char* out, size_t n) {
+    if (l == "Resolution") sprintf_s(out, n, "%d%%", (int)lroundf(g_set.resolution * 100));
+    else if (l == "HUD") sprintf_s(out, n, "%s", g_set.hudMode ? "Follows head" : "Fixed");
+    else if (l == "HUD size") sprintf_s(out, n, "%d%%", (int)lroundf(g_set.hudSize * 100));
+    else if (l == "HUD left / right") sprintf_s(out, n, "%+.2f m", g_set.hudAcross);
+    else if (l == "HUD up / down") sprintf_s(out, n, "%+.2f m", g_set.hudHeight);
+    else if (l == "HUD distance") sprintf_s(out, n, "%.2f m", g_set.hudDistance);
+    else if (l == "Menu size") sprintf_s(out, n, "%d%%", (int)lroundf(g_set.menuSize * 100));
+    else if (l == "Menu left / right") sprintf_s(out, n, "%+.2f m", g_set.menuAcross);
+    else if (l == "Menu up / down") sprintf_s(out, n, "%+.2f m", g_set.menuHeight);
+    else if (l == "Menu distance") sprintf_s(out, n, "%.2f m", g_set.menuDistance);
+    else out[0] = 0;
+}
+
+static float Clamp(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
+static float Step(float v, float st, int dir, float lo, float hi) { return Clamp(roundf((v + dir * st) / st) * st, lo, hi); }
+static void Change(const std::string& l, int dir) {
+    if (l == "Resolution") g_set.resolution = Step(g_set.resolution, 0.05f, dir, 0.5f, 2.0f);
+    else if (l == "HUD") g_set.hudMode = g_set.hudMode ? 0 : 1;
+    else if (l == "HUD size") g_set.hudSize = Step(g_set.hudSize, 0.05f, dir, 0.3f, 3.0f);
+    else if (l == "HUD left / right") g_set.hudAcross = Step(g_set.hudAcross, 0.05f, dir, -1.5f, 1.5f);
+    else if (l == "HUD up / down") g_set.hudHeight = Step(g_set.hudHeight, 0.05f, dir, -1.5f, 1.5f);
+    else if (l == "HUD distance") g_set.hudDistance = Step(g_set.hudDistance, 0.05f, dir, 0.4f, 5.0f);
+    else if (l == "Menu size") g_set.menuSize = Step(g_set.menuSize, 0.05f, dir, 0.4f, 2.5f);
+    else if (l == "Menu left / right") g_set.menuAcross = Step(g_set.menuAcross, 0.05f, dir, -1.5f, 1.5f);
+    else if (l == "Menu up / down") g_set.menuHeight = Step(g_set.menuHeight, 0.05f, dir, -1.0f, 1.0f);
+    else if (l == "Menu distance") g_set.menuDistance = Step(g_set.menuDistance, 0.05f, dir, 0.4f, 4.0f);
+    else return;
+    SaveSettings();
+    char v[48]; ValueText(l, v, sizeof v);
+    Log("MENU %s -> %s (saved)", l.c_str(), v);
+}
+
+static void Press(const std::string& l) {
+    Log("MENU pressed %s", l.c_str());
+    if (l == "Recenter") wxr::Recenter();
+    else if (l == "Close menu") { g_open = false; Log("MENU closed"); }
+}
+
+static void Snapshot() {
+    wxr::MenuSnapshot s;
+    s.visible = g_open;
+    s.tabCount = (int)g_tabs.size(); s.tab = g_tab;
+    for (int i = 0; i < s.tabCount; i++) strcpy_s(s.tabs[i], g_tabs[i].name);
+    const Tab& t = g_tabs[g_tab];
+    s.rowCount = (int)t.rows.size(); s.row = g_row;
+    for (int i = 0; i < s.rowCount; i++) {
+        strcpy_s(s.rows[i].label, t.rows[i].label);
+        ValueText(t.rows[i].label, s.rows[i].value, sizeof s.rows[i].value);
+        s.rows[i].button = t.rows[i].kind == Button;
+    }
+    const Row& r = t.rows[g_row];
+    if (r.explain) strcpy_s(s.explain, r.explain);
+    else {
+        int nw, nh; NextEyeSize(&nw, &nh);
+        sprintf_s(s.explain, "Sharpness of the 3D picture. 100%% is the size your headset asks for (%dx%d per eye). Running now: %dx%d. Next launch: %dx%d. Takes effect the next time you start the game.",
+                  wxr::RecommendedWidth(), wxr::RecommendedHeight(), g_eyeNowW, g_eyeNowH, nw, nh);
+    }
+    if (wxr::GetState() == wxr::Failed)
+        strcpy_s(s.explain, "VR DID NOT START. Check that your headset is on and its OpenXR runtime (SteamVR or Virtual Desktop) is running, then restart the game. WoLongVR.log in the game folder says more.");
+    strcpy_s(s.footer, "A  Change      B  Close      LB / RB  Tabs      Insert or both sticks  Close");
+    sprintf_s(s.version, "%s", kVersion);
+    s.size = g_set.menuSize; s.across = g_set.menuAcross; s.height = g_set.menuHeight; s.distance = g_set.menuDistance;
+    wxr::SetMenu(s);
+}
+
+struct Repeat {
+    double since = -1, last = 0;
+    bool Step(bool held, double now) {
+        if (!held) { since = -1; return false; }
+        if (since < 0) { since = now; last = now; return true; }
+        if (now - since > 0.4 && now - last > 0.12) { last = now; return true; }
+        return false;
+    }
+};
+static Repeat g_rUp, g_rDown, g_rLeft, g_rRight;
+static bool g_prevA, g_prevB, g_prevLB, g_prevRB, g_prevKey;
+
+static bool OurWindowFocused() {
+    DWORD pid = 0; GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+    return pid == GetCurrentProcessId();
+}
+static bool Key(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
+static double Now() { return GetTickCount64() / 1000.0; }
+
+static void Update() {
+    double now = Now();
+    if (g_tabs.empty()) Build();
+    bool kb = OurWindowFocused();
+    bool padFresh = now - g_padSeen < 0.5;
+    uint16_t b = padFresh ? g_padButtons : 0;
+    int16_t ly = padFresh ? g_padLY : 0, lx = padFresh ? g_padLX : 0;
+    bool key = kb && Key(g_set.menuKey);
+    bool both = (b & PadL3) && (b & PadR3);
+    if (both) {
+        if (g_bothSticksSince < 0) g_bothSticksSince = now;
+        if (!g_comboUsed && now - g_bothSticksSince > 0.5) { g_comboUsed = true; g_open = !g_open; Log("MENU %s (both sticks)", g_open ? "opened" : "closed"); }
+    } else { g_bothSticksSince = -1; g_comboUsed = false; }
+    if (key && !g_prevKey) { g_open = !g_open; Log("MENU %s (key %d)", g_open ? "opened" : "closed", g_set.menuKey); }
+    g_prevKey = key;
+    bool anyHeld = b != 0 || abs(ly) > 8000 || abs(lx) > 8000 ||
+                   (kb && (Key(VK_UP) || Key(VK_DOWN) || Key(VK_LEFT) || Key(VK_RIGHT) || Key(VK_RETURN) || Key(VK_ESCAPE) || Key(VK_BACK) || Key(VK_PRIOR) || Key(VK_NEXT) || key));
+    if (g_open) g_block = true;
+    else if (g_block && !anyHeld) { g_block = false; Log("MENU input back to the game"); }
+    if (g_open) {
+        const Tab& t = g_tabs[g_tab];
+        bool up = (b & PadUp) || ly > 16000 || (kb && Key(VK_UP));
+        bool down = (b & PadDown) || ly < -16000 || (kb && Key(VK_DOWN));
+        bool left = (b & PadLeft) || lx < -16000 || (kb && Key(VK_LEFT));
+        bool right = (b & PadRight) || lx > 16000 || (kb && Key(VK_RIGHT));
+        bool a = (b & PadA) || (kb && Key(VK_RETURN));
+        bool back = (b & PadB) || (kb && (Key(VK_ESCAPE) || Key(VK_BACK)));
+        bool lb = (b & PadLB) || (kb && Key(VK_PRIOR)), rb = (b & PadRB) || (kb && Key(VK_NEXT));
+        if (g_rUp.Step(up, now)) g_row = (g_row + (int)t.rows.size() - 1) % (int)t.rows.size();
+        if (g_rDown.Step(down, now)) g_row = (g_row + 1) % (int)t.rows.size();
+        const Row& r = t.rows[g_row];
+        if (r.kind == Value) {
+            if (g_rLeft.Step(left, now)) Change(r.label, -1);
+            if (g_rRight.Step(right, now)) Change(r.label, +1);
+            if (a && !g_prevA) Change(r.label, +1);
+        } else { g_rLeft.Step(false, now); g_rRight.Step(false, now); if (a && !g_prevA) Press(r.label); }
+        if (back && !g_prevB) { g_open = false; Log("MENU closed (back)"); }
+        if (lb && !g_prevLB) { g_tab = (g_tab + (int)g_tabs.size() - 1) % (int)g_tabs.size(); g_row = 0; }
+        if (rb && !g_prevRB) { g_tab = (g_tab + 1) % (int)g_tabs.size(); g_row = 0; }
+        g_prevA = a; g_prevB = back; g_prevLB = lb; g_prevRB = rb;
+    } else {
+        g_prevA = (b & PadA) || (kb && Key(VK_RETURN)); g_prevB = (b & PadB) || (kb && (Key(VK_ESCAPE) || Key(VK_BACK)));
+        g_prevLB = (b & PadLB) != 0; g_prevRB = (b & PadRB) != 0;
+    }
+    Snapshot();
+}
+
+}  // namespace menu
+
+// The game reads its pad through this DLL's own XInputGetState: note the pad for the menu, and give the game an idle
+// pad while the menu blocks.
+struct XState { DWORD packet; uint16_t buttons; uint8_t lt, rt; int16_t lx, ly, rx, ry; };
+void ProxyFilterState(DWORD, void* state, DWORD result) {
+    if (result != 0 || !state) return;
+    XState* st = (XState*)state;
+    double now = menu::Now();
+    if (st->buttons || st->lx || st->ly || now - menu::g_padSeen > 0.05) {
+        menu::g_padButtons = st->buttons; menu::g_padLX = st->lx; menu::g_padLY = st->ly; menu::g_padSeen = now;
+    }
+    if (menu::g_block) { DWORD pn = st->packet; memset(st, 0, sizeof *st); st->packet = pn; }
+}
+
+// Keyboard: the game imports DINPUT8 and pumps window messages (PeekMessageA). While the menu blocks, key messages
+// become WM_NULL and DirectInput keyboard reads come back empty. Raw input reports carry no key. (Trine 5 VR's way.)
+using PeekMsgFn = BOOL(WINAPI*)(LPMSG, HWND, UINT, UINT, UINT);
+static PeekMsgFn o_peekA, o_peekW;
+static void FilterMsg(LPMSG m) {
+    if (!menu::g_block || !m) return;
+    if ((m->message >= WM_KEYFIRST && m->message <= WM_KEYLAST) || m->message == WM_INPUT) m->message = WM_NULL;
+}
+static BOOL WINAPI H_peekA(LPMSG m, HWND h, UINT a, UINT b, UINT r) { BOOL ok = o_peekA(m, h, a, b, r); if (ok && (r & PM_REMOVE)) FilterMsg(m); return ok; }
+static BOOL WINAPI H_peekW(LPMSG m, HWND h, UINT a, UINT b, UINT r) { BOOL ok = o_peekW(m, h, a, b, r); if (ok && (r & PM_REMOVE)) FilterMsg(m); return ok; }
+using RawFn = UINT(WINAPI*)(HRAWINPUT, UINT, LPVOID, PUINT, UINT);
+static RawFn o_raw;
+static UINT WINAPI H_raw(HRAWINPUT h, UINT cmd, LPVOID data, PUINT size, UINT hs) {
+    UINT r = o_raw(h, cmd, data, size, hs);
+    if (menu::g_block && cmd == RID_INPUT && data && r != (UINT)-1 && r >= sizeof(RAWINPUTHEADER)) {
+        RAWINPUT* ri = (RAWINPUT*)data;
+        if (ri->header.dwType == RIM_TYPEKEYBOARD) { ri->data.keyboard.VKey = 0xFF; ri->data.keyboard.MakeCode = 0; ri->data.keyboard.Flags = RI_KEY_BREAK; }
+        else if (ri->header.dwType == RIM_TYPEMOUSE) { ri->data.mouse.lLastX = ri->data.mouse.lLastY = 0; ri->data.mouse.usButtonFlags = 0; }
+    }
+    return r;
+}
+using DiStateFn = HRESULT(WINAPI*)(void*, DWORD, LPVOID);
+using DiDataFn = HRESULT(WINAPI*)(void*, DWORD, void*, LPDWORD, DWORD);
+static DiStateFn o_diState; static DiDataFn o_diData;
+static HRESULT WINAPI H_diState(void* dev, DWORD n, LPVOID data) {
+    HRESULT r = o_diState(dev, n, data);
+    if (menu::g_block && SUCCEEDED(r) && data) memset(data, 0, n);
+    return r;
+}
+static HRESULT WINAPI H_diData(void* dev, DWORD sz, void* data, LPDWORD inout, DWORD fl) {
+    HRESULT r = o_diData(dev, sz, data, inout, fl);
+    if (menu::g_block && SUCCEEDED(r) && inout) *inout = 0;
+    return r;
+}
+static void HookKeyboard() {
+    HMODULE u = LoadLibraryW(L"user32.dll");
+    void* pa = (void*)GetProcAddress(u, "PeekMessageA"); void* pw = (void*)GetProcAddress(u, "PeekMessageW"); void* raw = (void*)GetProcAddress(u, "GetRawInputData");
+    int ok = 0;
+    if (pa && MH_CreateHook(pa, (void*)H_peekA, (void**)&o_peekA) == MH_OK && MH_EnableHook(pa) == MH_OK) ok++;
+    if (pw && MH_CreateHook(pw, (void*)H_peekW, (void**)&o_peekW) == MH_OK && MH_EnableHook(pw) == MH_OK) ok++;
+    if (raw && MH_CreateHook(raw, (void*)H_raw, (void**)&o_raw) == MH_OK && MH_EnableHook(raw) == MH_OK) ok++;
+    // DirectInput: the device methods sit in dinput8.dll's vtable, shared by every device; hooked through our own keyboard device.
+    using CreateFn = HRESULT(WINAPI*)(HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN);
+    HMODULE di = LoadLibraryW(L"dinput8.dll");
+    CreateFn create = di ? (CreateFn)GetProcAddress(di, "DirectInput8Create") : nullptr;
+    IDirectInput8W* d = nullptr; IDirectInputDevice8W* k = nullptr;
+    if (create && SUCCEEDED(create(GetModuleHandleW(nullptr), DIRECTINPUT_VERSION, IID_IDirectInput8W, (void**)&d, nullptr)) && SUCCEEDED(d->CreateDevice(GUID_SysKeyboard, &k, nullptr))) {
+        void** vt = *(void***)k;
+        if (MH_CreateHook(vt[9], (void*)H_diState, (void**)&o_diState) == MH_OK && MH_EnableHook(vt[9]) == MH_OK) ok++;
+        if (MH_CreateHook(vt[10], (void*)H_diData, (void**)&o_diData) == MH_OK && MH_EnableHook(vt[10]) == MH_OK) ok++;
+        k->Release();
+    }
+    if (d) d->Release();
+    Log("HOOK keyboard blocking while the menu is open: %d of 5 in place (PeekMessageA/W, GetRawInputData, DirectInput state/data)", ok);
+}

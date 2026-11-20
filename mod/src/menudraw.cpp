@@ -1,0 +1,128 @@
+// WoLongVR. Copyright (c) 2026 scubasteve2365. MIT licence.
+// Draws the mod menu snapshot into a texture on the XR thread with Dear ImGui (ocornut/imgui, MIT). Structure from
+// Steve's Trine 5 VR / Ori WotW VR menu (same author, MIT), restyled after Wo Long's own settings screens (no game art
+// copied): a dark ink panel, cream serif text, the chosen row on a burnt orange bar with a thin gold rim, a dark red
+// title band, tabs along the top, the explanation in a box at the bottom, key hints along the foot.
+// Font: EB Garamond (SIL OFL 1.1), from fonts\ next to the mod.
+#include "menudraw.h"
+#include <windows.h>
+#include <mutex>
+#include <string>
+#include "imgui.h"
+#include "imgui_impl_dx11.h"
+
+namespace wxr {
+
+static std::mutex g_menuMx;
+static MenuSnapshot g_menu;
+void SetMenu(const MenuSnapshot& m) { std::lock_guard<std::mutex> lk(g_menuMx); g_menu = m; }
+bool MenuVisible() { std::lock_guard<std::mutex> lk(g_menuMx); return g_menu.visible; }
+
+static const int kW = 1280, kH = 800;
+static bool g_init = false, g_failed = false;
+static ID3D11Texture2D* g_tex; static ID3D11RenderTargetView* g_rtv; static ID3D11ShaderResourceView* g_srv;
+static ImFont *g_fTitle, *g_fText, *g_fSmall;
+
+static std::string FontDir() {
+    char p[MAX_PATH]; HMODULE self = nullptr;
+    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)&FontDir, &self);
+    GetModuleFileNameA(self, p, MAX_PATH); *(strrchr(p, '\\') + 1) = 0;
+    return std::string(p) + "fonts\\";
+}
+
+static bool Init(ID3D11Device* dev, ID3D11DeviceContext* ctx, bool srgb, void (*log)(const char*, ...)) {
+    D3D11_TEXTURE2D_DESC d{}; d.Width = kW; d.Height = kH; d.MipLevels = 1; d.ArraySize = 1; d.Format = DXGI_FORMAT_R8G8B8A8_TYPELESS;
+    d.SampleDesc.Count = 1; d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(dev->CreateTexture2D(&d, nullptr, &g_tex))) return false;
+    D3D11_RENDER_TARGET_VIEW_DESC rv{}; rv.Format = DXGI_FORMAT_R8G8B8A8_UNORM; rv.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+    dev->CreateRenderTargetView(g_tex, &rv, &g_rtv);
+    D3D11_SHADER_RESOURCE_VIEW_DESC sv{}; sv.Format = srgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM;
+    sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; sv.Texture2D.MipLevels = 1;
+    dev->CreateShaderResourceView(g_tex, &sv, &g_srv);
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr; io.LogFilename = nullptr;
+    io.DisplaySize = ImVec2((float)kW, (float)kH);
+    std::string font = FontDir() + "EBGaramond.ttf";
+    g_fTitle = io.Fonts->AddFontFromFileTTF(font.c_str(), 50.0f);
+    g_fText = io.Fonts->AddFontFromFileTTF(font.c_str(), 40.0f);
+    g_fSmall = io.Fonts->AddFontFromFileTTF(font.c_str(), 31.0f);
+    if (!g_fTitle || !g_fText || !g_fSmall) { log("MENU font missing (%s), using the built-in font", font.c_str()); io.Fonts->Clear(); g_fTitle = g_fText = g_fSmall = io.Fonts->AddFontDefault(); }
+    if (!ImGui_ImplDX11_Init(dev, ctx)) return false;
+    log("MENU panel ready %dx%d", kW, kH);
+    return g_tex && g_rtv && g_srv;
+}
+
+static ImU32 Col(float r, float g, float b, float a) { return ImGui::ColorConvertFloat4ToU32(ImVec4(r, g, b, a)); }
+static void Text(ImDrawList* dl, ImFont* f, float x, float y, ImU32 c, const char* s) { dl->AddText(f, f->LegacySize, ImVec2(x, y), c, s); }
+
+ID3D11ShaderResourceView* DrawMenu(ID3D11Device* dev, ID3D11DeviceContext* ctx, bool srgb, void (*log)(const char*, ...), MenuSnapshot* outPlacement) {
+    MenuSnapshot m;
+    { std::lock_guard<std::mutex> lk(g_menuMx); m = g_menu; }
+    *outPlacement = m;
+    if (!m.visible || g_failed) return nullptr;
+    if (!g_init) { g_init = true; if (!Init(dev, ctx, srgb, log)) { g_failed = true; log("MENU panel could not be made"); return nullptr; } }
+    ImGui_ImplDX11_NewFrame();
+    ImGui::NewFrame();
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    const ImU32 cream = Col(0.93f, 0.90f, 0.82f, 1.0f), dim = Col(0.70f, 0.66f, 0.58f, 1.0f), gold = Col(0.85f, 0.66f, 0.35f, 1.0f);
+    const ImU32 ink = Col(0.055f, 0.050f, 0.045f, 0.96f), panel = Col(0.10f, 0.09f, 0.08f, 0.92f), rowBg = Col(0.0f, 0.0f, 0.0f, 0.55f);
+    const ImU32 orange = Col(0.62f, 0.30f, 0.10f, 1.0f), orangeDark = Col(0.36f, 0.16f, 0.06f, 1.0f);
+    // Panel: dark ink, a thin gold rim, a dark red title band.
+    dl->AddRectFilled(ImVec2(0, 0), ImVec2((float)kW, (float)kH), ink, 6.0f);
+    dl->AddRect(ImVec2(3, 3), ImVec2((float)kW - 3, (float)kH - 3), Col(0.55f, 0.42f, 0.24f, 0.9f), 6.0f, 0, 3.0f);
+    dl->AddRectFilledMultiColor(ImVec2(6, 6), ImVec2(700, 86), Col(0.42f, 0.08f, 0.06f, 0.95f), Col(0.42f, 0.08f, 0.06f, 0.0f), Col(0.42f, 0.08f, 0.06f, 0.0f), Col(0.42f, 0.08f, 0.06f, 0.95f));
+    Text(dl, g_fTitle, 40, 18, cream, "Wo Long VR");
+    ImVec2 vs = g_fSmall->CalcTextSizeA(g_fSmall->LegacySize, FLT_MAX, 0, m.version);
+    Text(dl, g_fSmall, kW - 36 - vs.x, 30, dim, m.version);
+    // Tabs: plain names, the chosen one in cream with a gold underline.
+    float tx = 40;
+    for (int i = 0; i < m.tabCount; i++) {
+        bool on = i == m.tab;
+        ImVec2 s = g_fText->CalcTextSizeA(g_fText->LegacySize, FLT_MAX, 0, m.tabs[i]);
+        Text(dl, g_fText, tx, 100, on ? cream : dim, m.tabs[i]);
+        if (on) dl->AddRectFilled(ImVec2(tx, 148), ImVec2(tx + s.x, 151), gold);
+        tx += s.x + 56;
+    }
+    dl->AddRectFilled(ImVec2(30, 160), ImVec2((float)kW - 30, 162), Col(0.55f, 0.42f, 0.24f, 0.6f));
+    // Rows: label left, value right with arrows; the chosen row on a burnt orange bar with a gold rim.
+    float x0 = 50, x1 = (float)kW - 50, ry = 178;
+    for (int i = 0; i < m.rowCount; i++) {
+        bool on = i == m.row;
+        ImVec2 a(x0 - 12, ry - 4), b(x1 + 12, ry + 50);
+        if (on) {
+            dl->AddRectFilledMultiColor(a, b, orange, orangeDark, orangeDark, orange);
+            dl->AddRect(a, b, gold, 2.0f, 0, 2.0f);
+        } else dl->AddRectFilled(a, b, rowBg);
+        Text(dl, g_fText, x0, ry, m.rows[i].greyed ? dim : cream, m.rows[i].label);
+        if (m.rows[i].value[0]) {
+            ImVec2 s = g_fText->CalcTextSizeA(g_fText->LegacySize, FLT_MAX, 0, m.rows[i].value);
+            float vx = x1 - 260 - s.x * 0.5f;
+            Text(dl, g_fText, vx, ry, m.rows[i].greyed ? dim : cream, m.rows[i].value);
+            if (!m.rows[i].button) {
+                Text(dl, g_fText, x1 - 470, ry, on ? cream : dim, "<");
+                Text(dl, g_fText, x1 - 60, ry, on ? cream : dim, ">");
+            }
+        }
+        ry += 60;
+    }
+    // Explanation box at the bottom.
+    float ey = (float)kH - 200;
+    dl->AddRectFilled(ImVec2(30, ey), ImVec2((float)kW - 30, (float)kH - 70), panel, 4.0f);
+    dl->AddText(g_fSmall, g_fSmall->LegacySize, ImVec2(50, ey + 12), cream, m.explain, nullptr, (float)(kW - 100));
+    ImVec2 fs = g_fSmall->CalcTextSizeA(g_fSmall->LegacySize, FLT_MAX, 0, m.footer);
+    Text(dl, g_fSmall, (kW - fs.x) * 0.5f, kH - 56, dim, m.footer);
+    ImGui::Render();
+    float clear[4] = {0, 0, 0, 0};
+    ctx->ClearRenderTargetView(g_rtv, clear);
+    ctx->OMSetRenderTargets(1, &g_rtv, nullptr);
+    D3D11_VIEWPORT vp{0, 0, (float)kW, (float)kH, 0, 1}; ctx->RSSetViewports(1, &vp);
+    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+    ID3D11RenderTargetView* none = nullptr; ctx->OMSetRenderTargets(1, &none, nullptr);
+    return g_srv;
+}
+ID3D11Texture2D* MenuTexture() { return g_tex; }
+int MenuWidth() { return kW; }
+int MenuHeight() { return kH; }
+
+}  // namespace wxr
