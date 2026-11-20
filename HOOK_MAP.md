@@ -24,7 +24,7 @@ The analysis copy is for reading only: never run it, never ship it, never put it
 
 ## How to read the signatures
 
-- Every pattern matches exactly once in the executable sections of the analysis copy (`tools\sigcheck.py`, 87 of 87 rows after the third pass). `??` is a wildcard: every 4-byte displacement, 4-byte immediate and call or jump distance is wildcarded.
+- Every pattern matches exactly once in the executable sections of the analysis copy (`tools\sigcheck.py`, 96 of 96 rows after the fourth pass). `??` is a wildcard: every 4-byte displacement, 4-byte immediate and call or jump distance is wildcarded.
 - No pattern starts on a function's first bytes. A function is found either from a **call site** (take the call's target and check it) or from a pattern **inside the body** (function start = match minus the delta given). Where both exist they must agree.
 - "disp32 resolves to" means: read the 4-byte displacement at that offset; the address is the end of that instruction plus the displacement.
 - Classes named with RTTI can also be found by their type name (`.?AV...@@`): sigcheck prints 7 vtable slots found that way. The engine's own objects (camera object, 3D view, post effect parameters) have **no RTTI**.
@@ -378,7 +378,7 @@ What the layout node does `(rcx = node, rdx = engine, r8d = frame id, r9 = view 
 
 **Important for the design: the engine does not record D3D12 commands directly in the nodes.** Nodes write into the device's own command stream (write pointer at device +0x25d0, for example the clear exe+1630b90). So raw D3D12 calls made by the mod inside a node hook are not guaranteed to land between the engine's draws. Use the engine's own calls for anything that must be in order, or work at `PRESENT` as the mod does now. When the stream is turned into D3D12 commands was not traced.
 
-**Recommended way: a third, UI-only draw of the same packet.**
+**Recommended way: a third, UI-only draw of the same packet.** (The node choice in step 2 below crashed in the game: use the keep list from the fourth pass instead.)
 1. Eye draws (the two `RENDER_EXEC` calls): in the `UI_LAYOUT_RN` hook return 0 without calling the original. The back buffer copies at `PRESENT` are then clean 3D pictures.
 2. Third `RENDER_EXEC` call for the same packet, with a `RENDER_NODE_RUN.call` hook that skips every node except the ones the UI needs. Start by keeping only the layout node(s) and the nodes that open and close the frame's targets, and add nodes back until the picture is right. This costs one begin, end and present plus the UI draw, not a 3D draw.
 3. In that third call, right before the layout node's original runs, clear the current target to transparent with the engine's own clear: `RT_CLEAR` exe+1630b90 `(rcx = device, dl = 1, r8d = 0xf, r9d = colour, [rsp+0x20] = float 1.0)`, colour 0 instead of the 0xff000000 the engine uses. It goes into the same command stream, so it is in order. The device is `[renderer+0x18]`.
@@ -435,6 +435,87 @@ The engine also has a ready call to copy the current colour target into an engin
 | `RT_COPY.call` | Engine call: copy the current colour target into an engine texture (exe+162fd10) | match exe+1ac90ef; call at match+0x15 goes to exe+162fd10 | `49 8B 4F 18 4C 8B C8 45 33 C0 48 C7 44 24 20 ?? ?? ?? ?? 33 D2 E8` | Call shape only |
 | `AFTER_NODE.call` | Renderer slot 32 calls the app's draw-after-node function (exe+e8960) | match exe+dbf70; call at match+0x7 goes to exe+e8960 | `48 8B 89 ?? ?? ?? ?? E8 ?? ?? ?? ?? 80 BB ?? ?? ?? ?? 00 74 6C 44 8B 8B` | Proven statically |
 
+## Fourth pass (2026-11-20): node blocks, the target stack, a safe UI-only draw
+
+Static reading only, same analysis copy, game not launched. "Proven" means read in the code. The recipes here have not run.
+
+### How the node list is built up (what must stay paired)
+
+The render graph is data, so the order of the game's nodes can't be read statically. What can be read is how the node classes work, and that explains both crashes.
+
+**1. The skip flag and its stack (check-skip blocks).** "Skip this block" is one bit: **renderer +0x5b8, bit 31**. Drawing nodes start with `cmp dword [renderer+0x5b8], 0; jl return`.
+- `CBeginCheckSkipRenderBlockRenderNode::Execute` (exe+198cc10): pushes the current bit onto a small stack (`renderer +0x670[renderer +0x65c]`, then +0x65c plus 1), then tests its condition (type in node +0x18, low 7 bits, 30 cases on the frame camera and renderer flags) and may set the bit.
+- `CEndCheckSkipRenderBlockRenderNode::Execute` (exe+198d2c0): +0x65c minus 1, reads the saved bit back and restores it. It does not check for an empty stack.
+- **Crash (b), exe+198d2d0:** an End ran without its Begin, +0x65c went to -1 and the read used index 0xffffffff. Begin and End must always run in pairs. They draw nothing and cost nothing: never skip either of them.
+- The renderer's begin and end both zero +0x5b8 (exe+19ed3b2, exe+19ed703), so the bit never leaks between draws.
+
+**2. The target stack.** Device +0x2028 = array of 0x268 byte entries, device +0x2034 = current index (-1 = nothing bound). Entry: +0 colour count, +4 dirty flag, +8 depth texture, +0x10 colour textures, +0x50 the texture the size is taken from, +0x58 scissor, +0x60 viewport.
+- Push: exe+164a9f0 `(stack, colour list, count, out block)` prepares, exe+164aa60 (`RT_PUSH`) `(stack, colour list, depth texture, count, [rsp+0x20] = byte reset viewport)` pushes and returns the entry (0 when full or invalid).
+- Pop, written inline wherever it happens: index minus 1, set the dirty flag of the entry now on top, then two ints into the device's command stream: 3, then a flags value.
+- **`CBeginSceneRenderNode::Execute` (exe+1ac7c60) pushes** the targets its node names (node +0x38: low byte = colour count, bit 30 = take colour from a provider, bit 31 = clear) and clears them. **`CEndSceneRenderNode::Execute` (exe+1ac8650) pops.** Both honour the skip bit.
+- **`CHdrOutputRenderNode::Execute` (exe+1997260), type 3 (node +0x90 low byte): takes the scene colour texture from the renderer (vtable +0x1d0), pops the scene target (`HDR_OUTPUT.pop`), and draws the scene into the target that is now on top.** So at the output node the stack is: final target below, scene target on top. After it the final target is on top, and the nodes behind it (the clear and the final layout node in the run log) draw onto that. Type 1 is another path (draws to the current top without popping), type 2 calls renderer vtable +0x208.
+- `CKatanaViewSettingRenderNode` (through exe+198e740) pushes one target (exe+164a930), draws into it and pops it again inside the same call. Net effect on the stack: none.
+- **Crash (a):** with only whitelisted nodes run, no `CBeginSceneRenderNode` had pushed anything, so the stack index was -1 at the layout node. The access violation at exe+162fd62 is the engine's copy-colour-target call (exe+162fd10) reading the top entry's colour texture when there is none. It is called by `CCopyColorRenderTargetRenderNode` and also by the app's own draw-after-node function (exe+e8960, through exe+7ee760 and exe+7ea480). **The executor calls that app function after every top-level node whether or not the mod skipped the node** (`AFTER_NODE.call`), so in a UI-only draw it fires after the node named "PE" with nothing bound.
+
+**3. Containers.** `CRenderGraphRenderNode` (exe+198d340) and `CCompoundRenderNode` (exe+198d940) run child lists (exe+18d53c0, exe+18d4e80, exe+18d4c80). The top-level list in the executor is flat: one `RENDER_NODE_RUN` per entry. Whatever the mod's hook sees as "nested" runs comes through those child runners. Containers must always run, or whole blocks (with their Begin and End nodes) vanish unevenly.
+
+### A UI-only draw that keeps the structure: build the keep list from a trace
+
+Do not pick nodes by class or by position. Record one normal eye draw and derive the keep list from what each node did to the two stacks:
+
+1. In a normal draw, for every node run (the same hook that counts 308 runs), record: its index in the run order, the node object and vtable, device +0x2034 before and after, renderer +0x65c before and after.
+2. Find the **final layout node**: the `CStaticScreenLayoutRenderNode` run that comes after the `CHdrOutputRenderNode` run.
+3. Replay the trace as a stack machine. A run that raised +0x2034 is a pusher; a run that lowered it pops the most recent open pusher. At the final layout node, the pushers still open are the ones that bind its target. In the run log that should be exactly one: the node that pushed the final target (stack index 0), with the scene target's pusher already closed by the output node's pop.
+4. Keep list for the UI-only draw:
+   - every container (`CRenderGraphRenderNode`, `CCompoundRenderNode`);
+   - every check-skip Begin and End;
+   - the pushers still open at the final layout node, and the runs after it that pop them;
+   - the final layout node (and the `CClearSceneRenderNode` right before it, optional: it most likely clears depth);
+   - **not** the scene target's pusher and **not** the output node: they are a closed pair (push by a begin-scene node, pop by the output node). Skipping both keeps the stack balanced and saves the scene copy, so the final target holds only the clear and the UI;
+   - nothing else.
+5. In the UI-only draw also **skip the app's draw-after-node function**: hook `AFTER_NODE.call` and do not call exe+e8960 during that draw.
+6. Right before the final layout node's original runs, check device +0x2034 >= 0 and that the top entry's colour count is not 0, then clear with `RT_CLEAR` to 0. If the check fails, skip the layout node for that draw and log it: no crash.
+7. Rebuild the keep list whenever the trace changes shape (number of runs or the vtable sequence differs: loading screens, cut scenes, the title screen and photo mode will have other lists). Until a list for the current shape exists, do not do the UI-only draw.
+
+Why this should hold: the two stacks are the only cross-node structure found in these classes; every node the keep list drops left both stacks as it found them, or belongs to a pair dropped together. Not proven: that no kept node reads state a dropped node sets (for example renderer +0x5b8 low bits set during view setup, which the check-skip conditions test). If a check-skip Begin then decides differently in the UI-only draw, a kept begin-scene node could be skipped by the bit. The guard in step 6 catches that case. If it happens, also keep `CKatanaViewSettingRenderNode`.
+
+The UI display lists are built once per render begin, at the first layout draw of that draw (flag at layout context +0x4a0, set by the renderer's begin at exe+19ed3c9), so a UI-only draw builds and draws them itself. Nothing from the eye draws is needed.
+
+**Which layout node to drop from the eyes:** only the final one (after the output node). The earlier layout node (after `CCopyColorRenderTargetRenderNode`) draws before the output step, into the scene: leave it in the eye draws. What it shows was not identified (candidates: in-world markers, or the off-screen layout pass of mode 0).
+
+### The other two options asked about
+
+- **Drawing the final layout node onto a target of the mod's choice:** the calls are known (`RT_PUSH` and the inline pop above), and the node itself has this path for HDR (third pass). What is missing is a target: no way was found to create an engine texture object from the mod, and the offset of the D3D12 resource inside one is still unknown, so the mod could not read the result anyway. The only pictures the mod can read today are back buffers at `PRESENT`. Not recommended until one of those two is found. One lead: the scene colour texture (renderer vtable +0x1d0) is free once the output node has consumed it.
+- **Skipping the output node's scene copy so the back buffer holds only UI:** this is what the keep list above does, with the important detail that the output node also pops the scene target. Skipping it alone, while its begin-scene node still ran, leaves the scene target on top and the UI goes into the wrong texture.
+
+### Why the HUD is missing at 3432x2984
+
+Not settled statically. What the UI code does with sizes:
+- The UI fit function (exe+13722b0, `UI_FIT`) takes the aspect from the **current size pair exe+4141ec4 / exe+4141ec8**, not from the table. Each layout keeps the aspect it was last fitted to at layout +0x110.
+- Aspect equal to the layout's: nothing to do (exe+137c280 returns early).
+- Aspect above 2.0 (ultrawide): pane offsets are applied, with fixed numbers for output id 3 (3440x1440: 2624 and 3444) and id 7 (2560x1080: 1920 and 2560), otherwise 3840.
+- **Aspect at or below 2.0 and different from the layout's: the function does nothing.** The layouts are authored for 16:9 and there is no code path for a narrower picture.
+- When a layout is refitted (exe+137c280), its root is scaled sideways by old aspect / new aspect and pane fields +0x140 and +0x14c are scaled by that and by a height ratio from the output id's entry.
+- Other UI functions (exe+13745a0 and about ten more around exe+1370000) turn positions into pixels with the output id's entry width and height.
+
+So at 1.15:1 the UI is being fitted by code that only knows 16:9 and wider. Two readings, both **assumed**: the UI is scaled to the picture's height and centred, which puts the HUD's corner elements outside a narrow picture; or the size pair was not updated together with the entry and the fit uses stale numbers. To tell them apart at run time: log exe+4141ec4, exe+4141ec8 and a layout's +0x110, and look at one eye picture with a full-screen menu open (if the menu's middle is there and its sides are cut, it is the first).
+
+A fix that follows from this: the UI-only draw does not have to be the eye size. Nothing was found that would let one draw use another size than the rest without a device reset, so the practical route is to give the UI what it expects: if the first reading is right, the UI wants a 16:9 area. Options to try, in order: (1) set the size pair to a 16:9 size that fits inside the eye size (for example 3432x1930) while the table entry keeps the eye size, and see whether the HUD lands in a centred 16:9 band; (2) hook `UI_FIT` and exe+137c280 to feed 16:9. Neither is proven.
+
+### New signatures (fourth pass)
+
+| Name | What it is | Address | Signature | Proven or assumed |
+|---|---|---|---|---|
+| `CHECKSKIP_BEGIN.body` | `CBeginCheckSkipRenderBlockRenderNode::Execute`: pushes the skip bit, tests its condition | match exe+198cc2a; function start exe+198cc10 (match minus 0x1a) | `41 8B 90 ?? ?? ?? ?? 45 8B 98 ?? ?? ?? ?? 41 C1 EB 1F 45 89 9C 90` | Proven statically. The 30 conditions were not read one by one |
+| `CHECKSKIP_END.body` | `CEndCheckSkipRenderBlockRenderNode::Execute`: restores the skip bit | match exe+198d2c7; function start exe+198d2c0 (match minus 0x7) | `41 8B 88 ?? ?? ?? ?? FF C9 41 8B 94 88 ?? ?? ?? ?? 41 89 88` | Proven statically |
+| `BEGIN_SCENE.body` | `CBeginSceneRenderNode::Execute`: pushes and clears targets | match exe+1ac7c9a; function start exe+1ac7c60 (match minus 0x3a) | `83 BF ?? ?? ?? ?? 00 0F 8C ?? ?? ?? ?? 80 79 38 06 72 50 48 8B 4F 18` | Proven statically |
+| `END_SCENE.body` | `CEndSceneRenderNode::Execute`: pops | match exe+1ac86b3; function start exe+1ac8650 (match minus 0x63) | `44 39 99 ?? ?? ?? ?? 0F 8C ?? ?? ?? ?? 4D 85 C9 0F 84 ?? ?? ?? ?? 44 8B 47 18` | Proven statically |
+| `CLEAR_SCENE.body` | `CClearSceneRenderNode::Execute` | match exe+1ac87ee; function start exe+1ac87a0 (match minus 0x4e) | `41 8B 4E 28 F6 C1 01 74 07 B0 01 E9` | Function found. What it clears depends on node +0x18, not read in full |
+| `HDR_OUTPUT.body` | `CHdrOutputRenderNode::Execute` | match exe+1997292; function start exe+1997260 (match minus 0x32) | `44 8B 93 ?? ?? ?? ?? 0F B6 81 ?? ?? ?? ?? 41 0F BA F2 1F 44 03 D0` | Proven statically |
+| `HDR_OUTPUT.pop` | Inside its type 3 path (exe+1997f90): the pop of the scene target | match exe+19980da | `49 63 8E ?? ?? ?? ?? 8D 41 FF 41 89 86 ?? ?? ?? ?? 85 C9 7E 22` | Proven statically. That the game's node is type 3 is **assumed** from the run log (a clear and a layout draw follow it) |
+| `RT_PUSH.body` | Push a target set on the device's target stack | match exe+164aa7a; function start exe+164aa60 (match minus 0x1a) | `8B 41 08 49 8B D8 4C 63 71 0C FF C8 49 63 E9` | Proven statically |
+| `UI_FIT.body` | UI fit: aspect from the size pair, ultrawide cases | match exe+1372300; function start exe+13722b0 (match minus 0x50) | `66 44 0F 6E 05 BB FB DC 02 45 0F 5B C0 66 0F 6E 05 B3 FB DC 02` | Proven statically. The pattern holds two raw displacements, so it will need redoing after a patch |
+
 ## Checking the signatures
 
 On RigB:
@@ -443,4 +524,4 @@ On RigB:
 py -3.12 C:\VRLab\games\WoLongVR\tools\sigcheck.py
 ```
 
-It scans the analysis copy in `re\` by default (pass another path as the first argument), every executable section by its flags, and prints the match count per signature. Expected last line: `RESULT: 87 of 87 rows pass (every signature matches exactly once)`. Pointing it at the Steam exe gives 0 matches, because `.text` is encrypted there. After a game patch: make a new analysis copy with Steamless, run the check, and send any row that is not 1 back to Fable.
+It scans the analysis copy in `re\` by default (pass another path as the first argument), every executable section by its flags, and prints the match count per signature. Expected last line: `RESULT: 96 of 96 rows pass (every signature matches exactly once)`. Pointing it at the Steam exe gives 0 matches, because `.text` is encrypted there. After a game patch: make a new analysis copy with Steamless, run the check, and send any row that is not 1 back to Fable.
