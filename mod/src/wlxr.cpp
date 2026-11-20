@@ -72,7 +72,9 @@ static XrInstance g_inst = XR_NULL_HANDLE;
 static XrSystemId g_sys = 0;
 static XrSession g_sess = XR_NULL_HANDLE;
 static XrSpace g_space = XR_NULL_HANDLE;
-static int64_t g_format = 0;
+static int64_t g_format = 0, g_eyeFormat = 0;
+static std::vector<int64_t> g_formats;
+static bool g_bgra = false;
 template <class T> static bool GetFn(const char* name, T& fn) {
     fn = nullptr;
     if (XR_FAILED(g_gipa(g_inst, name, (PFN_xrVoidFunction*)&fn)) || !fn) { Log("XR missing function %s", name); return false; }
@@ -178,9 +180,9 @@ static bool CreatePanelPass() {
     return g_vs && g_ps && g_cb && g_linear && g_noCull && g_alphaBlend;
 }
 
-static bool MakeSwap(Swap& s, int w, int h, uint64_t usage) {
+static bool MakeSwap(Swap& s, int w, int h, uint64_t usage, int64_t format = 0) {
     XrSwapchainCreateInfo c{XR_TYPE_SWAPCHAIN_CREATE_INFO};
-    c.usageFlags = usage; c.format = g_format; c.sampleCount = 1; c.width = w; c.height = h;
+    c.usageFlags = usage; c.format = format ? format : g_format; c.sampleCount = 1; c.width = w; c.height = h;
     c.faceCount = c.arraySize = c.mipCount = 1;
     XRCHECK(p_createSwap(g_sess, &c, &s.handle));
     uint32_t ic = 0;
@@ -195,7 +197,7 @@ static bool MakeSwap(Swap& s, int w, int h, uint64_t usage) {
 static bool CreateRing() {
     for (auto& s : g_slots) for (int e = 0; e < 2; e++) {
         D3D11_TEXTURE2D_DESC d{}; d.Width = g_ringW; d.Height = g_ringH; d.MipLevels = 1; d.ArraySize = 1;
-        d.Format = DXGI_FORMAT_R8G8B8A8_TYPELESS; d.SampleDesc.Count = 1; d.Usage = D3D11_USAGE_DEFAULT;
+        d.Format = g_bgra ? DXGI_FORMAT_B8G8R8A8_TYPELESS : DXGI_FORMAT_R8G8B8A8_TYPELESS; d.SampleDesc.Count = 1; d.Usage = D3D11_USAGE_DEFAULT;
         d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
         d.MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
         if (FAILED(g_dev->CreateTexture2D(&d, nullptr, &s.xrTex[e]))) { Log("XR slot texture failed"); return false; }
@@ -208,8 +210,16 @@ static bool CreateRing() {
         }
         r->Release();
     }
+    // The eye swapchains take the game image's byte order, so the copy is a plain copy. The game's back buffer holds
+    // sRGB-encoded values in a UNORM format: the sRGB swapchain format tells the runtime so.
+    int64_t want = g_bgra ? DXGI_FORMAT_B8G8R8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, alt = g_bgra ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+    g_eyeFormat = 0;
+    for (auto f : g_formats) if (f == want) g_eyeFormat = f;
+    if (!g_eyeFormat) for (auto f : g_formats) if (f == alt) g_eyeFormat = f;
+    if (!g_eyeFormat) { Log("XR the runtime offers no swapchain format in the game's byte order (%s)", g_bgra ? "BGRA" : "RGBA"); return false; }
     for (int e = 0; e < 2; e++)
-        if (!MakeSwap(g_proj[e], g_ringW, g_ringH, XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT)) return false;
+        if (!MakeSwap(g_proj[e], g_ringW, g_ringH, XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT, g_eyeFormat)) return false;
+    Log("XR eye swapchain format %d", (int)g_eyeFormat);
     Log("XR ring of %d shared eye pairs %dx%d ready (game format %d), projection swapchains %dx%d", kSlots, g_ringW, g_ringH, g_ringFmt, g_ringW, g_ringH);
     g_ringReady = true;
     return true;
@@ -317,6 +327,7 @@ static bool StartXr() {
     PFN_xrEnumerateSwapchainFormats enumFormats; if (!GetFn("xrEnumerateSwapchainFormats", enumFormats)) return false;
     uint32_t n = 0; XRCHECK(enumFormats(g_sess, 0, &n, nullptr));
     std::vector<int64_t> formats(n); XRCHECK(enumFormats(g_sess, n, &n, formats.data()));
+    g_formats = formats;
     for (auto f : formats) if (f == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) g_format = f;
     if (!g_format) for (auto f : formats) if (f == DXGI_FORMAT_R8G8B8A8_UNORM) g_format = f;
     if (!g_format) { Log("XR the runtime offers no RGBA8 swapchain format"); return false; }
@@ -455,13 +466,15 @@ void SubmitEye(ID3D12CommandQueue* queue, ID3D12Resource* image, int eye, const 
     if (!image || !queue || g_state != Running) return;
     D3D12_RESOURCE_DESC d = image->GetDesc();
     if (!g_ringReady) {
-        if (d.Format < DXGI_FORMAT_R8G8B8A8_TYPELESS || d.Format > DXGI_FORMAT_R8G8B8A8_SINT) {
+        bool rgba = d.Format >= DXGI_FORMAT_R8G8B8A8_TYPELESS && d.Format <= DXGI_FORMAT_R8G8B8A8_SINT;
+        bool bgra = d.Format == DXGI_FORMAT_B8G8R8A8_UNORM || d.Format == DXGI_FORMAT_B8G8R8A8_TYPELESS || d.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+        if (!rgba && !bgra) {
             static bool told = false;
             if (!told) { told = true; Log("XR the game's image format %d is not 8-bit RGBA: no copy (a later build converts it)", (int)d.Format); }
             return;
         }
         if (!g_ringWanted) {
-            g_ringW = (int)d.Width; g_ringH = (int)d.Height; g_ringFmt = (int)d.Format;
+            g_ringW = (int)d.Width; g_ringH = (int)d.Height; g_ringFmt = (int)d.Format; g_bgra = bgra;
             std::lock_guard<std::mutex> sl(g_statMx); g_stats.eyeW = g_ringW; g_stats.eyeH = g_ringH; g_stats.format = g_ringFmt;
             g_ringWanted = true;
         }
@@ -530,6 +543,46 @@ static Slot* TakeNewest() {
     return newest;
 }
 
+// Lab: write the shown pair to two BMP files (left, right), as the headset gets them. XR thread.
+static std::mutex g_dumpMx;
+static std::string g_dumpPath;
+void DumpPair(const char* basePath) { std::lock_guard<std::mutex> lk(g_dumpMx); g_dumpPath = basePath; }
+static void DumpNow() {
+    std::string base;
+    { std::lock_guard<std::mutex> lk(g_dumpMx); base.swap(g_dumpPath); }
+    if (base.empty() || !g_shown) return;
+    for (int e = 0; e < 2; e++) {
+        D3D11_TEXTURE2D_DESC d; g_shown->xrTex[e]->GetDesc(&d);
+        d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ; d.MiscFlags = 0;
+        ID3D11Texture2D* st = nullptr;
+        if (FAILED(g_dev->CreateTexture2D(&d, nullptr, &st))) return;
+        g_ctx->CopyResource(st, g_shown->xrTex[e]);
+        D3D11_MAPPED_SUBRESOURCE m;
+        if (SUCCEEDED(g_ctx->Map(st, 0, D3D11_MAP_READ, 0, &m))) {
+            std::string path = base + (e ? "_R.bmp" : "_L.bmp");
+            FILE* f = nullptr;
+            if (fopen_s(&f, path.c_str(), "wb") == 0 && f) {
+                int w = (int)d.Width, h = (int)d.Height, row = w * 4;
+                BITMAPFILEHEADER fh{}; BITMAPINFOHEADER ih{};
+                fh.bfType = 0x4d42; fh.bfOffBits = sizeof fh + sizeof ih; fh.bfSize = fh.bfOffBits + row * h;
+                ih.biSize = sizeof ih; ih.biWidth = w; ih.biHeight = -h; ih.biPlanes = 1; ih.biBitCount = 32;
+                fwrite(&fh, sizeof fh, 1, f); fwrite(&ih, sizeof ih, 1, f);
+                std::vector<uint8_t> line(row);
+                for (int y = 0; y < h; y++) {
+                    const uint8_t* src = (const uint8_t*)m.pData + (size_t)y * m.RowPitch;
+                    memcpy(line.data(), src, row);
+                    if (!g_bgra) for (int x = 0; x < w; x++) std::swap(line[x * 4], line[x * 4 + 2]);
+                    fwrite(line.data(), row, 1, f);
+                }
+                fclose(f);
+                Log("DUMP %s %dx%d", path.c_str(), w, h);
+            }
+            g_ctx->Unmap(st, 0);
+        }
+        st->Release();
+    }
+}
+
 static bool CopyEye(int e, XrCompositionLayerProjectionView& out) {
     Swap& s = g_proj[e];
     uint32_t idx = 0;
@@ -540,7 +593,7 @@ static bool CopyEye(int e, XrCompositionLayerProjectionView& out) {
     const Views& v = g_shown->views;
     if (g_layerInUse == 1 && g_menuSrv && idx < 8) {
         if (!g_projRtv[e][idx]) {
-            D3D11_RENDER_TARGET_VIEW_DESC rv{}; rv.Format = (DXGI_FORMAT)g_format; rv.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+            D3D11_RENDER_TARGET_VIEW_DESC rv{}; rv.Format = (DXGI_FORMAT)g_eyeFormat; rv.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
             g_dev->CreateRenderTargetView(s.images[idx].texture, &rv, &g_projRtv[e][idx]);
         }
         D3D11_VIEWPORT vp{0, 0, (float)s.w, (float)s.h, 0, 1};
@@ -595,6 +648,9 @@ static void XrThread() {
         XrFrameState fs{XR_TYPE_FRAME_STATE};
         if (XR_FAILED(p_waitFrame(g_sess, nullptr, &fs))) { Sleep(1); continue; }
         double t1 = Ms();
+        static double lastWait = 0, avgInterval = 0;
+        if (lastWait > 0) { double iv = t1 - lastWait; if (iv > 2 && iv < 100) avgInterval = avgInterval > 0 ? avgInterval * 0.95 + iv * 0.05 : iv; }
+        lastWait = t1;
         p_beginFrame(g_sess, nullptr);
         XrView views[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
         XrViewState vs{XR_TYPE_VIEW_STATE};
@@ -610,6 +666,7 @@ static void XrThread() {
             std::lock_guard<std::mutex> lk(g_viewsMx);
             Views& o = g_views;
             o.valid = valid && g_recenters; o.focused = focused; o.sessionState = (int)sstate; o.periodSec = fs.predictedDisplayPeriod / 1e9;
+            o.realPeriodSec = avgInterval / 1000.0;
             o.displayTime = fs.predictedDisplayTime; o.recenters = g_recenters;
             float inv[4] = {-g_viewTurn[0], -g_viewTurn[1], -g_viewTurn[2], g_viewTurn[3]};
             for (int e = 0; e < 2; e++) {
@@ -623,6 +680,7 @@ static void XrThread() {
             }
         }
         bool fresh = g_ringReady && TakeNewest() != nullptr;
+        if (fresh) DumpNow();
         MenuSnapshot place;
         g_menuSrv = valid ? DrawMenu(g_dev, g_ctx, g_format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, Log, &place) : nullptr;
         if (g_menuSrv && (!g_menuWasShown || place.size != g_lastPlace.size || place.across != g_lastPlace.across || place.height != g_lastPlace.height || place.distance != g_lastPlace.distance)) {

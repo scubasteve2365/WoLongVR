@@ -418,11 +418,15 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
     float mul = 1.f;
     wxr::Views v;
     bool vr = wxr::GetState() == wxr::Running && wxr::GetViews(&v) && g_stereoIni;
-    if (vr && !g_vrOn) Log("VR eyes on: held second pass, headset period %.2f ms", v.periodSec * 1000);
+    if (vr && !g_vrOn) Log("VR eyes on: %s, headset period %.2f ms", g_mode == 1 ? "render twice" : "held second pass", v.periodSec * 1000);
     if (!vr && g_vrOn) Log("VR eyes off");
     g_vrOn = vr;
     if (vr) {
-        int hz = v.periodSec > 0 ? (int)std::lround(1.0 / v.periodSec) : 72;
+        // The headset's real rate: the reported period, unless frames steadily arrive slower (RigB's null driver with
+        // per-app throttling reports 144 and paces 72). Never below the full rate otherwise (TECHNIQUES "The mod's frame cap").
+        double per = v.periodSec;
+        if (v.realPeriodSec > per * 1.6 && v.realPeriodSec < per * 2.4) per = v.realPeriodSec;
+        int hz = per > 0 ? (int)std::lround(1.0 / per) : 72;
         if (hz < 30 || hz > 250) hz = 72;
         int want = g_mode == 1 ? hz : hz * 2;
         if (*(int*)(app + 0x484) != want) {
@@ -607,6 +611,7 @@ static void Command(const std::string& line) {
     else if (c == "freeze") g_freeze = a != 0;
     else if (c == "seq") g_seq = a;
     else if (c == "recenter") wxr::Recenter();
+    else if (c == "eyes") { char b[300]; sscanf_s(line.c_str(), "%*s %299s", b, (unsigned)sizeof b); wxr::DumpPair(b); }
     else if (c == "twice") g_twiceFlat = n >= 2 ? a : -2.f;
     else if (c == "restable") {  // lab: the resolution table (exe 1.0.26.0, address from the hook map) and the per-id availability bytes
         for (int i = 0; i < 15; i++) {

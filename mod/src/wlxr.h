@@ -18,6 +18,7 @@ struct Views {
     bool focused = false;      // session state FOCUSED
     int sessionState = 0;
     double periodSec = 0;      // the runtime's display period
+    double realPeriodSec = 0;  // measured between xrWaitFrame returns (averaged)
     float local[2][3] = {};    // each eye relative to the recenter point, recenter frame, metres (x right, y up, z back)
     float rot[2][4] = {};      // each eye's orientation relative to the recenter yaw, xyzw
     float pose[2][7] = {};     // each eye as located: position xyz, orientation xyzw
@@ -48,5 +49,6 @@ struct Stats {
     int eyeW, eyeH, format;
 };
 void TakeStats(Stats* out);
+void DumpPair(const char* basePath);  // lab: next shown pair to <base>_L.bmp and <base>_R.bmp
 
 }  // namespace wxr
