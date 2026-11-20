@@ -34,7 +34,7 @@
 #include <d3d12.h>
 #include <dxgi1_4.h>
 
-static const char* kVersion = "build 1 (lab)";
+static const char* kVersion = "build 1";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -994,8 +994,8 @@ static void InitThread() {
     uint8_t* resOut = Need("RES_ID_OUTPUT.glob", "0F B6 0D ?? ?? ?? ?? 0F 1F 40 00 38 48 04 74 21", 2, 3);
     if (!g_resIdRender || resOut != g_resIdRender + 1) { Log("RENDERSIZE id bytes not where expected: game size kept"); g_resIdRender = nullptr; }
     g_eyeSizeMode = Ini(L"EyeSize", 1);
-    g_eyeSizeWindowId = Ini(L"EyeSizeWindow", 0);
-    g_hudSplit = Ini(L"HudSplit", 1);
+    g_eyeSizeWindowId = Ini(L"EyeSizeWindow", 1);
+    g_hudSplit = Ini(L"HudSplit", 0);  // build 1: off (the UI-only draw faulted in Streamline)
     g_keepTail = Ini(L"UiKeepTail", 1);
     uint8_t* uiBody = Need("UI_LAYOUT_RN.body", "44 0F B6 A1 ?? ?? ?? ?? 41 8B 86 ?? ?? ?? ?? 41 83 E4 7F 0F BA F0 1F", 0, -0x4b);
     uint8_t* nodeRun = Need("RENDER_NODE_RUN.call", "4D 8B CD 45 8B C4 49 8B D6 48 8B CB E8", 1, 0xc);
