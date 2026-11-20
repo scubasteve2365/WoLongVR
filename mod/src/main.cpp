@@ -19,6 +19,7 @@
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
+#include <share.h>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -189,12 +190,15 @@ static void MoveSideways(uint8_t* c, float m, bool rebuild) {
 }
 
 // ---------------------------------------------------------------- hooks
+// FRAMECAM_CTOR takes 28 arguments: 3 pointers, a float, then 24 on the stack (the callee reads up to its rsp+0x1c8; probe 1 forwarded only 18 and crashed).
 using CtorFn = void*(__fastcall*)(void*, void*, uint8_t*, float, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
-                                  uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+                                  uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
+                                  uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 static CtorFn o_ctor;
 static void* __fastcall H_ctor(void* rec, void* alloc, uint8_t* src, float a4, uint64_t a5, uint64_t a6, uint64_t a7, uint64_t a8, uint64_t a9,
                                uint64_t a10, uint64_t a11, uint64_t a12, uint64_t a13, uint64_t a14, uint64_t a15, uint64_t a16, uint64_t a17,
-                               uint64_t a18, uint64_t a19, uint64_t a20, uint64_t a21, uint64_t a22) {
+                               uint64_t a18, uint64_t a19, uint64_t a20, uint64_t a21, uint64_t a22, uint64_t a23, uint64_t a24,
+                               uint64_t a25, uint64_t a26, uint64_t a27, uint64_t a28) {
     c_ctor++;
     g_tidCtor = GetCurrentThreadId();
     uint32_t idx = g_ctorThisFrame++;
@@ -210,7 +214,7 @@ static void* __fastcall H_ctor(void* rec, void* alloc, uint8_t* src, float a4, u
         memcpy(save, src, sizeof save);
         MoveSideways(src, m, true);
     }
-    void* r = o_ctor(rec, alloc, src, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22);
+    void* r = o_ctor(rec, alloc, src, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28);
     if (touch) memcpy(src, save, sizeof save);
     return r;
 }
@@ -218,13 +222,13 @@ static void* __fastcall H_ctor(void* rec, void* alloc, uint8_t* src, float a4, u
 // Our own frame camera records for the slot test: a small ring so the render side never sees one rewritten mid-use.
 static uint8_t* g_slotRing[4] = {};
 static int g_slotAt = 0;
-using ViewBeginFn = void(__fastcall*)(uint8_t*, void*, void*, void*, void*, void*);
+using ViewBeginFn = uint64_t(__fastcall*)(uint8_t*, void*, void*, void*, void*, void*);
 static ViewBeginFn o_viewBegin;
-static void __fastcall H_viewBegin(uint8_t* view, void* a2, void* a3, void* a4, void* a5, void* a6) {
+static uint64_t __fastcall H_viewBegin(uint8_t* view, void* a2, void* a3, void* a4, void* a5, void* a6) {
     c_viewBegin++;
-    o_viewBegin(view, a2, a3, a4, a5, a6);
+    uint64_t ret = o_viewBegin(view, a2, a3, a4, a5, a6);
     uint8_t* vd = *(uint8_t**)(view + 0x3ca0);
-    if (!vd) return;
+    if (!vd) return ret;
     uint32_t mask = *(uint32_t*)(vd + 0xe60);
     g_maskSeen = mask;
     g_maskOr |= mask;
@@ -243,11 +247,12 @@ static void __fastcall H_viewBegin(uint8_t* view, void* a2, void* a3, void* a4, 
             c_slotDone++;
         }
     }
+    return ret;
 }
 
-using NodeFn = bool(__fastcall*)(uint8_t*, uint8_t*, uint32_t, uint8_t*);
+using NodeFn = uint64_t(__fastcall*)(uint8_t*, uint8_t*, uint32_t, uint8_t*);
 static NodeFn o_vsrn, o_nodeA, o_nodeB;
-static bool __fastcall H_vsrn(uint8_t* node, uint8_t* engine, uint32_t vi, uint8_t* vd) {
+static uint64_t __fastcall H_vsrn(uint8_t* node, uint8_t* engine, uint32_t vi, uint8_t* vd) {
     c_vsrn++;
     g_tidVsrn = GetCurrentThreadId();
     if (vd) {
@@ -258,19 +263,19 @@ static bool __fastcall H_vsrn(uint8_t* node, uint8_t* engine, uint32_t vi, uint8
     }
     return o_vsrn(node, engine, vi, vd);
 }
-static bool __fastcall H_nodeA(uint8_t* n, uint8_t* e, uint32_t vi, uint8_t* vd) { c_nodeA++; return o_nodeA(n, e, vi, vd); }
-static bool __fastcall H_nodeB(uint8_t* n, uint8_t* e, uint32_t vi, uint8_t* vd) { c_nodeB++; return o_nodeB(n, e, vi, vd); }
+static uint64_t __fastcall H_nodeA(uint8_t* n, uint8_t* e, uint32_t vi, uint8_t* vd) { c_nodeA++; return o_nodeA(n, e, vi, vd); }
+static uint64_t __fastcall H_nodeB(uint8_t* n, uint8_t* e, uint32_t vi, uint8_t* vd) { c_nodeB++; return o_nodeB(n, e, vi, vd); }
 
-using TickFn = void(__fastcall*)(uint8_t*, void*, void*, void*);
+using TickFn = uint64_t(__fastcall*)(uint8_t*, void*, void*, void*);
 static TickFn o_tick;
-static void __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4) {
-    o_tick(worker, a2, a3, a4);
+static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4) {
+    uint64_t ret = o_tick(worker, a2, a3, a4);
     c_tick++;
     g_tidTick = GetCurrentThreadId();
     uint64_t f = g_frame++;
     g_ctorThisFrame = 0;
     uint8_t* app = App();
-    if (!app) return;
+    if (!app) return ret;
     uint8_t* ctx = *(uint8_t**)(app + 0x2f8);
     float mul = 1.f;
     if (g_freeze) mul = 0.f;
@@ -287,6 +292,7 @@ static void __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4) {
         std::lock_guard<std::mutex> lk(g_dtLock);
         g_dtSum += *(float*)(ctx + 0x10);
     }
+    return ret;
 }
 
 using PresentFn = void*(__fastcall*)(uint8_t*, void*, void*, void*);
@@ -466,6 +472,35 @@ static void CommandThread() {
 }
 
 // ---------------------------------------------------------------- start
+// Call-site hook: point one call's rel32 at a jump stub placed within 2 GB of it. The callee itself stays untouched.
+static uint8_t* NearAlloc(uint8_t* near_) {
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    uintptr_t gran = si.dwAllocationGranularity;
+    for (uintptr_t d = 0x10000000; d < 0x70000000; d += gran * 16) {
+        for (int sgn = -1; sgn <= 1; sgn += 2) {
+            uintptr_t a = ((uintptr_t)near_ + sgn * (intptr_t)d) & ~(gran - 1);
+            void* p = VirtualAlloc((void*)a, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+            if (p) return (uint8_t*)p;
+        }
+    }
+    return nullptr;
+}
+static bool HookCall(const char* name, uint8_t* callAt, void* detour, void** orig) {
+    if (!callAt || callAt[0] != 0xE8) { Log("HOOKED %-20s call site missing", name); return false; }
+    uint8_t* target = Rel32(callAt + 1);
+    uint8_t* stub = NearAlloc(callAt);
+    if (!stub) { Log("HOOKED %-20s no stub memory", name); return false; }
+    stub[0] = 0xFF; stub[1] = 0x25; *(int32_t*)(stub + 2) = 0; *(void**)(stub + 6) = detour;  // jmp [rip+0]
+    *orig = target;
+    DWORD old;
+    VirtualProtect(callAt + 1, 4, PAGE_EXECUTE_READWRITE, &old);
+    *(int32_t*)(callAt + 1) = (int32_t)(stub - (callAt + 5));
+    VirtualProtect(callAt + 1, 4, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), callAt, 5);
+    Log("HOOKED %-20s call site exe+%zx -> exe+%zx through stub, callee untouched", name, Rva(callAt), Rva(target));
+    return true;
+}
 static bool Hook(const char* name, void* target, void* detour, void** orig) {
     if (!target) return false;
     MH_STATUS s = MH_CreateHook(target, detour, orig);
@@ -480,11 +515,16 @@ static bool BytesAre(size_t rva, const char* hex) {
     return true;
 }
 
+static int Ini(const wchar_t* key, int def) {
+    return GetPrivateProfileIntW(L"Probe", key, def, (g_dir + L"\\WoLongVR.ini").c_str());
+}
+static uint8_t* g_ctorCallSite = nullptr;
 static void InitThread() {
     // SteamStub decrypts .text after the loader has run us: wait until the code is readable.
     const char* probe = "0F 28 44 24 20 4C 8D B3 ?? ?? ?? ?? 0F 28 4C 24 30";  // FRAMECAM_CTOR.body
     MH_Initialize();
-    BlockNetwork();
+    if (Ini(L"BlockNetwork", 1)) BlockNetwork();
+    else Log("NET not blocked (ini)");
     ULONGLONG start = GetTickCount64();
     uint8_t* m = nullptr;
     while (Scan(probe, &m) != 1) {
@@ -495,6 +535,7 @@ static void InitThread() {
     Sleep(200);
 
     uint8_t* ctorA = Need("FRAMECAM_CTOR.call", "4C 8D 85 ?? ?? ?? ?? 48 8D 57 18 48 8B C8 E8 ?? ?? ?? ?? 4C 8B E0", 1, 0xe);
+    g_ctorCallSite = Need("FRAMECAM_CTOR.site", "4C 8D 85 ?? ?? ?? ?? 48 8D 57 18 48 8B C8 E8 ?? ?? ?? ?? 4C 8B E0", 0, 0xe);
     uint8_t* ctorB = Need("FRAMECAM_CTOR.body", "0F 28 44 24 20 4C 8D B3 ?? ?? ?? ?? 0F 28 4C 24 30", 0, -0x36);
     uint8_t* viewBegin = Need("VIEW_BEGIN.call", "48 8D 44 24 40 48 89 44 24 28 8B 87 ?? ?? ?? ?? 89 44 24 20 E8", 1, 0x14);
     uint8_t* vsrn = Need("VIEWSETTING_RN.body", "48 8B 82 ?? ?? ?? ?? 33 DB 48 85 C0 74 0C 8B 80", 0, -0x54);
@@ -515,18 +556,47 @@ static void InitThread() {
     g_camUpdate = (CamUpdateFn)camUpA;
     g_frustum = (FrustumFn)frus;
 
-    Hook("FRAMECAM_CTOR", ctorA && ctorA == ctorB ? ctorA : nullptr, (void*)H_ctor, (void**)&o_ctor);
+    int hooks = Ini(L"Hooks", 0xff);
+    Log("INI Hooks %x", hooks);
+    if (!(hooks & 1)) ctorA = nullptr;
+    if (!(hooks & 2)) viewBegin = nullptr;
+    if (!(hooks & 4)) vsrn = nullptr;
+    if (!(hooks & 8)) tick = nullptr;
+    if (!(hooks & 16)) pres = nullptr;
+    if (ctorA && ctorA == ctorB) {
+        if (Ini(L"CtorAtCall", 1)) HookCall("FRAMECAM_CTOR", g_ctorCallSite, (void*)H_ctor, (void**)&o_ctor);
+        else Hook("FRAMECAM_CTOR", ctorA, (void*)H_ctor, (void**)&o_ctor);
+    }
     Hook("VIEW_BEGIN", viewBegin, (void*)H_viewBegin, (void**)&o_viewBegin);
     Hook("VIEWSETTING_RN", vsrn, (void*)H_vsrn, (void**)&o_vsrn);
     Hook("TICK_FIXED_DT", tick, (void*)H_tick, (void**)&o_tick);
     Hook("PRESENT", pres && pres == presB ? pres : nullptr, (void*)H_present, (void**)&o_present);
     // Probe only, not in the hook map yet: render nodes that run a subtree per camera slot (exe 1.0.26.0 addresses, bytes checked).
-    if (BytesAre(0x198d340, "44 89 44 24 18 55 41 54 41 55 48 83 EC 60")) Hook("NODE_SLOTLIST", g_base + 0x198d340, (void*)H_nodeA, (void**)&o_nodeA);
+    if (!(hooks & 32)) Log("HOOK node probes off (ini)");
+    else if (BytesAre(0x198d340, "44 89 44 24 18 55 41 54 41 55 48 83 EC 60")) Hook("NODE_SLOTLIST", g_base + 0x198d340, (void*)H_nodeA, (void**)&o_nodeA);
     else Log("HOOK NODE_SLOTLIST bytes differ, not hooked");
-    if (BytesAre(0x198d940, "48 89 5C 24 08 57 48 83 EC 30 48 8B 9A E0 00 00")) Hook("NODE_SLOTONE", g_base + 0x198d940, (void*)H_nodeB, (void**)&o_nodeB);
+    if (hooks & 32) if (BytesAre(0x198d940, "48 89 5C 24 08 57 48 83 EC 30 48 8B 9A E0 00 00")) Hook("NODE_SLOTONE", g_base + 0x198d940, (void*)H_nodeB, (void**)&o_nodeB);
     else Log("HOOK NODE_SLOTONE bytes differ, not hooked");
     Log("SLOTLIST table exe+2763f70: %u %u", *(uint32_t*)(g_base + 0x2763f70), *(uint32_t*)(g_base + 0x2763f74));
     std::thread(CommandThread).detach();
+}
+
+static std::atomic<int> g_exLogged{0};
+static LONG CALLBACK ExHandler(EXCEPTION_POINTERS* e) {
+    DWORD code = e->ExceptionRecord->ExceptionCode;
+    if (code == 0x406D1388 || code == 0x40010006 || code == 0x4001000A || code == 0xE06D7363 || code < 0x80000000) return EXCEPTION_CONTINUE_SEARCH;
+    if (g_exLogged++ < 8) {
+        uint8_t* ip = (uint8_t*)e->ExceptionRecord->ExceptionAddress;
+        HMODULE m = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)ip, &m);
+        wchar_t name[MAX_PATH] = L"?";
+        if (m) GetModuleFileNameW(m, name, MAX_PATH);
+        auto* c = e->ContextRecord;
+        Log("EXCEPTION %08lx at %p (%ls +%zx) info %llx %llx tid %lu rax %llx rcx %llx rdx %llx r8 %llx rsp %llx", code, ip, name,
+            m ? (size_t)(ip - (uint8_t*)m) : 0, (unsigned long long)e->ExceptionRecord->ExceptionInformation[0],
+            (unsigned long long)e->ExceptionRecord->ExceptionInformation[1], GetCurrentThreadId(), c->Rax, c->Rcx, c->Rdx, c->R8, c->Rsp);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
 }
 
 BOOL APIENTRY DllMain(HMODULE mod, DWORD reason, LPVOID) {
@@ -539,7 +609,8 @@ BOOL APIENTRY DllMain(HMODULE mod, DWORD reason, LPVOID) {
     g_dir = exe;
     g_dir = g_dir.substr(0, g_dir.find_last_of(L"\\/"));
     g_base = (uint8_t*)GetModuleHandleW(nullptr);
-    _wfopen_s(&g_log, (g_dir + L"\\WoLongVR.log").c_str(), L"w");
+    g_log = _wfsopen((g_dir + L"\\WoLongVR.log").c_str(), L"w", _SH_DENYWR);  // others may read it while the game runs
+    AddVectoredExceptionHandler(1, ExHandler);
     bool ok = ProxyLoad(g_dir);
     Log("WoLongVR %s, exe %ls, real xinput %ls (%s)", kVersion, exe, ProxyRealPath(), ok ? "loaded" : "FAILED");
     CreateThread(nullptr, 0, [](void*) -> DWORD { InitThread(); return 0; }, nullptr, 0, nullptr);

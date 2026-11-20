@@ -1,0 +1,86 @@
+# Wo Long VR: reverse engineering notes
+
+Exe for everything below: `WoLong.exe` 1.0.26.0 (in-game "Version 1.305"), sha256 `43600c45ced5ca7e26f717a16dc2643105bb4132d89be2d20eb1205359e16fbb`, Steam build 22723098, RigB. Hooks and their signatures: `HOOK_MAP.md`. Evidence: `C:\VRLab\evidence\WoLongVR\2026-11-20\` on RigB.
+
+## 2026-11-20: signature check and feasibility evening (probe 1, flat window, no OpenXR)
+
+### Signature check
+- `tools\sigcheck.py` on the analysis copy: 55 of 55 rows match exactly once (static).
+- Live, in the game: the probe found all 13 signatures it uses exactly once, 375 ms after start (it waits until SteamStub has decrypted `.text`), and both signatures of FRAMECAM_CTOR, CAM_UPDATE and PRESENT agree. Log: `probe1_run.log`.
+
+### Proxy
+- The mod loads as `xinput1_4.dll` in the game folder: WoLong.exe imports XINPUT1_4 statically (by ordinal 2, 3, 4), it is not a KnownDLL, WoLongFix (dinput8) and ReShade (dxgi) don't use it, and the menu needs XInput anyway. Chain-loads `xinput1_4_chain.dll` if present. Verified live: the game loads it from its folder.
+
+### Crash found and fixed
+- FRAMECAM_CTOR (exe+1bc3ca0) takes **28 arguments**: rcx record, rdx allocator, r8 source camera, xmm3 a float, then 24 stack arguments (the callee reads up to its rsp+0x1c8). Probe 1 forwarded 22 and the game quit about 4 s in: access violation at exe+1bdafbb reading record +0x29d8, which the constructor fills from stack argument 24. Found with a vectored exception handler. With 28 the game runs. Hook it at the function start or at its one call site (exe+19fb8ea); both work.
+
+### What the probe counted (title screen and gameplay, 60 fps)
+| Counter | Per frame | Note |
+|---|---|---|
+| FRAMECAM_CTOR | 6.00 | six camera records a frame. Call 0 is the gameplay camera (FOV 50 degrees, aspect 1.78) |
+| VIEW_BEGIN | 1.00 | |
+| VIEWSETTING_RN | 1.00 | always camera slot 0 |
+| Render node exe+198d340 (runs a subtree per slot in the list {0, 6} at exe+2763f70) | 0 | not in the active render graph |
+| Render node exe+198d940 (runs a subtree for one slot) | 0 | not in the active render graph |
+| Threads | | tick on a worker, constructor on several workers, view setting node and Present on the window thread |
+- View data +0xe60 read 0 every frame: the mask is not there at the time read, or the offset is wrong. Not chased.
+
+### Camera record (gameplay, read live)
+- Units are centimetres: near 10, far 80000, camera about 485 from its target. A 6.4 cm eye gap is 6.4 units.
+- Matrices are row-major for row vectors (translation in the fourth row). The view looks down -Z.
+- Projection is reversed Z: m22 0.0001, m32 10.0012, m23 -1. Vertical FOV at +0x148 = 0.87266 rad (50 degrees), aspect +0x14c 1.77955. Flags +0x158 = 2 (near and far swapped).
+
+### Camera moved (verified, flat)
+- In the constructor hook, call 0: eye and target moved sideways along forward x up, CAM_UPDATE(cam, 1, 0), original constructor, then the source restored. Culling and drawing both follow (the whole picture moves, no pop-in seen).
+- Pairs checked by `tools\eye_check.py` (motion blur off, world step 0):
+
+| Eye gap | Vertical mean | Blocks exactly 0 | Horizontal median | Lower third / upper third |
+|---|---|---|---|---|
+| 6.4 cm | 0.000 px | 90 % | -7 px | -15.5 / -4.0 px |
+| 40 cm | -0.042 px | 78 % | -25 px | -45 / -23.5 px |
+
+  Near things shift left in the right eye, more than far ones: the right way round. Picture: `feasibility_eye_pairs.jpg` (top 6.4 cm, bottom 40 cm, left eye left).
+- With the game's motion blur on, moved pictures smeared badly; with it off they are sharp. Motion vectors still come from the unmoved previous camera (VIEW_BEGIN reads it into [rbp+0x26f0] and exe+1a03370 builds the extras from it), so per-eye motion vectors will need the same move before DLSS per eye. Not a problem seen yet with motion blur off.
+- Zero-difference control: **not passed to 0 pixels, and can't be on this path yet**: two plain shots 1 s apart already differ (mean 3.34 levels, 8.4 % over 8 levels: the banner and grass keep moving and DLSS jitters). Control on (matrices rebuilt, nothing moved) gave mean 3.49, 8.6 % over 8 levels: within that noise. A strict check needs a world that truly holds still (below).
+
+### Second view in the same frame
+- **Spare camera slot: does not draw.** Copying slot 0's record into slot 6 (moved 30 cm, frustum rebuilt) and setting the mask: VIEWSETTING_RN still ran once a frame on slot 0 only. The per-slot render nodes are not in the game's graph. No crash.
+- **Held second pass (frame sequential, both eyes from one game tick): timing works.** Even frames left eye with the game step doubled, odd frames right eye with the step 0. At rate 144: 144.00 frames a second, game speed 1.0000 (dt sum), max frame gap 7.8 ms, 1920x1080 DLSS Balanced on RigB's 4090. Not checked: whether anything still moves on the held frame (see next point).
+- **Something moves while the game step is 0.** With the app step and the frame context step at 0 every frame ("freeze"), the character and rocks hold still but the battle flag's banner and the grass keep swinging. So cloth or wind runs on another clock (probably the engine's own step, FRAME_LIMITER.dtmode, timer +0x18). On a held second pass this would make the banner differ between eyes. Open.
+- Not tried: running the frame kick or the view task twice inside one engine frame. That needs Fable (which thread runs the render nodes, whether FRAME_KICK can run twice, where the render targets come from).
+
+### Game speed at 72 (flat window, mod settings, game VSync off)
+- The probe writes app +0x484 and +0x48c = 72: the game's own limiter then holds **72.00 fps** and its step is 1/72 (app +0x490 0.01389). Game seconds per real second from the step: 0.9998 to 1.0001 over 5 windows.
+- Cross-check on the world: the character walking 3 s on the stick covered 1363 cm at 60, 1365 and 1349 cm at 72, 1373 cm at 120 (lab pad timing, about 2 % noise). So walking speed does not change with the rate.
+- 120 and 144 hold too; 240 gave 239.96 fps (1080p): RigB's flat headroom.
+- **Not yet in VR** (state 5, null driver at 72): due in build 1.
+
+### Graphics menu (Settings > Graphics Settings, 4 pages)
+| Page | Row | Choices seen | RigB now |
+|---|---|---|---|
+| 1 | Screen Brightness | sub page | |
+| 1 | HDR, Adjust HDR | greyed out on RigB (no HDR display) | Disabled |
+| 1 | Settings Type | Standard (preset) or Custom | Custom |
+| 1 | Display Mode | Window, Fullscreen, Borderless | Borderless |
+| 1 | Screen Resolution | sub page, greyed in Borderless | 1920x1080 |
+| 2 | Resolution Scaling | sub page (Bilinear, FSR1, FSR2, XeSS, DLSS per the hook map) | DLSS |
+| 2 | Mode | sub page (upscaler mode) | Balanced |
+| 2 | Maximum FPS | 30, 60, 120 | 60 (the mod writes its own rate) |
+| 3 | Shadow Quality, Shadow Render Distance | | Standard |
+| 3 | Ambient Occlusion | Enabled, Disabled | Disabled |
+| 3 | Textures Quality | | Standard |
+| 3 | VSync | Enabled, Disabled | Disabled |
+| 3 | Screen Space Reflection | Enabled, Disabled | Disabled |
+| 3 | Subsurface Scattering | Enabled, Disabled | Enabled |
+| 3 | Model LOD | | Standard |
+| 4 | Volumetric Fog Resolution | | Standard |
+| 4 | Volumetric Cloud Quality | only Low and High came up when stepping | Low |
+| 4 | Motion Blur, Chromatic Aberration, Film Grain, Depth of Field, Lens Flare | Enabled, Disabled | all Disabled |
+- No DLSS frame generation row (matches the hook map). No bloom row.
+- **Trap:** with `config_type` MIDDLE (Settings Type Standard) the preset wins over the single effect keys in `graphics_option.json`: my edit to "OFF" was ignored until the rows were changed in the menu, which set `config_type` CUSTOM. The mod must set CUSTOM with the effects. File after the menu: `graphics_option_after_menu.json`.
+- The game keeps running behind its pause menu (Settings tab), and has a separate Pause button.
+- Not recorded yet: Camera Settings (camera shake?), Control Settings (key bindings, for the menu key).
+
+### Offline
+- Title: Press any button, then the menu's first choice continued the lab save straight into Mt. Dongshan ("Two Chivalrous Heroes", at a battle flag with Zhao Yun). No online prompt was seen on this route, and the probe logged **no network attempt** (connect, WSAConnect, getaddrinfo, GetAddrInfoW, gethostbyname all blocked except loopback). Steve, 2026-11-20: no firewall rule needed for this game.
+- The game shows PlayStation button names with the lab's virtual Xbox pad. The lab pad disconnects between `lab.py pad` calls and the game often drops the first press: start each pad sequence with `wait:800`.
