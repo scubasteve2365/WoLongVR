@@ -275,6 +275,40 @@ static uint8_t* g_resIdRender = nullptr; // exe+4141ecc; output id is the next b
 static int g_eyeTargetW = 0, g_eyeTargetH = 0;
 static bool g_eyeSizeAsked = false;
 static int g_eyeSizeMode = 1;           // ini EyeSize: 1 on, 0 the game's own size
+static int g_eyeSizeWindowId = 0;       // lab: also point the window id at the eye entry
+// The game's renderer follows the output id (runtime: renderer +0x5b0 became 1991x1731 = 3432x2984 at DLSS Balanced),
+// but its swap chain kept the window size. So the swap chain's ResizeBuffers is given the eye size while VR runs
+// (flip model stretches a buffer of another size into the window), and a reset is asked again once it is hooked.
+using ResizeBuffersFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT, UINT, DXGI_FORMAT, UINT);
+static ResizeBuffersFn o_resizeBuffers;
+static std::atomic<bool> g_resizeHooked{false};
+static HRESULT STDMETHODCALLTYPE H_resizeBuffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT fl) {
+    if (g_vrOn && g_eyeSizeMode && g_eyeTargetW > 0 && (w != (UINT)g_eyeTargetW || h != (UINT)g_eyeTargetH)) {
+        Log("RENDERSIZE swap chain ResizeBuffers %ux%u -> %dx%d (eye size)", w, h, g_eyeTargetW, g_eyeTargetH);
+        w = g_eyeTargetW; h = g_eyeTargetH;
+    }
+    HRESULT r = o_resizeBuffers(sc, n, w, h, f, fl);
+    if (FAILED(r)) Log("RENDERSIZE ResizeBuffers failed %08lx", (unsigned long)r);
+    return r;
+}
+using ResizeTargetFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, const DXGI_MODE_DESC*);
+static ResizeTargetFn o_resizeTarget;
+static HRESULT STDMETHODCALLTYPE H_resizeTarget(IDXGISwapChain* sc, const DXGI_MODE_DESC* d) {
+    if (g_vrOn && g_eyeSizeMode) { static int n = 0; if (n++ < 5) Log("RENDERSIZE ResizeTarget %ux%u ignored (the window stays)", d ? d->Width : 0, d ? d->Height : 0); return S_OK; }
+    return o_resizeTarget(sc, d);
+}
+static void HookResize(IDXGISwapChain* sc) {
+    if (g_resizeHooked.exchange(true) || !sc) return;
+    void** vt = *(void***)sc;
+    MH_STATUS a = MH_CreateHook(vt[13], (void*)H_resizeBuffers, (void**)&o_resizeBuffers);
+    if (a == MH_OK) a = MH_EnableHook(vt[13]);
+    Log("HOOKED IDXGISwapChain::ResizeBuffers %s", MH_StatusToString(a));
+    MH_STATUS t = MH_CreateHook(vt[14], (void*)H_resizeTarget, (void**)&o_resizeTarget);
+    if (t == MH_OK) t = MH_EnableHook(vt[14]);
+    Log("HOOKED IDXGISwapChain::ResizeTarget %s (ignored while VR runs)", MH_StatusToString(t));
+}
+static std::atomic<bool> g_askReset{false};
+
 static void ApplyEyeSize(uint8_t* app) {
     if (!g_eyeSizeMode || !g_resTable || !g_resIdRender || !app) return;
     if (!g_eyeTargetW) {
@@ -295,12 +329,15 @@ static void ApplyEyeSize(uint8_t* app) {
         *(int*)(e + 8) = g_eyeTargetW; *(int*)(e + 0xc) = g_eyeTargetH; e[0x10] = 1; changed = true;
     }
     uint8_t* ids = g_resIdRender;  // [0] render, [1] output
+    bool winToo = g_eyeSizeWindowId != 0;
+    if (winToo && ids[2] != 1) { Log("RENDERSIZE window id %u -> 1 (lab: EyeSizeWindow=1)", ids[2]); ids[2] = 1; changed = true; }
     if (ids[0] != 1 || ids[1] != 1) {
         Log("RENDERSIZE ids render %u output %u window %u -> render 1 output 1 (%dx%d)", ids[0], ids[1], ids[2], g_eyeTargetW, g_eyeTargetH);
         ids[0] = 1; ids[1] = 1;
         *(int*)(ids - 8) = g_eyeTargetW; *(int*)(ids - 4) = g_eyeTargetH;
         changed = true;
     }
+    if (g_askReset.exchange(false)) changed = true;
     if (changed) { app[0x928] = 1; g_eyeSizeAsked = true; Log("RENDERSIZE re-apply asked (app +0x928)"); }
 }
 
@@ -365,8 +402,8 @@ static uint64_t __fastcall H_uiLayout(uint8_t* node, uint8_t* engine, uint32_t f
     if (ph == 2 && g_rtClear && engine) {
         uint8_t* renderer = *(uint8_t**)(engine + 0xe0);
         void* device = renderer ? *(void**)(renderer + 0x18) : nullptr;
-        if (device) g_rtClear(device, 1, 0xf, 0x00000000, 1.0f);
-        c_uiDrawn++;
+        if (device && *(int*)((uint8_t*)device + 0x2034) >= 0) { g_rtClear(device, 1, 0xf, 0x00000000, 1.0f); c_uiDrawn++; }
+        else { static int told = 0; if (told++ < 3) Log("HUD no render target bound at the UI node (stack index %d): not cleared", device ? *(int*)((uint8_t*)device + 0x2034) : -99); }
     }
     return o_uiLayout(node, engine, frameId, vd);
 }
@@ -551,6 +588,7 @@ static void* __fastcall H_present(uint8_t* dev, void* a2, void* a3, void* a4) {
     if (g_vrOn && eyeNow >= 0 && dev) {
         auto* sc = *(IDXGISwapChain3**)(dev + 0x28f8);
         auto* q = *(ID3D12CommandQueue**)(dev + 0x28f0);
+        if (sc && !g_resizeHooked && g_eyeSizeMode) { HookResize(sc); g_askReset = true; }
         ID3D12Resource* bb = nullptr;
         if (sc && q && SUCCEEDED(sc->GetBuffer(sc->GetCurrentBackBufferIndex(), __uuidof(ID3D12Resource), (void**)&bb)) && bb) {
             D3D12_RESOURCE_DESC bd = bb->GetDesc();
@@ -858,6 +896,7 @@ static void InitThread() {
     uint8_t* resOut = Need("RES_ID_OUTPUT.glob", "0F B6 0D ?? ?? ?? ?? 0F 1F 40 00 38 48 04 74 21", 2, 3);
     if (!g_resIdRender || resOut != g_resIdRender + 1) { Log("RENDERSIZE id bytes not where expected: game size kept"); g_resIdRender = nullptr; }
     g_eyeSizeMode = Ini(L"EyeSize", 1);
+    g_eyeSizeWindowId = Ini(L"EyeSizeWindow", 0);
     g_hudSplit = Ini(L"HudSplit", 1);
     uint8_t* uiBody = Need("UI_LAYOUT_RN.body", "44 0F B6 A1 ?? ?? ?? ?? 41 8B 86 ?? ?? ?? ?? 41 83 E4 7F 0F BA F0 1F", 0, -0x4b);
     uint8_t* nodeRun = Need("RENDER_NODE_RUN.call", "4D 8B CD 45 8B C4 49 8B D6 48 8B CB E8", 1, 0xc);
