@@ -40,7 +40,7 @@ static void SaveSettings() {
 static int g_eyeNowW = 0, g_eyeNowH = 0;  // eye image size running now
 static void NextEyeSize(int* w, int* h) {
     *w = ((int)(wxr::RecommendedWidth() * g_set.resolution) + 1) & ~1;
-    *h = ((int)(wxr::RecommendedHeight() * g_set.resolution) + 1) & ~1;
+    *h = ((*w * 9 / 16) + 1) & ~1;  // 16:9 eye pictures (see ApplyEyeSize in main.cpp)
 }
 
 namespace menu {

@@ -144,6 +144,7 @@ static std::atomic<int> g_slot{0};
 static std::atomic<int> g_statsMs{5000};
 
 // counters (per stats window)
+static std::atomic<uint64_t> g_ctorTotal{0};
 static std::atomic<uint64_t> c_ctor{0}, c_viewBegin{0}, c_vsrn{0}, c_nodeA{0}, c_nodeB{0}, c_tick{0}, c_present{0}, c_slotDone{0};
 static std::atomic<uint64_t> c_vsrnSlot[40];
 static std::atomic<uint32_t> g_maskSeen{0}, g_maskOr{0};
@@ -181,6 +182,9 @@ static RecViews g_recViews[8];
 static int g_recAt = 0;
 static std::atomic<uint64_t> c_exec{0}, c_execNoRec{0};
 static std::atomic<float> g_twiceFlat{-2.f};
+static int g_monoLoading = 1;              // ini MonoLoading
+static std::atomic<int> g_forceMono{0};    // lab: one draw per tick, both eyes from it
+static std::atomic<uint64_t> c_monoDraws{0};
 
 static uint8_t* App() { return g_appGlobal ? *g_appGlobal : nullptr; }
 
@@ -279,7 +283,8 @@ static uint8_t* g_resIdRender = nullptr; // exe+4141ecc; output id is the next b
 static int g_eyeTargetW = 0, g_eyeTargetH = 0;
 static bool g_eyeSizeAsked = false;
 static int g_eyeSizeMode = 1;           // ini EyeSize: 1 on, 0 the game's own size
-static int g_eyeSizeWindowId = 0;       // lab: also point the window id at the eye entry
+static int g_eyeSizeWindowId = 0;
+static int g_eye169 = 1;               // ini Eye169       // lab: also point the window id at the eye entry
 // The game's renderer follows the output id (runtime: renderer +0x5b0 became 1991x1731 = 3432x2984 at DLSS Balanced),
 // but its swap chain kept the window size. So the swap chain's ResizeBuffers is given the eye size while VR runs
 // (flip model stretches a buffer of another size into the window), and a reset is asked again once it is hooked.
@@ -322,10 +327,12 @@ static void ApplyEyeSize(uint8_t* app) {
         int rw = wxr::RecommendedWidth(), rh = wxr::RecommendedHeight();
         if (rw <= 0) return;
         g_eyeTargetW = (((int)(rw * g_set.resolution)) + 1) & ~1;
-        g_eyeTargetH = (((int)(rh * g_set.resolution)) + 1) & ~1;
+        // 16:9 eye pictures (Steve, 2026-11-20): the game's UI only lays out at 16:9 and wider, so each eye is rendered
+        // 16:9 at the headset's width and stretched over the eye's view by the projection layer (fewer rows than asked).
+        g_eyeTargetH = g_eye169 ? (((g_eyeTargetW * 9 / 16) + 1) & ~1) : ((((int)(rh * g_set.resolution)) + 1) & ~1);
         if (g_eyeTargetW > 8192) g_eyeTargetW = 8192;
         if (g_eyeTargetH > 8192) g_eyeTargetH = 8192;
-        Log("RENDERSIZE headset recommends %dx%d, Resolution %d%%: eyes %dx%d", rw, rh, (int)lroundf(g_set.resolution * 100), g_eyeTargetW, g_eyeTargetH);
+        Log("RENDERSIZE headset recommends %dx%d, Resolution %d%%: eyes %dx%d%s", rw, rh, (int)lroundf(g_set.resolution * 100), g_eyeTargetW, g_eyeTargetH, g_eye169 ? " (16:9, stretched over the eye)" : "");
     }
     uint8_t* e = nullptr;
     for (int i = 0; i < 15; i++) if (g_resTable[i * 0x1c + 4] == 1) { e = g_resTable + i * 0x1c; break; }
@@ -359,6 +366,7 @@ static void* __fastcall H_ctor(void* rec, void* alloc, uint8_t* src, float a4, u
                                uint64_t a18, uint64_t a19, uint64_t a20, uint64_t a21, uint64_t a22, uint64_t a23, uint64_t a24,
                                uint64_t a25, uint64_t a26, uint64_t a27, uint64_t a28) {
     c_ctor++;
+    g_ctorTotal++;
     g_tidCtor = GetCurrentThreadId();
     uint32_t idx = g_ctorThisFrame++;
     if (g_camDump.exchange(false)) {
@@ -576,6 +584,16 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
         memcpy(r0, keep, sizeof keep);
         return rr;
     }
+    static uint64_t lastCtor = 0;
+    uint64_t ctorNow = g_ctorTotal;
+    bool no3d = ctorNow == lastCtor;  // no frame camera built since the last draw: a loading screen or a held frame
+    lastCtor = ctorNow;
+    if (have && ((no3d && g_monoLoading) || g_forceMono)) {
+        g_drawEye = 4; g_drawViews = v; g_uiPhase = 0; c_monoDraws++;
+        uint64_t r1 = (gpu::Begin(GameQueue()), o_exec(renderer, engine, list, frameId, vd));
+        g_drawEye = -1;
+        return r1;
+    }
     if (!have) { if (rec) c_execNoRec++; g_drawEye = -1; return (gpu::Begin(GameQueue()), o_exec(renderer, engine, list, frameId, vd)); }
     alignas(16) uint8_t save[0x170];
     memcpy(save, rec, sizeof save);
@@ -746,7 +764,8 @@ static void* __fastcall H_present(uint8_t* dev, void* a2, void* a3, void* a4) {
             static bool hudLastSet = false;
             if (eyeNow == 2) hudLastSet = true; else if (eyeNow == 1) {} else if (eyeNow == 0 && g_finalLayout < 0) hudLastSet = false;
             bool first = eyeNow == 2 || (eyeNow == 0 && g_finalLayout < 0);
-            if (sizeOk) wxr::SubmitEye(q, bb, eyeNow, viewsNow, first);
+            if (sizeOk && eyeNow == 4) { wxr::SubmitEye(q, bb, 0, viewsNow, true); wxr::SubmitEye(q, bb, 1, viewsNow, false); }
+            else if (sizeOk) wxr::SubmitEye(q, bb, eyeNow, viewsNow, first);
             bb->Release();
             c_submits++;
         }
@@ -800,6 +819,7 @@ static void __fastcall StatsMaybe() {
     wxr::Stats xs;
     wxr::TakeStats(&xs);
     { char gl[200]; gpu::TakeLine(gl, sizeof gl); if (gl[0]) Log("GPU per draw, average/max:%s", gl); }
+    Log("EXEC mono draws (no 3D camera) %llu", (unsigned long long)c_monoDraws.exchange(0));
     Log("EXEC calls %llu without views %llu | UI skipped %llu drawn %llu nodes skipped %llu", (unsigned long long)c_exec.exchange(0), (unsigned long long)c_execNoRec.exchange(0),
         (unsigned long long)c_uiSkipped.exchange(0), (unsigned long long)c_uiDrawn.exchange(0), (unsigned long long)c_nodesSkipped.exchange(0));
     Log("XRSTAT state %d hz %d eyes matched %llu unmatched %llu submitted %llu | eyes in %u pairs %u skipped busy %u no slot %u | xr frames %u no new %u layers %u | wait %.2f/%.2f ms end %.2f/%.2f ms submit max %.2f ms | image %dx%d format %d",
@@ -890,6 +910,7 @@ static void Command(const std::string& line) {
     else if (c == "hudplane") g_hudPlane = (int)a;
     else if (c == "hudprobe") g_hudProbe = 4;
     else if (c == "uiskip") g_uiSkipMask = (int)a;
+    else if (c == "mono") g_forceMono = (int)a;
     else if (c == "uipair" && g_resIdRender && n >= 3) { *(int*)(g_resIdRender - 8) = (int)a; *(int*)(g_resIdRender - 4) = (int)b; }
     else if (c == "eyes") { char b[300]; sscanf_s(line.c_str(), "%*s %299s", b, (unsigned)sizeof b); wxr::DumpPair(b); }
     else if (c == "twice") g_twiceFlat = n >= 2 ? a : -2.f;
@@ -1052,6 +1073,8 @@ static void InitThread() {
     if (!g_resIdRender || resOut != g_resIdRender + 1) { Log("RENDERSIZE id bytes not where expected: game size kept"); g_resIdRender = nullptr; }
     g_eyeSizeMode = Ini(L"EyeSize", 1);
     g_eyeSizeWindowId = Ini(L"EyeSizeWindow", 1);
+    g_eye169 = Ini(L"Eye169", 1);
+    g_monoLoading = Ini(L"MonoLoading", 1);
     g_hudSplit = Ini(L"HudSplit", 0);  // build 1: off (the UI-only draw faulted in Streamline)
     g_keepTail = Ini(L"UiKeepTail", 1);
     uint8_t* uiBody = Need("UI_LAYOUT_RN.body", "44 0F B6 A1 ?? ?? ?? ?? 41 8B 86 ?? ?? ?? ?? 41 83 E4 7F 0F BA F0 1F", 0, -0x4b);
