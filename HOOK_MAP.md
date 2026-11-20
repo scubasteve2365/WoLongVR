@@ -349,7 +349,7 @@ How the pieces run:
 - **App reset** exe+f33a0 `(rcx = app, rdx = block)`: device reset exe+161d5b0 with width and height from the block (this is the back buffer: `SWAPCHAIN_CREATE` at first, later `ResizeTarget` and `ResizeBuffers`, `SWAP_RESIZE.site`), then render size from the render id's entry through the upscaler setting object (app +0x738, vtable slot 3) into renderer +0x5b0, +0x5b4 (`RENDER_SIZE.store`), then the renderer's targets are rebuilt (exe+19edcb0) with the output id's entry as output size.
 
 **Recipe (one place, any aspect, larger than the desktop, window left alone):**
-1. Pick one table entry the menu does not offer (an id that is not in the index table: 1, 2, 5, 12, 13 or 14), or reuse id 3. Write the eye width and height to its +8 and +0xc.
+1. Pick one table entry the menu does not offer (an id that is not in the index table, for example 1, 2, 5, 12, 13 or 14, if the table as filled at run time has such an entry: the entries are filled by code at start and their ids were not read statically, so dump the table first), or reuse id 3. Write the eye width and height to its +8 and +0xc.
 2. Write that id to exe+4141ecc (render) and exe+4141ecd (output). Write the size to exe+4141ec4 and +4141ec8. Leave exe+4141ece (window) and the option index alone.
 3. Ask for a re-apply: set **app +0x928 = 1**. The game's own path then queues the reset and the next render begin runs the app reset with the new output size. Do not set app +0x93a (it would make the window follow).
 4. Re-assert the two ids whenever the id setter runs (hook exe+7e7e30, it has two callers, or simply check the bytes every frame): the menu's resolution page and nothing else calls it after start.
