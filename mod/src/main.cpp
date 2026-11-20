@@ -266,6 +266,44 @@ static void CullCamera(uint8_t* c, const wxr::Views& v) {
 
 #include "menu.inc"
 
+// ---------------------------------------------------------------- eye size (Fable's third pass)
+// Every size in the game is a resolution table entry looked up by an id byte: render size (exe+4141ecc), output and back
+// buffer (exe+4141ecd), window (exe+4141ece, left alone). The mod writes the eye size into entry id 1 (one the menu does
+// not offer), points the render and output ids at it and asks the game to re-apply (app +0x928). The window stays.
+static uint8_t* g_resTable = nullptr;   // exe+2f6f7a0
+static uint8_t* g_resIdRender = nullptr; // exe+4141ecc; output id is the next byte
+static int g_eyeTargetW = 0, g_eyeTargetH = 0;
+static bool g_eyeSizeAsked = false;
+static int g_eyeSizeMode = 1;           // ini EyeSize: 1 on, 0 the game's own size
+static void ApplyEyeSize(uint8_t* app) {
+    if (!g_eyeSizeMode || !g_resTable || !g_resIdRender || !app) return;
+    if (!g_eyeTargetW) {
+        int rw = wxr::RecommendedWidth(), rh = wxr::RecommendedHeight();
+        if (rw <= 0) return;
+        g_eyeTargetW = (((int)(rw * g_set.resolution)) + 1) & ~1;
+        g_eyeTargetH = (((int)(rh * g_set.resolution)) + 1) & ~1;
+        if (g_eyeTargetW > 8192) g_eyeTargetW = 8192;
+        if (g_eyeTargetH > 8192) g_eyeTargetH = 8192;
+        Log("RENDERSIZE headset recommends %dx%d, Resolution %d%%: eyes %dx%d", rw, rh, (int)lroundf(g_set.resolution * 100), g_eyeTargetW, g_eyeTargetH);
+    }
+    uint8_t* e = nullptr;
+    for (int i = 0; i < 15; i++) if (g_resTable[i * 0x1c + 4] == 1) { e = g_resTable + i * 0x1c; break; }
+    if (!e) { static bool told = false; if (!told) { told = true; Log("RENDERSIZE no table entry with id 1: game size kept"); } return; }
+    bool changed = false;
+    if (*(int*)(e + 8) != g_eyeTargetW || *(int*)(e + 0xc) != g_eyeTargetH || e[0x10] != 1) {
+        DWORD old; VirtualProtect(e, 0x1c, PAGE_READWRITE, &old);
+        *(int*)(e + 8) = g_eyeTargetW; *(int*)(e + 0xc) = g_eyeTargetH; e[0x10] = 1; changed = true;
+    }
+    uint8_t* ids = g_resIdRender;  // [0] render, [1] output
+    if (ids[0] != 1 || ids[1] != 1) {
+        Log("RENDERSIZE ids render %u output %u window %u -> render 1 output 1 (%dx%d)", ids[0], ids[1], ids[2], g_eyeTargetW, g_eyeTargetH);
+        ids[0] = 1; ids[1] = 1;
+        *(int*)(ids - 8) = g_eyeTargetW; *(int*)(ids - 4) = g_eyeTargetH;
+        changed = true;
+    }
+    if (changed) { app[0x928] = 1; g_eyeSizeAsked = true; Log("RENDERSIZE re-apply asked (app +0x928)"); }
+}
+
 // ---------------------------------------------------------------- hooks
 // FRAMECAM_CTOR takes 28 arguments: 3 pointers, a float, then 24 on the stack (the callee reads up to its rsp+0x1c8; probe 1 forwarded only 18 and crashed).
 using CtorFn = void*(__fastcall*)(void*, void*, uint8_t*, float, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
@@ -310,6 +348,40 @@ static void* __fastcall H_ctor(void* rec, void* alloc, uint8_t* src, float a4, u
     return r;
 }
 
+// HUD split (Fable's third pass): the eye draws skip the UI layout node; a third, UI-only draw of the same packet runs
+// first, with only the nodes the UI needs, onto the target cleared to transparent, and its picture becomes the HUD panel.
+static int g_hudSplit = 1;                 // ini HudSplit
+static std::atomic<int> g_uiPhase{0};      // 0 normal, 1 eye draw (UI skipped), 2 UI-only draw
+using NodeExecFn = uint64_t(__fastcall*)(uint8_t*, uint8_t*, uint32_t, uint8_t*);
+static NodeExecFn o_uiLayout, o_nodeRun;
+using RtClearFn = void(__fastcall*)(void*, uint8_t, uint32_t, uint32_t, float);
+static RtClearFn g_rtClear = nullptr;
+static std::atomic<uint64_t> c_uiSkipped{0}, c_uiDrawn{0}, c_nodesSkipped{0};
+static size_t g_keepVt[16]; static int g_keepCount = 0;
+static bool g_nodeListLogged = false;
+static uint64_t __fastcall H_uiLayout(uint8_t* node, uint8_t* engine, uint32_t frameId, uint8_t* vd) {
+    int ph = g_uiPhase;
+    if (ph == 1) { c_uiSkipped++; return 0; }
+    if (ph == 2 && g_rtClear && engine) {
+        uint8_t* renderer = *(uint8_t**)(engine + 0xe0);
+        void* device = renderer ? *(void**)(renderer + 0x18) : nullptr;
+        if (device) g_rtClear(device, 1, 0xf, 0x00000000, 1.0f);
+        c_uiDrawn++;
+    }
+    return o_uiLayout(node, engine, frameId, vd);
+}
+static uint64_t __fastcall H_nodeRun(uint8_t* entry, uint8_t* engine, uint32_t frameId, uint8_t* vd) {
+    uint8_t* node = entry ? *(uint8_t**)(entry + 0x30) : nullptr;
+    size_t vt = node ? Rva(*(void**)node) : 0;
+    if (g_uiPhase == 2) {
+        if (!g_nodeListLogged) Log("NODELIST vtable exe+%zx", vt);
+        bool keep = false;
+        for (int i = 0; i < g_keepCount; i++) if (g_keepVt[i] == vt) keep = true;
+        if (!keep) { c_nodesSkipped++; return 0; }
+    }
+    return o_nodeRun(entry, engine, frameId, vd);
+}
+
 using ExecFn = uint64_t(__fastcall*)(void*, void*, void*, uint32_t, uint8_t*);
 static ExecFn o_exec;
 static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint32_t frameId, uint8_t* vd) {
@@ -336,14 +408,20 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
     alignas(16) uint8_t save[0x170];
     memcpy(save, rec, sizeof save);
     uint64_t ret = 0;
+    bool split = g_hudSplit && o_uiLayout && o_nodeRun;
+    if (split) {  // UI first, on the game's own camera
+        g_uiPhase = 2; g_drawEye = 2; g_drawViews = v;
+        o_exec(renderer, engine, list, frameId, vd);
+        g_nodeListLogged = true;
+    }
     for (int eye = 0; eye < 2; eye++) {
         memcpy(rec, save, sizeof save);
         HeadCamera(rec, eye, v);
-        g_drawEye = eye; g_drawViews = v;
+        g_drawEye = eye; g_drawViews = v; g_uiPhase = split ? 1 : 0;
         ret = o_exec(renderer, engine, list, frameId, vd);
     }
     memcpy(rec, save, sizeof save);
-    g_drawEye = -1;
+    g_drawEye = -1; g_uiPhase = 0;
     return ret;
 }
 
@@ -435,6 +513,8 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
         }
         g_hz = hz;
         if (g_optVsync && *g_optVsync != 1) { *g_optVsync = 1; Log("GAMESET the game's VSync was on: turned off, the headset paces the game"); }
+        ApplyEyeSize(app);
+        { wxr::HudPlacement hp; hp.mode = g_set.hudMode; hp.size = g_set.hudSize; hp.across = g_set.hudAcross; hp.height = g_set.hudHeight; hp.distance = g_set.hudDistance; wxr::SetHud(hp); }
         if (g_mode == 1) { g_pairViews = v; g_parity = 0; }
         else {
             g_parity = (int)(f & 1);
@@ -473,7 +553,13 @@ static void* __fastcall H_present(uint8_t* dev, void* a2, void* a3, void* a4) {
         auto* q = *(ID3D12CommandQueue**)(dev + 0x28f0);
         ID3D12Resource* bb = nullptr;
         if (sc && q && SUCCEEDED(sc->GetBuffer(sc->GetCurrentBackBufferIndex(), __uuidof(ID3D12Resource), (void**)&bb)) && bb) {
-            wxr::SubmitEye(q, bb, eyeNow, viewsNow);
+            D3D12_RESOURCE_DESC bd = bb->GetDesc();
+            static int lastW = 0, lastH = 0;
+            if ((int)bd.Width != lastW || (int)bd.Height != lastH) { lastW = (int)bd.Width; lastH = (int)bd.Height; Log("RENDERSIZE back buffer now %dx%d", lastW, lastH); }
+            g_eyeNowW = lastW; g_eyeNowH = lastH;
+            bool sizeOk = !g_eyeSizeMode || (lastW == g_eyeTargetW && lastH == g_eyeTargetH);
+            bool first = eyeNow == 2 || (eyeNow == 0 && !(g_hudSplit && o_uiLayout && o_nodeRun));
+            if (sizeOk) wxr::SubmitEye(q, bb, eyeNow, viewsNow, first);
             bb->Release();
             c_submits++;
         }
@@ -525,7 +611,8 @@ static void __fastcall StatsMaybe() {
         g_tidTick.load(), g_tidCtor.load(), g_tidVsrn.load(), g_tidPresent.load());
     wxr::Stats xs;
     wxr::TakeStats(&xs);
-    Log("EXEC calls %llu without views %llu", (unsigned long long)c_exec.exchange(0), (unsigned long long)c_execNoRec.exchange(0));
+    Log("EXEC calls %llu without views %llu | UI skipped %llu drawn %llu nodes skipped %llu", (unsigned long long)c_exec.exchange(0), (unsigned long long)c_execNoRec.exchange(0),
+        (unsigned long long)c_uiSkipped.exchange(0), (unsigned long long)c_uiDrawn.exchange(0), (unsigned long long)c_nodesSkipped.exchange(0));
     Log("XRSTAT state %d hz %d eyes matched %llu unmatched %llu submitted %llu | eyes in %u pairs %u skipped busy %u no slot %u | xr frames %u no new %u layers %u | wait %.2f/%.2f ms end %.2f/%.2f ms submit max %.2f ms | image %dx%d format %d",
         wxr::GetState(), g_hz.load(), (unsigned long long)c_eyeMatched.exchange(0), (unsigned long long)c_eyeUnmatched.exchange(0), (unsigned long long)c_submits.exchange(0),
         xs.eyesIn, xs.pairs, xs.skippedBusy, xs.skippedNoRing, xs.xrFrames, xs.xrNoNewImage, xs.layersSent, xs.waitMsAvg, xs.waitMsMax, xs.endMsAvg, xs.endMsMax, xs.submitMsMax, xs.eyeW, xs.eyeH, xs.format);
@@ -710,29 +797,6 @@ static int Ini(const wchar_t* key, int def) {
     return GetPrivateProfileIntW(L"Probe", key, def, (g_dir + L"\\WoLongVR.ini").c_str());
 }
 static uint8_t* g_ctorCallSite = nullptr;
-// Eye size (lab test): the game renders at its chosen resolution, so the 3440x1440 entry of its resolution table
-// (exe 1.0.26.0: table exe+2f6f7a0, entry 3, the one WoLongFix also rewrites) becomes the eye size and is marked
-// available (exe+30b46b8 + id). The game then needs that resolution chosen in Window mode.
-static std::atomic<int> g_eyeW{0}, g_eyeH{0};
-static void EnforceEyeSize() {
-    for (int i = 0; i < 3000; i++) {  // 60 s: the game fills the table at start
-        int w = g_eyeW, h = g_eyeH;
-        if (w > 0 && h > 0) {
-            uint8_t* e = g_base + 0x2f6f7a0 + 3 * 0x1c;
-            if (*(uint32_t*)(e + 4) == 3) {
-                if (*(int*)(e + 8) != w || *(int*)(e + 0xc) != h) {
-                    DWORD old;
-                    VirtualProtect(e, 0x1c, PAGE_READWRITE, &old);
-                    Log("EYESIZE resolution entry 3 %dx%d -> %dx%d", *(int*)(e + 8), *(int*)(e + 0xc), w, h);
-                    *(int*)(e + 8) = w; *(int*)(e + 0xc) = h;
-                }
-                uint8_t* av = g_base + 0x30b46b8 + 3;
-                if (*av != 1) { DWORD old; VirtualProtect(av, 1, PAGE_READWRITE, &old); *av = 1; }
-            }
-        }
-        Sleep(20);
-    }
-}
 static void InitThread() {
     // SteamStub decrypts .text after the loader has run us: wait until the code is readable.
     const char* probe = "0F 28 44 24 20 4C 8D B3 ?? ?? ?? ?? 0F 28 4C 24 30";  // FRAMECAM_CTOR.body
@@ -789,6 +853,28 @@ static void InitThread() {
     uint8_t* execSite = Need("RENDER_EXEC.site", "45 8B CD 4C 89 7C 24 20 4D 8B C4 48 8B D3 48 8B CF E8", 0, 0x11);
     uint8_t* execB = Need("RENDER_EXEC.body", "41 0F B7 86 ?? ?? ?? ?? 48 89 AC 24 ?? ?? ?? ?? 4C 89 BC 24", 0, -0xb7);
     g_mode = Ini(L"Mode", 1);
+    g_resTable = Need("RES_TABLE.glob", "48 8D 1D ?? ?? ?? ?? 48 8B C3 4C 8D 3D ?? ?? ?? ?? 0F B6 0D", 2, 3);
+    g_resIdRender = Need("RES_ID_RENDER.glob", "0F B6 0D ?? ?? ?? ?? 66 90 4C 8D 35 ?? ?? ?? ?? 38 48 04 74 1E", 2, 3);
+    uint8_t* resOut = Need("RES_ID_OUTPUT.glob", "0F B6 0D ?? ?? ?? ?? 0F 1F 40 00 38 48 04 74 21", 2, 3);
+    if (!g_resIdRender || resOut != g_resIdRender + 1) { Log("RENDERSIZE id bytes not where expected: game size kept"); g_resIdRender = nullptr; }
+    g_eyeSizeMode = Ini(L"EyeSize", 1);
+    g_hudSplit = Ini(L"HudSplit", 1);
+    uint8_t* uiBody = Need("UI_LAYOUT_RN.body", "44 0F B6 A1 ?? ?? ?? ?? 41 8B 86 ?? ?? ?? ?? 41 83 E4 7F 0F BA F0 1F", 0, -0x4b);
+    uint8_t* nodeRun = Need("RENDER_NODE_RUN.call", "4D 8B CD 45 8B C4 49 8B D6 48 8B CB E8", 1, 0xc);
+    g_rtClear = (RtClearFn)Need("RT_CLEAR.body", "F3 0F 10 84 24 ?? ?? ?? ?? 48 8D 81 ?? ?? ?? ?? F3 0F 11 44 24 38", 0, -0x29);
+    // Nodes the UI-only draw keeps (vtables from HOOK_MAP third pass; more are added from the logged node list as needed).
+    {
+        const size_t keep[] = {0x29655b0 /*StaticScreenLayout*/, 0x2964ad8 /*Begin2D*/, 0x2964aa0 /*End2D*/, 0x2955c40 /*BeginScene*/,
+                               0x2955c78 /*EndScene*/, 0x2159290 /*KatanaViewSetting*/, 0x29356f8 /*Compound*/, 0x2935650 /*RenderGraph*/};
+        for (size_t k : keep) g_keepVt[g_keepCount++] = k;
+        wchar_t extra[256];
+        GetPrivateProfileStringW(L"Probe", L"UiKeep", L"", extra, 256, (g_dir + L"\\WoLongVR.ini").c_str());
+        for (wchar_t* t = extra; *t && g_keepCount < 16;) { size_t v = wcstoull(t, &t, 16); if (v) g_keepVt[g_keepCount++] = v; while (*t == L',' || *t == L' ') t++; if (!v) break; }
+    }
+    if (g_hudSplit && uiBody && nodeRun && g_rtClear) {
+        Hook("UI_LAYOUT_RN", uiBody, (void*)H_uiLayout, (void**)&o_uiLayout);
+        Hook("RENDER_NODE_RUN", nodeRun, (void*)H_nodeRun, (void**)&o_nodeRun);
+    } else Log("HUD split off (ini or signatures)");
     if (execSite && execB && Rel32(execSite + 1) == execB) HookCall("RENDER_EXEC", execSite, (void*)H_exec, (void**)&o_exec);
     else { Log("HOOK RENDER_EXEC signatures disagree: render-twice mode off, held second pass used"); g_mode = 0; }
     Log("STEREO mode %s", g_mode == 1 ? "render twice (one tick, the packet drawn once per eye)" : "held second pass");
@@ -800,8 +886,7 @@ static void InitThread() {
     Log("SLOTLIST table exe+2763f70: %u %u", *(uint32_t*)(g_base + 0x2763f70), *(uint32_t*)(g_base + 0x2763f74));
     std::thread(CommandThread).detach();
     g_stereoIni = Ini(L"Stereo", 1) != 0;
-    g_eyeW = Ini(L"EyeW", 0); g_eyeH = Ini(L"EyeH", 0);
-    if (g_eyeW > 0) { Log("EYESIZE lab test %dx%d", g_eyeW.load(), g_eyeH.load()); std::thread(EnforceEyeSize).detach(); }
+
     LoadSettings();
     HookKeyboard();
     if (Ini(L"VR", 1)) {

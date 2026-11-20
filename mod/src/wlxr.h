@@ -41,7 +41,10 @@ void Recenter();
 
 // Game side, on the thread that presents, before the game's Present. Copies the image into this eye of the current
 // pair; eye 1 completes the pair, which is shown with the views given. Never waits.
-void SubmitEye(ID3D12CommandQueue* queue, ID3D12Resource* image, int eye, const Views& used);
+void SubmitEye(ID3D12CommandQueue* queue, ID3D12Resource* image, int eye, const Views& used, bool first);
+// eye 2 = the HUD picture (the game's UI drawn on transparent), sent first in a set when the HUD is split off.
+struct HudPlacement { int mode = 0; float size = 1, across = 0, height = -0.05f, distance = 1.6f; };  // mode 0 Fixed, 1 Follows head
+void SetHud(const HudPlacement& h);
 
 struct Stats {
     uint32_t eyesIn, pairs, skippedBusy, skippedNoRing, xrFrames, xrNoNewImage, layersSent;
