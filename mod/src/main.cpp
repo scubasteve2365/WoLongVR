@@ -1073,7 +1073,7 @@ static void InitThread() {
     if (!g_resIdRender || resOut != g_resIdRender + 1) { Log("RENDERSIZE id bytes not where expected: game size kept"); g_resIdRender = nullptr; }
     g_eyeSizeMode = Ini(L"EyeSize", 1);
     g_eyeSizeWindowId = Ini(L"EyeSizeWindow", 1);
-    g_eye169 = Ini(L"Eye169", 1);
+    g_eye169 = Ini(L"Eye169", 0);  // square by default (Steve, 2026-11-20); 16:9 kept as a switch
     g_monoLoading = Ini(L"MonoLoading", 1);
     g_hudSplit = Ini(L"HudSplit", 0);  // build 1: off (the UI-only draw faulted in Streamline)
     g_keepTail = Ini(L"UiKeepTail", 1);
