@@ -116,3 +116,9 @@ Same exe. Steve chose the held second pass (afternoon), then Fable's second pass
 - UI-only draw with a vtable whitelist: `RT_CLEAR` found no bound target (stack index -1), then an access violation at exe+162fd62 (copy colour target).
 - UI-only draw keeping positions from the output node (or one before it) on: access violation at exe+198d2d0 (check-skip block end with index -1): the list is nested, so skipping by position breaks open blocks.
 - Three launches without progress: back to Fable with this evidence. Build 1 runs with `HudSplit=0` (the game's HUD in both eye pictures, at screen depth).
+
+### HUD split after Fable's fourth pass (2026-11-20, RigB)
+- Top-level run trace (RENDER_NODE_RUN, 308 runs per draw) ends: 302 output (exe+2935250), 303 clear scene, 304 layout (exe+29655b0), 305 copy colour target (exe+2955c08), 306 output again, 307 check-skip end. The device target stack index (+0x2034) reads 0 before and after every one of those top-level runs: pushes and pops happen inside containers.
+- Keep list (containers, check-skip pairs, the clear and layout at 303/304, and the tail 305 to 307): 64 of 308 runs. The UI-only draw then faulted inside Streamline (`sl.common.dll` +0x455eb, 3.5 s after the list was built) and the game hung (log stopped, process alive).
+- A re-apply of the eye size at 8 s (title loading) crashed in ntdll as at 0.6 s; the mod now waits 30 s and 600 presents.
+- Three launches on the split without a working HUD picture. Build 1 candidate runs with `HudSplit=0`.

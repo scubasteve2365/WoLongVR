@@ -313,7 +313,7 @@ static std::atomic<uint64_t> g_presentsTotal{0};
 static void ApplyEyeSize(uint8_t* app) {
     if (!g_eyeSizeMode || !g_resTable || !g_resIdRender || !app) return;
     // Not while the game is still starting: a re-apply 0.6 s into the first frames crashed in ntdll (RigB, 2026-11-20).
-    if (g_presentsTotal < 600) return;
+    if (g_presentsTotal < 600 || GetTickCount64() - g_t0 < 30000) return;  // and not in the first 30 s (a re-apply at 8 s, title loading, crashed too)
     if (!g_eyeTargetW) {
         int rw = wxr::RecommendedWidth(), rh = wxr::RecommendedHeight();
         if (rw <= 0) return;
@@ -401,28 +401,99 @@ static size_t g_keepVt[16]; static int g_keepCount = 0;
 static bool g_nodeListLogged = false;
 static uint64_t __fastcall H_uiLayout(uint8_t* node, uint8_t* engine, uint32_t frameId, uint8_t* vd) {
     int ph = g_uiPhase;
-    if (ph == 1) { c_uiSkipped++; return 0; }
     if (ph == 2 && g_rtClear && engine) {
         uint8_t* renderer = *(uint8_t**)(engine + 0xe0);
         void* device = renderer ? *(void**)(renderer + 0x18) : nullptr;
-        if (device && *(int*)((uint8_t*)device + 0x2034) >= 0) { g_rtClear(device, 1, 0xf, 0x00000000, 1.0f); c_uiDrawn++; }
-        else { static int told = 0; if (told++ < 3) Log("HUD no render target bound at the UI node (stack index %d): not cleared", device ? *(int*)((uint8_t*)device + 0x2034) : -99); }
+        int si = device ? *(int*)((uint8_t*)device + 0x2034) : -1;
+        uint8_t* top = si >= 0 ? *(uint8_t**)((uint8_t*)device + 0x2028) + si * 0x268 : nullptr;
+        if (top && *(int*)top > 0) { g_rtClear(device, 1, 0xf, 0x00000000, 1.0f); c_uiDrawn++; }
+        else { static int told = 0; if (told++ < 3) Log("HUD no colour target at the UI node (stack index %d): layout skipped", si); return 0; }
     }
     return o_uiLayout(node, engine, frameId, vd);
 }
-// The UI-only draw keeps the tail of the node list from the last HDR output node on (runtime list, 2026-11-20:
-// ... BeginCheckSkip, HdrOutput, ClearScene, StaticScreenLayout): the output pass binds the back buffer, the clear
-// before the layout node wipes the 3D picture, and the layout draws the UI. Positions come from the eye draws.
-static int g_nodeIdx = 0, g_lastHdrIdx = -1, g_lastHdrIdxSeen = -1;
+// The UI-only draw keeps a list built from a trace of a normal eye draw (Fable's fourth pass): every run's effect on the
+// device's target stack (device +0x2034) is recorded; at the final layout node (the layout run after the HDR output
+// run) the pushers still open bind its target. Kept: containers, check-skip begin/end (always paired), those pushers
+// and the runs after the layout node that pop them, the clear right before it, and the layout node. The scene target's
+// pusher and the output node are a closed pair and are dropped together. Rebuilt whenever the run sequence changes.
+static const size_t kVtLayout = 0x29655b0, kVtHdrOut = 0x2935250, kVtGraph = 0x2935650, kVtCompound = 0x29356f8,
+                    kVtSkipBegin = 0x2935618, kVtSkipEnd = 0x2935688, kVtClear = 0x2955cb0;
+struct RunRec { size_t vt; int before, after; };
+static RunRec g_trace[1024]; static int g_traceN = 0; static bool g_tracing = false;
+static std::vector<uint8_t> g_keep;     // per run index: 1 keep in the UI-only draw
+static std::vector<size_t> g_keepShape; // vtable sequence the keep list was built for
+static int g_finalLayout = -1;          // run index of the final layout node, -1 none
+static int g_keepTail = 1;              // ini UiKeepTail
+static int g_nodeIdx = 0;
+static uint8_t* g_device = nullptr;
+static int StackIdx() { return g_device ? *(int*)(g_device + 0x2034) : -2; }
+static void BuildKeep() {
+    int n = g_traceN, hdr = -1, lay = -1;
+    // The last layout run that comes after an output run (runtime: ... 302 output, 303 clear, 304 layout, 305 copy colour,
+    // 306 output, 307 check-skip end).
+    for (int i = 0; i < n; i++) {
+        if (g_trace[i].vt == kVtHdrOut) hdr = i;
+        else if (g_trace[i].vt == kVtLayout && hdr >= 0) lay = i;
+    }
+    for (int i = lay - 1; i >= 0 && lay >= 0; i--) if (g_trace[i].vt == kVtHdrOut) { hdr = i; break; }
+    g_keepShape.assign(n, 0);
+    for (int i = 0; i < n; i++) g_keepShape[i] = g_trace[i].vt;
+    g_keep.assign(n, 0);
+    g_finalLayout = -1;
+    if (lay < 0) {
+        char tail[256] = {}; int at = 0;
+        for (int i = n > 6 ? n - 6 : 0; i < n; i++) at += snprintf(tail + at, sizeof tail - at, " %d:exe+%zx(%d>%d)", i, g_trace[i].vt, g_trace[i].before, g_trace[i].after);
+        Log("HUD no final layout node in this draw (%d runs, output node at %d), last runs%s: HUD stays in the eyes", n, hdr, tail);
+        return;
+    }
+    std::vector<int> open;
+    for (int i = 0; i < lay; i++) {
+        int d = g_trace[i].after - g_trace[i].before;
+        for (int k = 0; k < d; k++) open.push_back(i);
+        for (int k = 0; k < -d && !open.empty(); k++) open.pop_back();
+    }
+    for (int i = 0; i < n; i++) {
+        size_t vt = g_trace[i].vt;
+        if (vt == kVtGraph || vt == kVtCompound || vt == kVtSkipBegin || vt == kVtSkipEnd) g_keep[i] = 1;
+    }
+    for (int o : open) g_keep[o] = 1;
+    int toPop = (int)open.size();
+    for (int i = lay + 1; i < n && toPop > 0; i++) { int d = g_trace[i].after - g_trace[i].before; if (d < 0) { g_keep[i] = 1; toPop += d; } }
+    if (g_keepTail) for (int i = lay + 1; i < n; i++) g_keep[i] = 1;  // lab: the runs after the layout node (copy colour, second output)
+    g_keep[lay] = 1;
+    if (lay > 0 && g_trace[lay - 1].vt == kVtClear) g_keep[lay - 1] = 1;
+    int kept = 0; for (auto k : g_keep) kept += k;
+    char pushers[128] = {}; int at = 0;
+    for (int o : open) at += snprintf(pushers + at, sizeof pushers - at, " %d(exe+%zx)", o, g_trace[o].vt);
+    Log("HUD keep list: %d of %d runs, output node %d, final layout %d, open pushers%s, stack at layout %d", kept, n, hdr, lay, pushers, g_trace[lay].before);
+    g_finalLayout = lay;
+}
 static uint64_t __fastcall H_nodeRun(uint8_t* entry, uint8_t* engine, uint32_t frameId, uint8_t* vd) {
     uint8_t* node = entry ? *(uint8_t**)(entry + 0x30) : nullptr;
     size_t vt = node ? Rva(*(void**)node) : 0;
     int idx = g_nodeIdx++;
-    if (vt == 0x2935250) g_lastHdrIdxSeen = idx;  // CHdrOutputRenderNode
     if (g_uiPhase == 2) {
-        if (g_lastHdrIdx < 1 || idx < g_lastHdrIdx - 1) { c_nodesSkipped++; return 0; }  // from the check-skip block that opens the output node
+        if (idx >= (int)g_keep.size() || !g_keep[idx] || (idx < (int)g_keepShape.size() && g_keepShape[idx] != vt)) { c_nodesSkipped++; return 0; }
+        return o_nodeRun(entry, engine, frameId, vd);
     }
-    return o_nodeRun(entry, engine, frameId, vd);
+    if (g_uiPhase == 1 && idx == g_finalLayout && vt == kVtLayout) {  // eyes: no HUD
+        c_uiSkipped++;
+        if (g_tracing && g_traceN < 1024) { int b = StackIdx(); g_trace[g_traceN++] = {vt, b, b}; }
+        return 0;
+    }
+    if (!g_tracing) return o_nodeRun(entry, engine, frameId, vd);
+    int before = StackIdx();
+    uint64_t r = o_nodeRun(entry, engine, frameId, vd);
+    if (g_traceN < 1024) g_trace[g_traceN++] = {vt, before, StackIdx()};
+    return r;
+}
+// The app's draw-after-node function (exe+e8960) copies the current target after the "PE" node; with no target bound
+// in the UI-only draw it faulted (exe+162fd62). It is not called during that draw.
+using AfterFn = uint64_t(__fastcall*)(void*, void*, void*, void*);
+static AfterFn o_after;
+static uint64_t __fastcall H_after(void* a, void* b, void* c, void* d) {
+    if (g_uiPhase == 2) return 0;
+    return o_after(a, b, c, d);
 }
 
 using ExecFn = uint64_t(__fastcall*)(void*, void*, void*, uint32_t, uint8_t*);
@@ -452,17 +523,25 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
     memcpy(save, rec, sizeof save);
     uint64_t ret = 0;
     bool split = g_hudSplit && o_uiLayout && o_nodeRun;
-    if (split && g_lastHdrIdx >= 0) {  // UI first, on the game's own camera
+    { uint8_t* rr = *(uint8_t**)((uint8_t*)engine + 0xe0); g_device = rr ? *(uint8_t**)(rr + 0x18) : nullptr; }
+    bool uiDraw = split && g_finalLayout >= 0;
+    if (uiDraw) {  // UI first, on the game's own camera
         g_uiPhase = 2; g_drawEye = 2; g_drawViews = v; g_nodeIdx = 0;
         o_exec(renderer, engine, list, frameId, vd);
     }
     for (int eye = 0; eye < 2; eye++) {
         memcpy(rec, save, sizeof save);
         HeadCamera(rec, eye, v);
-        g_drawEye = eye; g_drawViews = v; g_uiPhase = split ? 1 : 0;
-        g_nodeIdx = 0; g_lastHdrIdxSeen = -1;
+        g_drawEye = eye; g_drawViews = v; g_uiPhase = uiDraw ? 1 : 0;
+        g_nodeIdx = 0;
+        g_tracing = split && eye == 1; g_traceN = 0;  // the right eye draw is traced (its layout run is skipped once a list exists)
         ret = o_exec(renderer, engine, list, frameId, vd);
-        if (eye == 0 && g_lastHdrIdxSeen != g_lastHdrIdx) { Log("HUD output node at list position %d (of %d)", g_lastHdrIdxSeen, g_nodeIdx); g_lastHdrIdx = g_lastHdrIdxSeen; }
+        if (g_tracing) {
+            g_tracing = false;
+            bool same = (int)g_keepShape.size() == g_traceN;
+            for (int i = 0; same && i < g_traceN; i++) if (g_keepShape[i] != g_trace[i].vt) same = false;
+            if (!same) BuildKeep();
+        }
     }
     memcpy(rec, save, sizeof save);
     g_drawEye = -1; g_uiPhase = 0;
@@ -603,7 +682,9 @@ static void* __fastcall H_present(uint8_t* dev, void* a2, void* a3, void* a4) {
             if ((int)bd.Width != lastW || (int)bd.Height != lastH) { lastW = (int)bd.Width; lastH = (int)bd.Height; Log("RENDERSIZE back buffer now %dx%d", lastW, lastH); }
             g_eyeNowW = lastW; g_eyeNowH = lastH;
             bool sizeOk = !g_eyeSizeMode || (lastW == g_eyeTargetW && lastH == g_eyeTargetH);
-            bool first = eyeNow == 2 || (eyeNow == 0 && !(g_hudSplit && o_uiLayout && o_nodeRun && g_lastHdrIdx >= 0));
+            static bool hudLastSet = false;
+            if (eyeNow == 2) hudLastSet = true; else if (eyeNow == 1) {} else if (eyeNow == 0 && g_finalLayout < 0) hudLastSet = false;
+            bool first = eyeNow == 2 || (eyeNow == 0 && g_finalLayout < 0);
             if (sizeOk) wxr::SubmitEye(q, bb, eyeNow, viewsNow, first);
             bb->Release();
             c_submits++;
@@ -744,6 +825,7 @@ static void Command(const std::string& line) {
     else if (c == "freeze") g_freeze = a != 0;
     else if (c == "seq") g_seq = a;
     else if (c == "recenter") wxr::Recenter();
+    else if (c == "uipair" && g_resIdRender && n >= 3) { *(int*)(g_resIdRender - 8) = (int)a; *(int*)(g_resIdRender - 4) = (int)b; }
     else if (c == "eyes") { char b[300]; sscanf_s(line.c_str(), "%*s %299s", b, (unsigned)sizeof b); wxr::DumpPair(b); }
     else if (c == "twice") g_twiceFlat = n >= 2 ? a : -2.f;
     else if (c == "restable") {  // lab: the resolution table (exe 1.0.26.0, address from the hook map) and the per-id availability bytes
@@ -906,6 +988,7 @@ static void InitThread() {
     g_eyeSizeMode = Ini(L"EyeSize", 1);
     g_eyeSizeWindowId = Ini(L"EyeSizeWindow", 0);
     g_hudSplit = Ini(L"HudSplit", 1);
+    g_keepTail = Ini(L"UiKeepTail", 1);
     uint8_t* uiBody = Need("UI_LAYOUT_RN.body", "44 0F B6 A1 ?? ?? ?? ?? 41 8B 86 ?? ?? ?? ?? 41 83 E4 7F 0F BA F0 1F", 0, -0x4b);
     uint8_t* nodeRun = Need("RENDER_NODE_RUN.call", "4D 8B CD 45 8B C4 49 8B D6 48 8B CB E8", 1, 0xc);
     g_rtClear = (RtClearFn)Need("RT_CLEAR.body", "F3 0F 10 84 24 ?? ?? ?? ?? 48 8D 81 ?? ?? ?? ?? F3 0F 11 44 24 38", 0, -0x29);
@@ -918,7 +1001,9 @@ static void InitThread() {
         GetPrivateProfileStringW(L"Probe", L"UiKeep", L"", extra, 256, (g_dir + L"\\WoLongVR.ini").c_str());
         for (wchar_t* t = extra; *t && g_keepCount < 16;) { size_t v = wcstoull(t, &t, 16); if (v) g_keepVt[g_keepCount++] = v; while (*t == L',' || *t == L' ') t++; if (!v) break; }
     }
-    if (g_hudSplit && uiBody && nodeRun && g_rtClear) {
+    uint8_t* afterSite = Need("AFTER_NODE.site", "48 8B 89 ?? ?? ?? ?? E8 ?? ?? ?? ?? 80 BB ?? ?? ?? ?? 00 74 6C 44 8B 8B", 0, 7);
+    if (g_hudSplit && uiBody && nodeRun && g_rtClear && afterSite) {
+        HookCall("AFTER_NODE", afterSite, (void*)H_after, (void**)&o_after);
         Hook("UI_LAYOUT_RN", uiBody, (void*)H_uiLayout, (void**)&o_uiLayout);
         Hook("RENDER_NODE_RUN", nodeRun, (void*)H_nodeRun, (void**)&o_nodeRun);
     } else Log("HUD split off (ini or signatures)");

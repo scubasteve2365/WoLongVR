@@ -606,10 +606,10 @@ static void DumpNow() {
     std::string base;
     { std::lock_guard<std::mutex> lk(g_dumpMx); base.swap(g_dumpPath); }
     if (base.empty() || !g_shown) return;
-    for (int e = 0; e < 3; e++) {
-        ID3D11Texture2D* srcTex = e < 2 ? g_shown->xrTex[e] : MenuTexture();
-        if (!srcTex) break;
-        bool bgr = e < 2 && g_bgra;
+    for (int e = 0; e < 4; e++) {
+        ID3D11Texture2D* srcTex = e < 2 ? g_shown->xrTex[e] : e == 2 ? (g_shown->hasHud ? g_shown->xrTex[2] : nullptr) : MenuTexture();
+        if (!srcTex) continue;
+        bool bgr = e < 3 && g_bgra;
         D3D11_TEXTURE2D_DESC d; srcTex->GetDesc(&d);
         d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ; d.MiscFlags = 0;
         ID3D11Texture2D* st = nullptr;
@@ -617,7 +617,7 @@ static void DumpNow() {
         g_ctx->CopyResource(st, srcTex);
         D3D11_MAPPED_SUBRESOURCE m;
         if (SUCCEEDED(g_ctx->Map(st, 0, D3D11_MAP_READ, 0, &m))) {
-            std::string path = base + (e == 0 ? "_L.bmp" : e == 1 ? "_R.bmp" : "_menu.bmp");
+            std::string path = base + (e == 0 ? "_L.bmp" : e == 1 ? "_R.bmp" : e == 2 ? "_hud.bmp" : "_menu.bmp");
             FILE* f = nullptr;
             if (fopen_s(&f, path.c_str(), "wb") == 0 && f) {
                 int w = (int)d.Width, h = (int)d.Height, row = w * 4;
