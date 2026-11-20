@@ -309,8 +309,11 @@ static void HookResize(IDXGISwapChain* sc) {
 }
 static std::atomic<bool> g_askReset{false};
 
+static std::atomic<uint64_t> g_presentsTotal{0};
 static void ApplyEyeSize(uint8_t* app) {
     if (!g_eyeSizeMode || !g_resTable || !g_resIdRender || !app) return;
+    // Not while the game is still starting: a re-apply 0.6 s into the first frames crashed in ntdll (RigB, 2026-11-20).
+    if (g_presentsTotal < 600) return;
     if (!g_eyeTargetW) {
         int rw = wxr::RecommendedWidth(), rh = wxr::RecommendedHeight();
         if (rw <= 0) return;
@@ -407,14 +410,17 @@ static uint64_t __fastcall H_uiLayout(uint8_t* node, uint8_t* engine, uint32_t f
     }
     return o_uiLayout(node, engine, frameId, vd);
 }
+// The UI-only draw keeps the tail of the node list from the last HDR output node on (runtime list, 2026-11-20:
+// ... BeginCheckSkip, HdrOutput, ClearScene, StaticScreenLayout): the output pass binds the back buffer, the clear
+// before the layout node wipes the 3D picture, and the layout draws the UI. Positions come from the eye draws.
+static int g_nodeIdx = 0, g_lastHdrIdx = -1, g_lastHdrIdxSeen = -1;
 static uint64_t __fastcall H_nodeRun(uint8_t* entry, uint8_t* engine, uint32_t frameId, uint8_t* vd) {
     uint8_t* node = entry ? *(uint8_t**)(entry + 0x30) : nullptr;
     size_t vt = node ? Rva(*(void**)node) : 0;
+    int idx = g_nodeIdx++;
+    if (vt == 0x2935250) g_lastHdrIdxSeen = idx;  // CHdrOutputRenderNode
     if (g_uiPhase == 2) {
-        if (!g_nodeListLogged) Log("NODELIST vtable exe+%zx", vt);
-        bool keep = false;
-        for (int i = 0; i < g_keepCount; i++) if (g_keepVt[i] == vt) keep = true;
-        if (!keep) { c_nodesSkipped++; return 0; }
+        if (g_lastHdrIdx < 1 || idx < g_lastHdrIdx - 1) { c_nodesSkipped++; return 0; }  // from the check-skip block that opens the output node
     }
     return o_nodeRun(entry, engine, frameId, vd);
 }
@@ -446,16 +452,17 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
     memcpy(save, rec, sizeof save);
     uint64_t ret = 0;
     bool split = g_hudSplit && o_uiLayout && o_nodeRun;
-    if (split) {  // UI first, on the game's own camera
-        g_uiPhase = 2; g_drawEye = 2; g_drawViews = v;
+    if (split && g_lastHdrIdx >= 0) {  // UI first, on the game's own camera
+        g_uiPhase = 2; g_drawEye = 2; g_drawViews = v; g_nodeIdx = 0;
         o_exec(renderer, engine, list, frameId, vd);
-        g_nodeListLogged = true;
     }
     for (int eye = 0; eye < 2; eye++) {
         memcpy(rec, save, sizeof save);
         HeadCamera(rec, eye, v);
         g_drawEye = eye; g_drawViews = v; g_uiPhase = split ? 1 : 0;
+        g_nodeIdx = 0; g_lastHdrIdxSeen = -1;
         ret = o_exec(renderer, engine, list, frameId, vd);
+        if (eye == 0 && g_lastHdrIdxSeen != g_lastHdrIdx) { Log("HUD output node at list position %d (of %d)", g_lastHdrIdxSeen, g_nodeIdx); g_lastHdrIdx = g_lastHdrIdxSeen; }
     }
     memcpy(rec, save, sizeof save);
     g_drawEye = -1; g_uiPhase = 0;
@@ -596,7 +603,7 @@ static void* __fastcall H_present(uint8_t* dev, void* a2, void* a3, void* a4) {
             if ((int)bd.Width != lastW || (int)bd.Height != lastH) { lastW = (int)bd.Width; lastH = (int)bd.Height; Log("RENDERSIZE back buffer now %dx%d", lastW, lastH); }
             g_eyeNowW = lastW; g_eyeNowH = lastH;
             bool sizeOk = !g_eyeSizeMode || (lastW == g_eyeTargetW && lastH == g_eyeTargetH);
-            bool first = eyeNow == 2 || (eyeNow == 0 && !(g_hudSplit && o_uiLayout && o_nodeRun));
+            bool first = eyeNow == 2 || (eyeNow == 0 && !(g_hudSplit && o_uiLayout && o_nodeRun && g_lastHdrIdx >= 0));
             if (sizeOk) wxr::SubmitEye(q, bb, eyeNow, viewsNow, first);
             bb->Release();
             c_submits++;
@@ -604,6 +611,7 @@ static void* __fastcall H_present(uint8_t* dev, void* a2, void* a3, void* a4) {
     }
     void* r = o_present(dev, a2, a3, a4);
     c_present++;
+    g_presentsTotal++;
     g_tidPresent = GetCurrentThreadId();
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);

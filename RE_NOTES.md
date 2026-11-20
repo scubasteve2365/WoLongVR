@@ -103,3 +103,16 @@ Same exe. Steve chose the held second pass (afternoon), then Fable's second pass
 - **Render size**: images are the 1920x1080 back buffer; the null headset asks 4200x3652. Resolution table entry 3 rewritten to 2100x1826 and marked available about 1 s after start, json WINDOW + 3440x1440: the game loaded resolution index 5 (1920x1080), the back buffer stayed 1920x1080, and Screen Resolution is greyed in Windowed mode. Sent to Fable (third pass).
 - **HUD** is in both eye images (at infinity). The game's 2D screens (title, notices) too. Sent to Fable (third pass): the 2D render nodes.
 - DLSS history alternates between the eyes (Fable: the wrapper keeps current/previous view and projection in globals and rebuilds a symmetric projection). Not looked at yet.
+
+### Eye size: verified (2026-11-20, after Fable's third pass)
+- Entry id 1 of the resolution table gets the eye size; render, output **and window** ids point at it, app +0x928 = 1 asks the game to re-apply, and the swap chain's `ResizeBuffers` (vtable slot 13, hooked once the swap chain exists) is given the eye size. With only render and output ids changed, the renderer resized (renderer +0x5b0 = 1991x1731, 3432x2984 at DLSS Balanced) but the back buffer stayed the window size and the picture sat pillarboxed in a 1920x1080 area of the buffer; with the window id too, the picture fills the buffer. The game window then grows to about 3452x3027 (off the monitor's edge): the flat window is only a mirror, so this is accepted for now (`EyeSizeWindow=1`, lab ini; to become the default).
+- A re-apply 0.6 s after VR started (SteamVR already running, during the game's first frames) crashed in ntdll. The mod now waits for 600 presents.
+- `ResizeTarget` (slot 14) is ignored while VR runs.
+- RigB at Steve's per-eye size, 3432x2984 (null recommends 4200x3652; Resolution 0.817), DLSS Balanced, null driver at 72 Hz (`tools\nullhz.py 72 0`; the per-app throttle had no effect): game 72 ticks and 144 draws a second (72 pairs), game speed 0.9997 to 1.0000, longest frame gap 15.7 ms, 0 skipped pairs, submit at most 0.11 ms. At 144 Hz the same size drew about 99 pairs a second. Stereo by script on the 72 Hz pair (`vr72_pair.jpg`): vertical -0.066 px, 76 % of blocks 0, lower third -8 px, upper -2 px.
+- The null driver at 72 Hz runs xrWaitFrame about 100 times a second (it does not pace like a real headset; see TESTING.md).
+
+### HUD split: not working yet
+- Node list (top level plus nested, 308 node runs per draw): the output node `CHdrOutputRenderNode` (vtable exe+2935250) runs at position 306, followed by `CClearSceneRenderNode` and `CStaticScreenLayoutRenderNode`; a second layout node runs earlier, after `CCopyColorRenderTargetRenderNode`.
+- UI-only draw with a vtable whitelist: `RT_CLEAR` found no bound target (stack index -1), then an access violation at exe+162fd62 (copy colour target).
+- UI-only draw keeping positions from the output node (or one before it) on: access violation at exe+198d2d0 (check-skip block end with index -1): the list is nested, so skipping by position breaks open blocks.
+- Three launches without progress: back to Fable with this evidence. Build 1 runs with `HudSplit=0` (the game's HUD in both eye pictures, at screen depth).
