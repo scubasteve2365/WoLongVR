@@ -24,7 +24,7 @@ The analysis copy is for reading only: never run it, never ship it, never put it
 
 ## How to read the signatures
 
-- Every pattern matches exactly once in the executable sections of the analysis copy (`tools\sigcheck.py`, 55 of 55 rows). `??` is a wildcard: every 4-byte displacement, 4-byte immediate and call or jump distance is wildcarded.
+- Every pattern matches exactly once in the executable sections of the analysis copy (`tools\sigcheck.py`, 72 of 72 rows after the second pass). `??` is a wildcard: every 4-byte displacement, 4-byte immediate and call or jump distance is wildcarded.
 - No pattern starts on a function's first bytes. A function is found either from a **call site** (take the call's target and check it) or from a pattern **inside the body** (function start = match minus the delta given). Where both exist they must agree.
 - "disp32 resolves to" means: read the 4-byte displacement at that offset; the address is the end of that instruction plus the displacement.
 - Classes named with RTTI can also be found by their type name (`.?AV...@@`): sigcheck prints 7 vtable slots found that way. The engine's own objects (camera object, 3D view, post effect parameters) have **no RTTI**.
@@ -56,7 +56,7 @@ The analysis copy is for reading only: never run it, never ship it, never put it
 | +0x150, +0x154 | roll, orthographic size |
 | +0x158 | flags: bit 0 orthographic, bit 1 near and far swapped |
 | +0x160, +0x161 | view needs rebuild, projection needs rebuild |
-| +0x170 and up | engine extras carried from the previous frame (exe+1a03370) |
+| +0x170 and up | engine extras: post effect parameters copied in from a second record by exe+1a03370 (not a previous-frame camera, see the second pass) |
 | +0x1d40, +0x1d44 | render scale x, y |
 | +0x25d0 | frame record only: culling frustum (6 planes, then sign bytes at +0x60) |
 
@@ -84,10 +84,10 @@ View data (3D view object +0x3ca0): +0x18 frame allocator, +0x150 array of 32 fr
 | `CULL_VIEWTASK.read` | Reader, **culling**: a 3D view task (exe+1927870) copies frame camera +0x25d0..+0x264f and tests scene objects against it. | match exe+1927956; function start exe+1927870 (match minus 0xe6) | `0F 28 80 ?? ?? ?? ?? 0F 29 45 D0 0F 28 88 ?? ?? ?? ?? 0F 29 4D E0` | Reads view data +0x150[0] then +0x25d0 | Proven statically (read in full) |
 | `CULL_LIGHT.read` | Reader, **culling**: light registration (exe+1a00350) tests each light cone against frame camera +0x25d0 for every active camera slot. | match exe+1a00783; function start exe+1a00350 (match minus 0x433) | `48 8D 97 ?? ?? ?? ?? 8B 45 90 85 C0 74 05 83 F8 03` | `lea rdx, [framecam+0x25d0]` then the cone test exe+1652350 | Proven statically |
 | `CAM_COPY.call` | Reader, **drawing**: the camera record copy (exe+d3130, `rcx` = dest, `rdx` = source). Render nodes copy the frame camera to their stack with it before drawing: 128 call sites in 117 functions. This match is the copy inside `CKatanaViewSettingRenderNode::Execute`. | match exe+b49f4; call at match+0x8 goes to exe+d3130 | `48 8B D3 48 8D 4C 24 30 E8 ?? ?? ?? ?? F3 0F 10 1D` | Copies the whole record field by field | Proven for the two readers opened (`VIEWSETTING_RN`, its base exe+198e740). The other 115 are **assumed** to be drawing passes from their place in the render node code (exe+1990d70 to exe+1d0e540) |
-| `VIEWSETTING_RN.body` | Reader, **drawing**: `CKatanaViewSettingRenderNode::Execute(node, engine, viewIndex, viewData)` (exe+b48e0). Picks the camera slot (`((node+0x58c) >> 24 & 0x7f)` plus engine object +0x5c4), copies it, passes the copy to a game callback (exe+dea8e0) and runs the engine's view setup (exe+198e740). Camera +0x1d40 and +0x1d44 are render scale factors. | match exe+b4934; function start exe+b48e0 (match minus 0x54) | `48 8B 82 ?? ?? ?? ?? 33 DB 48 85 C0 74 0C 8B 80` | RTTI class name; vtable exe+2159290 slot 1 (sigcheck row `RTTI.ViewSettingRN.slot1`) | Proven statically |
+| `VIEWSETTING_RN.body` | Reader, **drawing**: `CKatanaViewSettingRenderNode::Execute(node, engine, frameId, viewData)` (exe+b48e0). Picks the camera slot (`((node+0x58c) >> 24 & 0x7f)` plus engine object +0x5c4), copies it, passes the copy to a game callback (exe+dea8e0) and runs the engine's view setup (exe+198e740). Camera +0x1d40 and +0x1d44 are render scale factors. | match exe+b4934; function start exe+b48e0 (match minus 0x54) | `48 8B 82 ?? ?? ?? ?? 33 DB 48 85 C0 74 0C 8B 80` | RTTI class name; vtable exe+2159290 slot 1 (sigcheck row `RTTI.ViewSettingRN.slot1`) | Proven statically |
 | `CAMDATA_MGR.site` | Game side camera data: global pointer to `CCameraDataManager` (exe+31165e8). From WoLongFix: `[mgr+0x70]` = free camera data with FOV in degrees at +0x38 (default 50), `[mgr+0x80]` = lock-on camera data with FOV at +0x34. | match exe+f32f8; disp32 at match+0x3 resolves to exe+31165e8 | `48 8B 05 ?? ?? ?? ?? 48 8B 48 20 48 8B 40 18 48 3B C1 74 16 0F 1F 40 00 48 8B 10 80 7A 2C 00 74 71` | WoLongFix "CameraDataManager" pattern matches at match+7; RTTI name `CCameraDataManager` | Pattern confirmed (1 match). Offsets +0x70, +0x38, +0x80, +0x34 are WoLongFix's, **not checked by me** |
 
-**Stereo notes for the build agent (leads, not proven):** the source camera at `FRAMECAM_CTOR` is the one place where a changed view and projection reach both culling and every drawing pass. A projection written straight into +0xc0 is lost if anything calls `CAM_UPDATE` with the projection flag on that record afterwards, so count calls to `PROJ_UPDATE` per frame for the frame camera before relying on it. The view data holds up to 32 camera slots per view and a mask, and the view setting render node picks its slot by index: whether a second slot can carry the second eye in the same tick is not known. The previous frame's camera is also read in `VIEW_BEGIN` (second `call [..+0x420]` at exe+19f9816, into `[rbp+0x26f0]`) for motion vectors.
+**Stereo notes for the build agent (leads, not proven):** the source camera at `FRAMECAM_CTOR` is the one place where a changed view and projection reach both culling and every drawing pass. A projection written straight into +0xc0 is lost if anything calls `CAM_UPDATE` with the projection flag on that record afterwards, so count calls to `PROJ_UPDATE` per frame for the frame camera before relying on it. The view data holds up to 32 camera slots per view and a mask, and the view setting render node picks its slot by index: whether a second slot can carry the second eye in the same tick is not known. **Corrected in the second pass:** the second `call [..+0x420]` in `VIEW_BEGIN` (exe+19f9816, into `[rbp+0x26f0]`) is a post effect parameter record, not the previous frame's camera. A same-frame second view is done by calling `RENDER_EXEC` twice (second pass, question 1).
 
 ### Other readers of the projection and camera, by kind
 
@@ -208,15 +208,117 @@ If any of its findings are used in the mod, credit Lyall.
 
 ## Not found, or left open
 
+Second pass additions: the function that steps the banner cloth, the source of the previous view-projection for the game's own velocity pass, which render nodes read the packet's time step, and per-eye DLSS history.
+
 1. The function behind the camera object's vtable +0x420, and the game-side class that owns the gameplay camera (hook the call site instead).
 2. A global time scale.
 3. A pause on focus loss.
 4. A bloom switch.
 5. DLSS frame generation (looks absent).
-6. Which thread runs the render nodes, and whether `FRAME_KICK` can be run twice in one tick.
+6. Answered in the second pass: the window thread runs the render nodes, and the render executor can be called twice (`RENDER_EXEC`).
 7. Matrix conventions and depth direction.
 8. The purpose of the second swap chain pointer at device +0x28a8.
 9. Each of the 117 camera copy users and 13 projection rebuild users one by one.
+
+## Second pass (2026-11-20): render twice, the engine clock, previous camera
+
+Static reading only, same analysis copy, game not launched. Answers to three questions from the feasibility evening. "Proven" below means read in the code; nothing here has run yet.
+
+### How a frame really flows (corrects "The frame, in order")
+
+The game update and the render are two loops that meet at a packet queue.
+
+| Step | Where | Thread |
+|---|---|---|
+| Update task graph for frame N: `FRAME_SYNC`, game tasks, `VIEW_BEGIN`, culling, `FRAME_KICK` | task nodes | workers |
+| `FRAME_KICK` calls the view commit (exe+19fc910: sorts and builds the draw lists per frame camera), then 3D view slot 1 (`VIEW_DETACH`, exe+19ff490) takes the frame's **view data** off the view and stores it at engine +0x118 | exe+b4040 | worker |
+| `FRAME_KICK` also starts the **next frame's** `PreUpdateTaskWorker` as a job (`PREUPDATE_KICK`, exe+e8ce0). So `TICK_FIXED_DT` for frame N+1 runs on a worker at the end of frame N, not inside frame N+1's graph | exe+b415b | worker |
+| Commit to next render (`COMMIT_NEXT`, exe+18c0770, from `CKatanaCommitToNextRenderTaskNode`): moves engine +0x118 to +0x120 (queued). It waits while the render side still holds an older queued packet | exe+ae350 | worker |
+| Engine main loop (exe+18bec30) calls the engine render (exe+18be7b0) in a loop while the update graph runs | `ENGINE_RENDER.call` | window thread |
+| Engine render: takes the queued packet (+0x120) as current (+0x128), then calls the render executor | exe+18be7b0 | window thread |
+| Render executor (`RENDER_EXEC`, exe+18d55b0): renderer slot 28 (begin, exe+dbb30), every render node in the list, slot 29 (`RENDER_END`), slot 30 (`PRESENT`) | exe+18d55b0 | window thread |
+
+Engine object (`[app+0x10]`, also `[[ctx+8]+0x10]` in task nodes): +0xe0 renderer, +0x110 render graph (node list at graph +0x20), +0x118 view data being filled, +0x120 view data queued, +0x128 view data being drawn, +0x198 and +0x199 frame id counters, +0x19e update frames per render (set by `FRAME_SETUP` to app +0x480 / app +0x488, at least 1).
+
+View data (the packet, one of 4 at 3D view +0x210, 0xe70 bytes each): +0x150 frame camera pointers, +0x254 frame id byte, +0x280 view settings, **+0x29c shader time, +0x2a0 time step**, +0xe60 mask.
+
+Render node entry (list at graph +0x20): +0x30 node object, +0x38 next entry. A node's Execute is vtable slot 1: `Execute(node, engine, frameId, viewData)`. The third argument is the frame id byte (engine +0x199), not a view index: `VIEWSETTING_RN` takes its camera slot from node +0x58c and renderer +0x5c4.
+
+### Question 1: draw the 3D view twice in one engine frame
+
+**Answer: call the render executor twice with the same view data.** `RENDER_EXEC` (exe+18d55b0) is a plain function: `(rcx = renderer, rdx = engine, r8 = node list, r9d = frame id, [rsp+0x20] = view data)`. Each call is one whole render frame (begin, all nodes, end, present) and nothing in it advances the game. Hook it (function start or its one call site), call the original, change the frame camera record at view data +0x150[0] to the other eye, call the original again. The packet stays alive until the next engine render call, so both calls see the same lists.
+
+Why this is expected to work:
+- The engine has this path itself. When no new packet is queued, the engine render keeps the current packet (same frame id) and would draw it again. It only skips because renderer slot 3 (exe+14273a0, `mov al,1; ret`) says "skip repeated frames" (`RENDER_SKIP.site`). So drawing one packet twice is something the engine was built to do.
+- Begin, end and present are exactly what a normal frame does, so command lists, descriptor heaps and the back buffer are handled as usual. The mod sees two presents per game tick and decides in its Present hook what reaches the window.
+- Culling and the draw lists are built once on the update side (with the widened frustum from `FRUSTUM_BUILD.call`), so both eyes draw the same objects. Render nodes copy the camera from view data +0x150[slot] every time they run (`CAM_COPY`), so a changed record is picked up by the second call.
+- The jitter step (exe+1bbbc40) is called from a culling function (exe+1b7d6d0), on the update side, once per packet. Both eyes get the same jitter.
+- The game update is not touched: one tick per two draws. Nothing can move between the eyes on the CPU side, and the frame limiter and `TICK_FIXED_DT` stay as they are: set the rate to the headset rate.
+
+What to check first (not proven, needs the game):
+1. **Zero-difference control:** call `RENDER_EXEC` twice with no camera change, with a non-temporal upscaler (Bilinear or FSR1), and compare the two pictures. Differences point at render nodes that keep state between draws.
+2. **Render nodes that step a simulation on the GPU** would step twice per tick: `CGrassVertexDisplacementRenderNode`, `CTree2WindRenderNode`, `CSimulationMeshUpdateRenderNode`, `CComputeSkinningRenderNode`, `CFluidRenderNode`, `CSnowDeformRenderNode`, `COldEffectRenderNode`. The time and step they get are in the packet (view data +0x29c, +0x2a0), so both draws see the same time. If something still runs at double speed or differs between eyes, set view data +0x2a0 to 0 before the second call. Which nodes read +0x2a0 was not traced.
+3. **History buffers:** anything temporal (DLSS, FSR2, XeSS, the engine's own reprojection, auto exposure) now sees left, right, left, right. A held second pass has the same problem. For DLSS see question 3.
+4. Renderer +0x680 is a render frame counter (plus 1 per draw) and the engine view setup (exe+198e740) increments a global counter at exe+414c2b8 per draw. If a pattern depends on them (dither, noise), the eyes get different patterns.
+5. The update side can run one frame ahead while the window thread draws. With two draws per packet the commit simply waits longer (`COMMIT_NEXT`), so the rate is set by the render side. Check game speed on the game's clock again.
+6. How the record must be changed for the second eye: the feasibility run moved the eye through the source camera before `FRAMECAM_CTOR`. Here the record already exists, so write eye and target (+0x10, +0x20), run `CAM_UPDATE(record, 1, 0)` on it (or write +0x40, +0x80, +0x100 directly), and leave the frustum at +0x25d0 alone. The view commit (exe+19fc910) has already used the record to build draw lists, so changes after it reach drawing only, which is what is wanted.
+
+Other ways, not recommended: making renderer slot 3 return 0 and calling the engine render (exe+18be7b0) a second time works only if no new packet arrived in between, otherwise the second eye is a newer tick. Running `FRAME_KICK` or the view commit twice is not needed and would rebuild the draw lists. The slot-list nodes (exe+198d340, exe+198d940) are engine node types the game's graph does not use; the graph is data (render graph at engine +0x110), not code, so adding them would mean editing the loaded graph.
+
+### Question 2: the second clock (cloth, wind, grass)
+
+**Answer: the engine has its own step, and the probe's freeze did not reach it.** Chain, all proven statically:
+
+1. `FRAME_SETUP` (exe+e6170, from `FRAME_SYNC`) reads app +0x490 (or 0 when the app pause bit is set) and stores it in a frame parameter block inside the 3D view: **3D view +0x51ec** (block at view +0x51b0, step at block +0x3c; the block is valid when bit 2 of view +0x4ed4 is set). The rate goes to view +0x5208.
+2. The engine frame sync (exe+1956a70), called right after it on the same thread, takes that value as the engine step (`ENGINE_DT.params`), stores it at timer +0x18, and zeroes it if bit 3 of the view settings object (3D view +0x3fc0) +0x18 is set.
+3. `VIEW_CLOCK.store`: 3D view +0x4f00 = old time, **+0x4efc = time + step** (wraps), **+0x4f04 = step**, +0x4f08 = 1.0. The engine's own names for these look like "NextBeginRegisterLightShaderTime" and "OneCycleDeltaTime" (strings in the 3D view type info function exe+c0610; which name belongs to which field is assumed).
+4. `VIEW_BEGIN` copies time and step into the packet (`VIEWDATA_CLOCK`, view data +0x29c and +0x2a0) and passes the step to the camera object's updates. The renderer reads the packet's time at the end of each draw (renderer +0x684). This is the time the shaders and the render-side simulations see.
+
+Why the freeze missed it: the probe zeroed app +0x490 after `PreUpdateTaskWorker`. But that worker is started as a job by the previous frame's `FRAME_KICK` (`PREUPDATE_KICK`) and rewrites app +0x490 = 1 / rate every frame, while `FRAME_SETUP` reads app +0x490 on another worker at the start of the frame. Which one comes first is a race, so the engine step can stay 1 / rate (assumed from the order of the code, not measured: log 3D view +0x4f04 to confirm).
+
+**To hold the engine clock on a frame:** hook `FRAME_SYNC.call` (the call to exe+e6170, `r9` = 3D view), and after it returns write 0.0 to 3D view +0x51ec. The engine sync that follows on the same thread reads it. For a zero-difference control this gives a world that truly stands still.
+
+Not traced: the exact function that steps the banner cloth (`ktgl::CCloth2Object` and friends) and which value it takes. It is expected to be on the engine step because it kept moving with the game step at 0. If the banner still moves with 3D view +0x4f04 reading 0, the next candidates are the readers of the engine timer +0x18 (exe+19b63f0, called from the sync with the step) and the rate passed to exe+1961cd0. Send that back with the log.
+
+With the render-twice route (question 1) this clock needs no handling for stereo: one tick, one packet, one time value for both eyes.
+
+### Question 3: the previous-frame camera
+
+**The lead in the first map was wrong.** The second `call [..+0x420]` in `VIEW_BEGIN` (exe+19f9816, into `[rbp+0x26f0]`) is not the previous frame's camera. It fills a camera-shaped record from a second object (the post effect side), and exe+1a03370 copies only that record's fields from +0x170 up into the frame's source camera: post effect parameters (the block `OPT_EFFECTS.frame` zeroes fields in, for example +0x1118 and +0x156c). It reads no view or projection matrix from it. `FRAMECAM_CTOR` also stores no previous matrix in the frame camera record. So **the record carries no previous view-projection**, and there is nothing to move there.
+
+Where the previous camera is kept, proven for DLSS: the Streamline wrapper keeps it itself. Renderer slot 66 (exe+dc0e0, calls exe+140d2f0):
+- copies the frame camera in slot `[exe+4146330]` (`SL_CAMERA.slot`) from the packet,
+- **shifts the current view matrix exe+41394b0 to the previous view exe+41394f0, then stores the record's view (+0x80) as current** (`SL_CAMERA.view`),
+- **shifts the current projection exe+4139530 to the previous projection exe+4139570, then builds a new current projection itself** from the record's FOV (+0x148), aspect (+0x14c) and near (+0x140) (`SL_CAMERA.proj`). It does not read the record's projection matrix (+0xc0),
+- builds the constants for `slSetConstants` from these (the block is kept at wrapper +0xb8, 0x1c8 bytes, and sent in `SL_SET_CONSTANTS`).
+
+For DLSS in both eyes this means:
+- "Previous" is simply the last draw. With two draws per tick the right eye's previous would be the left eye. Keep a copy of exe+41394b0 and exe+4139530 per eye after each draw, and write that eye's copy back before its next draw (before slot 66 shifts them).
+- An off-centre (asymmetric) eye projection never reaches DLSS this way, because the wrapper rebuilds a symmetric one. Either keep the eyes symmetric and parallel (shift only), or rewrite the constants at `slSetConstants` (function pointer at wrapper +0x550).
+- Each eye needs its own DLSS history. Not mapped.
+
+**Not found:** where the game's own velocity pass (the motion vectors it draws, used by motion blur and as DLSS input) gets its previous view-projection. It is not in the frame camera record, so it is kept on the render side like the wrapper's copy, which again would mean "previous = last draw" (assumed). With motion blur off (Phase 1) only temporal upscalers read it. Find it at run time when DLSS per eye is built: after a draw, search the renderer object (`[engine+0xe0]`) and the shader constant blocks for the 16 floats of that draw's world-to-clip (+0x100).
+
+### New signatures
+
+| Name | What it is | Address | Signature | Proven or assumed |
+|---|---|---|---|---|
+| `RENDER_EXEC.call` | **The hook for a same-frame second view.** Call of the render executor from the engine render. Arguments above | match exe+18be933; call at match+0x11 goes to exe+18d55b0 | `45 8B CD 4C 89 7C 24 20 4D 8B C4 48 8B D3 48 8B CF E8` | Proven statically: one caller. That a second call draws cleanly is **assumed** |
+| `RENDER_EXEC.body` | Second signature inside the executor | match exe+18d5667; function start exe+18d55b0 (match minus 0xb7) | `41 0F B7 86 ?? ?? ?? ?? 48 89 AC 24 ?? ?? ?? ?? 4C 89 BC 24` | Proven: same function |
+| `RENDER_NODE_RUN.call` | Inside the executor: runs one render node entry (exe+18d5ae0, `rcx` = entry, then the same three arguments as Execute). A hook here can skip or repeat single nodes | match exe+18d57b0; call at match+0xc goes to exe+18d5ae0 | `4D 8B CD 45 8B C4 49 8B D6 48 8B CB E8` | Proven statically |
+| `ENGINE_RENDER.call` | Engine main loop calls the engine render (exe+18be7b0, `rcx` = engine) | match exe+18bf02d; call at match+0x3 goes to exe+18be7b0 | `49 8B CE E8 ?? ?? ?? ?? 84 C0 49 8B CF 49 8B 07` | Proven statically. Thread taken from the probe's run (view setting node and Present on the window thread) |
+| `RENDER_SKIP.site` | In the engine render: with no new packet, `call [renderer vtable+0x18]` (slot 3) and return without drawing when it says 1 | match exe+18be8ce | `48 8B 17 48 8B CF FF 52 18 84 C0 74 1D 32 C0` | Proven statically |
+| `VIEW_DETACH.body` | 3D view vtable slot 1 (vtable exe+293d898, no RTTI): returns the frame's view data and clears 3D view +0x3ca0 | match exe+19ff4b7; function start exe+19ff490 (match minus 0x27) | `45 88 8E ?? ?? ?? ?? 48 8B A9 ?? ?? ?? ?? 48 85 ED 0F 84 ?? ?? ?? ?? 48 8B 6D 20` | Proven statically |
+| `COMMIT_NEXT.body` | Commit to next render: the packet queue hand-over | match exe+18c0901; function start exe+18c0770 (match minus 0x191) | `48 8D 9F ?? ?? ?? ?? BA ?? ?? ?? ?? 48 8B CB 4D 8B E6 E8 ?? ?? ?? ?? 44 0F B6 97` | Queue fields proven statically. The wait conditions were read only in outline |
+| `PREUPDATE_KICK.call` | `FRAME_KICK` starts the next frame's `PreUpdateTaskWorker` job (exe+e8ce0) | match exe+b414d; call at match+0xe goes to exe+e8ce0 | `33 C0 49 8B D6 86 85 ?? ?? ?? ?? 48 8B CD E8 ?? ?? ?? ?? 49 8B 46 08` | Proven: the job is queued here. That it races `FRAME_SETUP` is **assumed** |
+| `ENGINE_DT.params` | Engine frame sync: `movss xmm1, [params+0x3c]`, the engine step taken from the frame parameter block | match exe+1956fe1 | `F3 0F 10 48 3C 8B 9C 24 ?? ?? ?? ?? F3 41 0F 11 4C 24 18` | Proven statically |
+| `VIEW_CLOCK.store` | Engine frame sync: writes 3D view +0x4f00, +0x4efc, +0x4f04, +0x4f08 | match exe+1957069 | `8B 81 ?? ?? ?? ?? 4C 8B C5 89 81 ?? ?? ?? ?? 33 D2 F3 0F 11 81` | Proven statically |
+| `VIEWDATA_CLOCK.body` | Start of `VIEW_BEGIN` (exe+19f8aa0): picks a free view data block and writes its time (+0x29c) and step (+0x2a0) | match exe+19f8c7a; function start exe+19f8aa0 (match minus 0x1da) | `F3 0F 10 84 24 ?? ?? ?? ?? 33 C0 F3 0F 10 8C 24` | Proven statically |
+| `SL_CAMERA.slot` | DLSS wrapper camera step (exe+140d2f0): the camera slot it reads | match exe+140d495; disp32 at match+0x2 resolves to exe+4146330 | `8B 05 ?? ?? ?? ?? 83 F8 20 73 16 49 8B 94 C0 ?? ?? ?? ?? 48 85 D2` | Proven statically |
+| `SL_CAMERA.view` | Same function: current view matrix global. The previous view is this address +0x40 | match exe+140d4b6; disp32 at match+0x3 resolves to exe+41394b0 | `0F 28 05 ?? ?? ?? ?? 0F 29 05 ?? ?? ?? ?? 0F 28 0D ?? ?? ?? ?? 0F 29 0D ?? ?? ?? ?? 0F 28 05 ?? ?? ?? ?? 0F 29 05 ?? ?? ?? ?? 0F 28 0D ?? ?? ?? ?? 0F 29 0D ?? ?? ?? ?? 0F 28 85` | Proven statically |
+| `SL_CAMERA.proj` | Same function: current projection global. The previous projection is this address +0x40 | match exe+140d53e; disp32 at match+0x3 resolves to exe+4139530 | `0F 28 05 ?? ?? ?? ?? 0F 29 05 ?? ?? ?? ?? 0F 28 0D ?? ?? ?? ?? 0F 29 0D ?? ?? ?? ?? 0F 28 05 ?? ?? ?? ?? 0F 29 05 ?? ?? ?? ?? 0F 28 0D ?? ?? ?? ?? 0F 29 0D ?? ?? ?? ?? F3 0F 10 85` | Proven statically. Which sl::Constants field each product lands in was **not read** |
+
+New RTTI rows in sigcheck: `CDX12KatanaRenderer` slot 3 (exe+14273a0, skip repeated frames), slot 28 (exe+dbb30, begin), slot 66 (exe+dc0e0, DLSS camera step).
 
 ## Checking the signatures
 
@@ -226,4 +328,4 @@ On RigB:
 py -3.12 C:\VRLab\games\WoLongVR\tools\sigcheck.py
 ```
 
-It scans the analysis copy in `re\` by default (pass another path as the first argument), every executable section by its flags, and prints the match count per signature. Expected last line: `RESULT: 55 of 55 rows pass (every signature matches exactly once)`. Pointing it at the Steam exe gives 0 matches, because `.text` is encrypted there. After a game patch: make a new analysis copy with Steamless, run the check, and send any row that is not 1 back to Fable.
+It scans the analysis copy in `re\` by default (pass another path as the first argument), every executable section by its flags, and prints the match count per signature. Expected last line: `RESULT: 72 of 72 rows pass (every signature matches exactly once)`. Pointing it at the Steam exe gives 0 matches, because `.text` is encrypted there. After a game patch: make a new analysis copy with Steamless, run the check, and send any row that is not 1 back to Fable.
