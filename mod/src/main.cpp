@@ -158,6 +158,7 @@ static std::atomic<DWORD> g_tidTick{0}, g_tidCtor{0}, g_tidVsrn{0}, g_tidPresent
 // Each game tick is drawn twice: an engine frame for the left eye with the game step doubled, then one for the right eye
 // with the step 0, so both eyes show the same tick. The views are taken once per pair, at the left frame's tick.
 static int Ini(const wchar_t* key, int def);
+static void LogGameSet();
 static std::atomic<bool> g_vrOn{false};          // XR running and eyes being drawn
 static bool g_stereoIni = true;
 static wxr::Views g_pairViews;                   // tick thread
@@ -265,6 +266,9 @@ static void CullCamera(uint8_t* c, const wxr::Views& v) {
 }
 
 #include "menu.inc"
+#include "gpu.inc"
+static uint8_t* g_presentDev = nullptr;  // CDX12GraphicsDevice seen at Present (+0x28f0 queue)
+static ID3D12CommandQueue* GameQueue() { return g_presentDev ? *(ID3D12CommandQueue**)(g_presentDev + 0x28f0) : nullptr; }
 
 // ---------------------------------------------------------------- eye size (Fable's third pass)
 // Every size in the game is a resolution table entry looked up by an id byte: render size (exe+4141ecc), output and back
@@ -512,13 +516,13 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
         uint8_t* r0 = *(uint8_t**)(vd + 0x150);
         alignas(16) uint8_t keep[0x170];
         memcpy(keep, r0, sizeof keep);
-        o_exec(renderer, engine, list, frameId, vd);
+        (gpu::Begin(GameQueue()), o_exec(renderer, engine, list, frameId, vd));
         MoveSideways(r0, tw, true);
-        uint64_t rr = o_exec(renderer, engine, list, frameId, vd);
+        uint64_t rr = (gpu::Begin(GameQueue()), o_exec(renderer, engine, list, frameId, vd));
         memcpy(r0, keep, sizeof keep);
         return rr;
     }
-    if (!have) { if (rec) c_execNoRec++; g_drawEye = -1; return o_exec(renderer, engine, list, frameId, vd); }
+    if (!have) { if (rec) c_execNoRec++; g_drawEye = -1; return (gpu::Begin(GameQueue()), o_exec(renderer, engine, list, frameId, vd)); }
     alignas(16) uint8_t save[0x170];
     memcpy(save, rec, sizeof save);
     uint64_t ret = 0;
@@ -527,7 +531,7 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
     bool uiDraw = split && g_finalLayout >= 0;
     if (uiDraw) {  // UI first, on the game's own camera
         g_uiPhase = 2; g_drawEye = 2; g_drawViews = v; g_nodeIdx = 0;
-        o_exec(renderer, engine, list, frameId, vd);
+        (gpu::Begin(GameQueue()), o_exec(renderer, engine, list, frameId, vd));
     }
     for (int eye = 0; eye < 2; eye++) {
         memcpy(rec, save, sizeof save);
@@ -535,7 +539,7 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
         g_drawEye = eye; g_drawViews = v; g_uiPhase = uiDraw ? 1 : 0;
         g_nodeIdx = 0;
         g_tracing = split && eye == 1; g_traceN = 0;  // the right eye draw is traced (its layout run is skipped once a list exists)
-        ret = o_exec(renderer, engine, list, frameId, vd);
+        ret = (gpu::Begin(GameQueue()), o_exec(renderer, engine, list, frameId, vd));
         if (g_tracing) {
             g_tracing = false;
             bool same = (int)g_keepShape.size() == g_traceN;
@@ -619,6 +623,7 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
     float mul = 1.f;
     wxr::Views v;
     bool vr = wxr::GetState() == wxr::Running && wxr::GetViews(&v) && g_stereoIni;
+    if (vr && !g_vrOn) LogGameSet();
     if (vr && !g_vrOn) Log("VR eyes on: %s, headset period %.2f ms", g_mode == 1 ? "render twice" : "held second pass", v.periodSec * 1000);
     if (!vr && g_vrOn) Log("VR eyes off");
     g_vrOn = vr;
@@ -669,6 +674,8 @@ static double g_maxGap = 0;
 static LARGE_INTEGER g_lastPresent{};
 static void __fastcall StatsMaybe();
 static void* __fastcall H_present(uint8_t* dev, void* a2, void* a3, void* a4) {
+    g_presentDev = dev;
+    if (dev) gpu::End(*(ID3D12CommandQueue**)(dev + 0x28f0), g_drawEye >= 0 && g_drawEye <= 2 ? g_drawEye : 3);
     int eyeNow = g_mode == 1 ? g_drawEye : g_renderEye;
     const wxr::Views& viewsNow = g_mode == 1 ? g_drawViews : g_renderViews;
     if (g_vrOn && eyeNow >= 0 && dev) {
@@ -738,6 +745,7 @@ static void __fastcall StatsMaybe() {
         g_tidTick.load(), g_tidCtor.load(), g_tidVsrn.load(), g_tidPresent.load());
     wxr::Stats xs;
     wxr::TakeStats(&xs);
+    { char gl[200]; gpu::TakeLine(gl, sizeof gl); if (gl[0]) Log("GPU per draw, average/max:%s", gl); }
     Log("EXEC calls %llu without views %llu | UI skipped %llu drawn %llu nodes skipped %llu", (unsigned long long)c_exec.exchange(0), (unsigned long long)c_execNoRec.exchange(0),
         (unsigned long long)c_uiSkipped.exchange(0), (unsigned long long)c_uiDrawn.exchange(0), (unsigned long long)c_nodesSkipped.exchange(0));
     Log("XRSTAT state %d hz %d eyes matched %llu unmatched %llu submitted %llu | eyes in %u pairs %u skipped busy %u no slot %u | xr frames %u no new %u layers %u | wait %.2f/%.2f ms end %.2f/%.2f ms submit max %.2f ms | image %dx%d format %d",
@@ -1047,6 +1055,48 @@ static LONG CALLBACK ExHandler(EXCEPTION_POINTERS* e) {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
+// VR baseline on first run (STANDARDS "Phase 1": VSync off, the VR-unfriendly effects off, set by the mod itself):
+// before the game reads Documents\KoeiTecmo\Wolong\Savedata\graphics_option.json, the mod writes Custom (the Standard
+// preset overrides single effect keys), VSync off and AO, SSR, motion blur, chromatic aberration, film grain, depth of
+// field and lens flare off (Steve, 2026-11-20). Once only (ini [Settings] BaselineDone); players may turn them back on.
+// A copy of the file as it was is kept next to it. Bloom has no option (not handled yet).
+static void VrBaseline() {
+    if (GetPrivateProfileIntW(L"Settings", L"BaselineDone", 0, (g_dir + L"\\WoLongVR.ini").c_str())) return;
+    wchar_t docs[MAX_PATH];
+    if (!GetEnvironmentVariableW(L"USERPROFILE", docs, MAX_PATH)) return;
+    std::wstring path = std::wstring(docs) + L"\\Documents\\KoeiTecmo\\Wolong\\Savedata\\graphics_option.json";
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, path.c_str(), L"rb") || !f) { Log("BASELINE no graphics_option.json yet (first start of the game): next launch"); return; }
+    std::string t; char b[4096]; size_t n;
+    while ((n = fread(b, 1, sizeof b, f)) > 0) t.append(b, n);
+    fclose(f);
+    std::string orig = t;
+    auto set = [&](const char* key, const char* val) {
+        std::string k = std::string("\"") + key + "\":\"";
+        size_t a = t.find(k);
+        if (a == std::string::npos) return;
+        size_t e = t.find('"', a + k.size());
+        if (e == std::string::npos) return;
+        t.replace(a + k.size(), e - (a + k.size()), val);
+    };
+    set("config_type", "CUSTOM"); set("vsync", "OFF");
+    set("display_mode", "WINDOW");  // Fullscreen minimises on focus loss (hook map); the eye size was proven in Window mode
+    for (const char* k : {"ambient_occlusion", "screen_space_reflection", "motion_blur", "chromatic_aberration", "film_grain", "dof", "lens_flare"}) set(k, "OFF");
+    std::wstring bak = path + L".wolongvr_backup";
+    if (GetFileAttributesW(bak.c_str()) == INVALID_FILE_ATTRIBUTES) CopyFileW(path.c_str(), bak.c_str(), TRUE);
+    if (_wfopen_s(&f, path.c_str(), L"wb") || !f) { Log("BASELINE could not write graphics_option.json"); return; }
+    fwrite(t.data(), 1, t.size(), f);
+    fclose(f);
+    WritePrivateProfileStringW(L"Settings", L"BaselineDone", L"1", (g_dir + L"\\WoLongVR.ini").c_str());
+    Log("BASELINE VR settings written to graphics_option.json (Custom, Window mode, VSync off, AO, SSR, motion blur, chromatic aberration, film grain, DOF, lens flare off); old file kept as .wolongvr_backup");
+}
+static void LogGameSet() {
+    auto opt = [](size_t rva) { return *(int*)(g_base + rva); };
+    Log("GAMESET display %d resolution %d vsync %d(0 on) fps %u upscaler %d dlss mode %d AO %d SSR %d MB %d CA %d FG %d DOF %d LF %d (effects: 0 on, 1 off)",
+        opt(0x4141ed0), opt(0x4141f4c), opt(0x4141f50), (unsigned)g_base[0x4141ed8], opt(0x4141f90), opt(0x4141fa8), opt(0x4141f68), opt(0x4141f64), opt(0x4141f6c),
+        opt(0x4141f70), opt(0x4141f74), opt(0x4141f78), opt(0x4141f7c));
+}
+
 BOOL APIENTRY DllMain(HMODULE mod, DWORD reason, LPVOID) {
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
     DisableThreadLibraryCalls(mod);
@@ -1059,6 +1109,7 @@ BOOL APIENTRY DllMain(HMODULE mod, DWORD reason, LPVOID) {
     g_base = (uint8_t*)GetModuleHandleW(nullptr);
     g_log = _wfsopen((g_dir + L"\\WoLongVR.log").c_str(), L"w", _SH_DENYWR);  // others may read it while the game runs
     AddVectoredExceptionHandler(1, ExHandler);
+    if (GetPrivateProfileIntW(L"Probe", L"VR", 1, (g_dir + L"\WoLongVR.ini").c_str())) VrBaseline();
     bool ok = ProxyLoad(g_dir);
     Log("WoLongVR %s, exe %ls, real xinput %ls (%s)", kVersion, exe, ProxyRealPath(), ok ? "loaded" : "FAILED");
     CreateThread(nullptr, 0, [](void*) -> DWORD { InitThread(); return 0; }, nullptr, 0, nullptr);
