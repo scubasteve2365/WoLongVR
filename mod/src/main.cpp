@@ -710,6 +710,29 @@ static int Ini(const wchar_t* key, int def) {
     return GetPrivateProfileIntW(L"Probe", key, def, (g_dir + L"\\WoLongVR.ini").c_str());
 }
 static uint8_t* g_ctorCallSite = nullptr;
+// Eye size (lab test): the game renders at its chosen resolution, so the 3440x1440 entry of its resolution table
+// (exe 1.0.26.0: table exe+2f6f7a0, entry 3, the one WoLongFix also rewrites) becomes the eye size and is marked
+// available (exe+30b46b8 + id). The game then needs that resolution chosen in Window mode.
+static std::atomic<int> g_eyeW{0}, g_eyeH{0};
+static void EnforceEyeSize() {
+    for (int i = 0; i < 3000; i++) {  // 60 s: the game fills the table at start
+        int w = g_eyeW, h = g_eyeH;
+        if (w > 0 && h > 0) {
+            uint8_t* e = g_base + 0x2f6f7a0 + 3 * 0x1c;
+            if (*(uint32_t*)(e + 4) == 3) {
+                if (*(int*)(e + 8) != w || *(int*)(e + 0xc) != h) {
+                    DWORD old;
+                    VirtualProtect(e, 0x1c, PAGE_READWRITE, &old);
+                    Log("EYESIZE resolution entry 3 %dx%d -> %dx%d", *(int*)(e + 8), *(int*)(e + 0xc), w, h);
+                    *(int*)(e + 8) = w; *(int*)(e + 0xc) = h;
+                }
+                uint8_t* av = g_base + 0x30b46b8 + 3;
+                if (*av != 1) { DWORD old; VirtualProtect(av, 1, PAGE_READWRITE, &old); *av = 1; }
+            }
+        }
+        Sleep(20);
+    }
+}
 static void InitThread() {
     // SteamStub decrypts .text after the loader has run us: wait until the code is readable.
     const char* probe = "0F 28 44 24 20 4C 8D B3 ?? ?? ?? ?? 0F 28 4C 24 30";  // FRAMECAM_CTOR.body
@@ -777,6 +800,8 @@ static void InitThread() {
     Log("SLOTLIST table exe+2763f70: %u %u", *(uint32_t*)(g_base + 0x2763f70), *(uint32_t*)(g_base + 0x2763f74));
     std::thread(CommandThread).detach();
     g_stereoIni = Ini(L"Stereo", 1) != 0;
+    g_eyeW = Ini(L"EyeW", 0); g_eyeH = Ini(L"EyeH", 0);
+    if (g_eyeW > 0) { Log("EYESIZE lab test %dx%d", g_eyeW.load(), g_eyeH.load()); std::thread(EnforceEyeSize).detach(); }
     LoadSettings();
     HookKeyboard();
     if (Ini(L"VR", 1)) {
