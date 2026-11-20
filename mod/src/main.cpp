@@ -534,6 +534,14 @@ static void Command(const std::string& line) {
     else if (c == "freeze") g_freeze = a != 0;
     else if (c == "seq") g_seq = a;
     else if (c == "recenter") wxr::Recenter();
+    else if (c == "restable") {  // lab: the resolution table (exe 1.0.26.0, address from the hook map) and the per-id availability bytes
+        for (int i = 0; i < 15; i++) {
+            const uint8_t* e = g_base + 0x2f6f7a0 + i * 0x1c;
+            char hx[3 * 0x1c + 1] = {};
+            for (int k = 0; k < 0x1c; k++) sprintf_s(hx + 3 * k, 4, "%02x ", e[k]);
+            Log("RESTABLE %2d %s avail[id %u]=%u", i, hx, e[4], g_base[0x30b46b8 + e[4]]);
+        }
+    }
     else if (c == "stats") g_statsMs = (int)(a * 1000);
     else if (c == "slot") { g_slotOff = b; g_slot = (int)a; }
     else if (c == "rate" && app) { *(int*)(app + 0x484) = (int)a; *(int*)(app + 0x48c) = (int)a; }
