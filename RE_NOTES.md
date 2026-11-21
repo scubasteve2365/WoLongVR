@@ -157,3 +157,14 @@ Log `C:\VRLab\evidence\WoLongVR\2026-11-20\riga_20261120_143240_WoLongVR.log`, f
 - RigB at 4200x3652 per eye, 72 Hz null, DLSS Balanced: 60 pairs a second, GPU about 9.3 + 7.1 ms. Stereo by script vertical -0.066 px, near -45 px, far -6 px.
 - Build 2 handed to RigA 2026-11-21 (xinput1_4.dll sha256 e03c9c97...4c6f, plus WoLongVR.ini with EyeW 3628, EyeH 3156 from Steve's build 1 log and BaselineDone=1).
 - Lab probe (`events 1`): hooks on ID3D12GraphicsCommandList::BeginEvent (slot 57) and SetMarker (56), installed from a list made on the game's device: no labels at all in gameplay. The engine does not mark its passes in D3D12; that route to the UI pass is closed.
+
+## 2026-11-21 (RigB): build 3, HUD on its own panel
+Exe 1.0.26.0, sha256 43600c45...6fbb. Hook map fifth pass (device command stream, callback opcode 0x71).
+- Right before the final layout node of each eye draw (CStaticScreenLayoutRenderNode after CHdrOutputRenderNode), the mod writes 0x5d + 0x71 (fn, arg) into the stream at device +0x25d0 (end +0x25c8, needs 256 bytes free). On the command thread the callback gets {list, ctx}; target = [ctx+0x18] + [ctx+0x24]*0x268, +0x10 tex, tex+0x10 ID3D12Resource, tex+0x18 pointer to its state dword. Verified live: 1440 callbacks per 5 s at 72 Hz, 0 failed.
+- Callback 1 copies the 3D picture to the mod's texture and clears the target with the mod's own RTV (the engine RT_CLEAR from the node hook broke DLSS: null call crash). The UI then draws alone. Callback 2 (arg | 0x100, after the node) copies the UI out (left eye only) and puts the 3D picture back, so the rest of the frame is normal.
+- The engine's UI leaves alpha 0: HUD coverage is taken from the brightest channel (premultiplied). Verified in dumps `evidence\WoLongVR\2026-11-21\hq1_*.jpg`: eyes clean, HUD alone.
+- Eye copies must be made at IDXGISwapChain::Present (vt 8): at the game's present function entry they were one tick late (that function executes the frame's commands itself).
+- Split on from the first frames crashed at about 5 s in both picture modes (nvwgf2umx.dll on the XR thread, then WoLong.exe+162fd62). Turned on later it runs fine. Now armed after 600 presents and 120 draws in a row with a 3D camera (about 13 s); before that the HUD is in the eyes. Cause not found; the clear also now skips targets without ALLOW_RENDER_TARGET.
+- AFTER_NODE hook installed only for the old UI-only draw (HudSplit), not needed for the panel.
+- 4 launches stable (3 Auto = Panel/quad, 1 Steady), stereo vertical 0.017 px. xinput1_4.dll sha256 7e993b5451386ac48cee22cffe1598dcf9c3824c7722d17193d327e24fd14af7, commit bc7ea55.
+- Hand-off to RigA failed: `\STEVE-OFFICE\VRDrop` not reachable (RigA off or offline), 2026-11-21.
