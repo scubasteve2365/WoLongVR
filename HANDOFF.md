@@ -1,11 +1,11 @@
 # Wo Long VR: handoff
 
-Updated 2026-11-21. Phase 1. Build 3 ready (xinput1_4.dll sha256 7e993b5451386ac48cee22cffe1598dcf9c3824c7722d17193d327e24fd14af7, commit bc7ea55), NOT yet on RigA: the drop share was unreachable. Build 2 is on RigA. Read `HOOK_MAP.md`, then `RE_NOTES.md`.
+Updated 2026-11-21. Phase 1. Build 3 ready (xinput1_4.dll sha256 98243b6962999c75171c06bfcf34d6cdb2d51fdd302d2fbb2b84d204ba64feff), NOT yet on RigA: the drop share was unreachable. Build 2 is on RigA. Read `HOOK_MAP.md`, then `RE_NOTES.md`.
 
 ## Where things stand
 - Render twice (one tick drawn once per eye) runs at the headset rate, speed 1.000, stereo by script OK. Eye size written at start from WoLongVR.ini (EyeW/EyeH).
 - Build 3: HUD on its own panel (quad on SteamVR, projection on Virtual Desktop), fixed in the room or following the head per menu. Split starts about 13 s after launch (earlier crashed); before that the HUD is in the eyes. 4 launches stable on RigB.
-- Steve on build 1/2: loading too slow (black screen and into the world), HUD in eyes bad (now fixed by build 3), about 60 fps at 3628x3156 DLSS Quality.
+- Black headset for the first 25 s (builds 1 and 2) fixed in build 3: picture from about 5 s. Steve on build 1/2: loading too slow (black screen and into the world), HUD in eyes bad (now fixed by build 3), about 60 fps at 3628x3156 DLSS Quality.
 - Steve's decisions: render twice, DOF, lens flare, camera shake off, no firewall rule, square eyes (16:9 only as a switch), HUD idle-hide may be disabled.
 
 ## Open questions
