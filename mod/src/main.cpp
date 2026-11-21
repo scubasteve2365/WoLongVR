@@ -14,6 +14,7 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <psapi.h>
+#include <intrin.h>
 #include <atomic>
 #include <cmath>
 #include <cstdarg>
@@ -34,7 +35,7 @@
 #include <d3d12.h>
 #include <dxgi1_4.h>
 
-static const char* kVersion = "build 1";
+static const char* kVersion = "build 2";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -327,7 +328,15 @@ static int g_clientSize = 1;
 static BOOL WINAPI H_getClientRect(HWND h, LPRECT r) {
     BOOL ok = o_getClientRect(h, r);
     uint8_t* app = App();
-    if (ok && r && g_clientSize && g_vrOn && g_eyeTargetW > 0 && app && h == *(HWND*)(app + 0x918)) {
+    {   // lab: which game functions ask (first 40 distinct callers)
+        static void* seen[40]; static int ns = 0;
+        void* ra = _ReturnAddress();
+        bool known = false; for (int i = 0; i < ns; i++) if (seen[i] == ra) known = true;
+        if (!known && ns < 40) { seen[ns++] = ra; HMODULE mm = nullptr;
+            GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)ra, &mm);
+            Log("CLIENTRECT caller %s+%zx for %s window", mm == (HMODULE)g_base ? "exe" : "other", (size_t)((uint8_t*)ra - (uint8_t*)mm), app && h == *(HWND*)(app + 0x918) ? "the game" : "another"); }
+    }
+    if (ok && r && g_clientSize == 1 && g_vrOn && g_eyeTargetW > 0 && app && h == *(HWND*)(app + 0x918)) {
         static int told = 0;
         if (told++ < 3) Log("RENDERSIZE game window client %ldx%ld reported as %dx%d", r->right - r->left, r->bottom - r->top, g_eyeTargetW, g_eyeTargetH);
         r->left = r->top = 0; r->right = g_eyeTargetW; r->bottom = g_eyeTargetH;
@@ -336,10 +345,49 @@ static BOOL WINAPI H_getClientRect(HWND h, LPRECT r) {
 }
 
 static std::atomic<uint64_t> g_presentsTotal{0};
+static std::atomic<int> g_steady3d{0};  // draws in a row with a 3D camera (0 on loading screens)
+// The device reset runs inside the renderer's begin, i.e. inside RENDER_EXEC: a second draw of the same packet right
+// after a reset crashed in the reset path (ntdll, exe+18ceec4 <- 162a8d2 <- 162084b, RigB 2026-11-21). Around a reset
+// the mod draws once per tick.
+static std::atomic<int> g_singleDraws{0};
+// Eye size at start, no reset: the eye size of the last run is kept in the ini ([Settings] EyeW, EyeH). When the game
+// turns its resolution option into ids at start (the id setter exe+7e7e30, from the option load), the mod writes that
+// size into entry id 1 and points the ids at it, so the game creates its device at the eye size. A re-apply (device
+// reset) is then only needed on the first run or when the size changed; resets in a running game crashed now and then.
+using IdSetterFn = uint64_t(__fastcall*)(uint64_t);
+static IdSetterFn o_idSetter;
+static int g_startW = 0, g_startH = 0;
+static bool WriteEyeEntry(int w, int h) {
+    if (!g_resTable || !g_resIdRender || w <= 0 || h <= 0) return false;
+    uint8_t* e = nullptr;
+    for (int i = 0; i < 15; i++) if (g_resTable[i * 0x1c + 4] == 1) { e = g_resTable + i * 0x1c; break; }
+    if (!e) return false;
+    DWORD old; VirtualProtect(e, 0x1c, PAGE_READWRITE, &old);
+    *(int*)(e + 8) = w; *(int*)(e + 0xc) = h; e[0x10] = 1;
+    uint8_t* ids = g_resIdRender;
+    ids[0] = 1; ids[1] = 1; if (g_eyeSizeWindowId) ids[2] = 1;
+    *(int*)(ids - 8) = w; *(int*)(ids - 4) = h;
+    return true;
+}
+static uint64_t __fastcall H_idSetter(uint64_t flag) {
+    uint64_t r = o_idSetter(flag);
+    if (g_eyeSizeMode && g_startW > 0 && WriteEyeEntry(g_startW, g_startH))
+        Log("RENDERSIZE the game set its resolution ids: eye size of the last run %dx%d written before the device is made", g_startW, g_startH);
+    return r;
+}
+
 static void ApplyEyeSize(uint8_t* app) {
     if (!g_eyeSizeMode || !g_resTable || !g_resIdRender || !app) return;
     // Not while the game is still starting: a re-apply 0.6 s into the first frames crashed in ntdll (RigB, 2026-11-20).
-    if (g_presentsTotal < 600 || GetTickCount64() - g_t0 < 30000) return;  // and not in the first 30 s (a re-apply at 8 s, title loading, crashed too)
+    // Only while a 3D scene has been drawn steadily for a while (300 draws): re-applies during loading (0.6 s, 8 s and
+    // 30 s into a launch, while a save or the title was loading) crashed in ntdll (RigB, 2026-11-20).
+    // Successful re-applies (RigB, 2026-11-21) all came at about 23 s or later with a steady 3D scene; at 10 to 14 s on
+    // the title it crashed every time, so both conditions are required.
+    bool alreadyThere = false;
+    if (g_resIdRender && g_resIdRender[0] == 1 && g_resIdRender[1] == 1 && g_eyeTargetW > 0) {
+        for (int i = 0; i < 15; i++) if (g_resTable[i * 0x1c + 4] == 1 && *(int*)(g_resTable + i * 0x1c + 8) == g_eyeTargetW && *(int*)(g_resTable + i * 0x1c + 0xc) == g_eyeTargetH) alreadyThere = true;
+    }
+    if (!alreadyThere && (g_presentsTotal < 600 || g_steady3d < 300 || GetTickCount64() - g_t0 < 25000)) return;
     if (!g_eyeTargetW) {
         int rw = wxr::RecommendedWidth(), rh = wxr::RecommendedHeight();
         if (rw <= 0) return;
@@ -349,6 +397,9 @@ static void ApplyEyeSize(uint8_t* app) {
         g_eyeTargetH = g_eye169 ? (((g_eyeTargetW * 9 / 16) + 1) & ~1) : ((((int)(rh * g_set.resolution)) + 1) & ~1);
         if (g_eyeTargetW > 8192) g_eyeTargetW = 8192;
         if (g_eyeTargetH > 8192) g_eyeTargetH = 8192;
+        { wchar_t b[32]; std::wstring ini = g_dir + L"\\WoLongVR.ini";
+          swprintf_s(b, L"%d", g_eyeTargetW); WritePrivateProfileStringW(L"Settings", L"EyeW", b, ini.c_str());
+          swprintf_s(b, L"%d", g_eyeTargetH); WritePrivateProfileStringW(L"Settings", L"EyeH", b, ini.c_str()); }
         Log("RENDERSIZE headset recommends %dx%d, Resolution %d%%: eyes %dx%d%s", rw, rh, (int)lroundf(g_set.resolution * 100), g_eyeTargetW, g_eyeTargetH, g_eye169 ? " (16:9, stretched over the eye)" : "");
     }
     uint8_t* e = nullptr;
@@ -369,7 +420,7 @@ static void ApplyEyeSize(uint8_t* app) {
         changed = true;
     }
     if (g_askReset.exchange(false)) changed = true;
-    if (changed) { app[0x928] = 1; g_eyeSizeAsked = true; Log("RENDERSIZE re-apply asked (app +0x928)"); }
+    if (changed) { app[0x928] = 1; g_eyeSizeAsked = true; g_singleDraws = 60; Log("RENDERSIZE re-apply asked (app +0x928): one draw per tick for the next 60 ticks"); }
 }
 
 // ---------------------------------------------------------------- hooks
@@ -605,7 +656,9 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
     uint64_t ctorNow = g_ctorTotal;
     bool no3d = ctorNow == lastCtor;  // no frame camera built since the last draw: a loading screen or a held frame
     lastCtor = ctorNow;
-    if (have && ((no3d && g_monoLoading) || g_forceMono)) {
+    g_steady3d = no3d ? 0 : g_steady3d + 1;
+    bool single = g_singleDraws > 0; if (single) g_singleDraws--;
+    if (have && ((no3d && g_monoLoading) || g_forceMono || single)) {
         g_drawEye = 4; g_drawViews = v; g_uiPhase = 0; c_monoDraws++;
         uint64_t r1 = (gpu::Begin(GameQueue()), o_exec(renderer, engine, list, frameId, vd));
         g_drawEye = -1;
@@ -720,8 +773,13 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
         // The headset's real rate: the reported period, unless frames steadily arrive slower (RigB's null driver with
         // per-app throttling reports 144 and paces 72). Never below the full rate otherwise (TECHNIQUES "The mod's frame cap").
         double per = v.periodSec;
-        if (v.realPeriodSec > per * 1.6 && v.realPeriodSec < per * 2.4) per = v.realPeriodSec;
+        // The reported period only: a steadily doubled real interval is what smoothing or a slow game looks like, and the
+        // standard says never to follow it down (TECHNIQUES "The mod's frame cap and the refresh rate"). RigB tests at 72
+        // use the null driver at 72 Hz (tools\nullhz.py 72 0).
         int hz = per > 0 ? (int)std::lround(1.0 / per) : 72;
+        static int maxHz = 0;
+        if (hz >= 30 && hz <= 250 && hz > maxHz) { maxHz = hz; Log("RATE headset full rate %d Hz (lower reports are smoothing or a late frame and are ignored)", hz); }
+        if (maxHz) hz = maxHz;
         if (hz < 30 || hz > 250) hz = 72;
         int want = g_mode == 1 ? hz : hz * 2;
         if (*(int*)(app + 0x484) != want) {
@@ -770,7 +828,7 @@ static void* __fastcall H_present(uint8_t* dev, void* a2, void* a3, void* a4) {
     if (g_vrOn && eyeNow >= 0 && dev) {
         auto* sc = *(IDXGISwapChain3**)(dev + 0x28f8);
         auto* q = *(ID3D12CommandQueue**)(dev + 0x28f0);
-        if (sc && !g_resizeHooked && g_eyeSizeMode) { HookResize(sc); g_askReset = true; }
+        if (sc && !g_resizeHooked && g_eyeSizeMode) { HookResize(sc); }
         ID3D12Resource* bb = nullptr;
         if (sc && q && SUCCEEDED(sc->GetBuffer(sc->GetCurrentBackBufferIndex(), __uuidof(ID3D12Resource), (void**)&bb)) && bb) {
             D3D12_RESOURCE_DESC bd = bb->GetDesc();
@@ -1041,6 +1099,22 @@ static void InitThread() {
         Sleep(50);
     }
     Log("START code readable after %llu ms", GetTickCount64() - start);
+    {   // as early as possible: the option load runs at the game's window init
+        uint8_t* m2 = nullptr;
+        if (Scan("48 8D 0D ?? ?? ?? ?? 44 0F B6 04 08 48 8D 05 ?? ?? ?? ?? 48 8B D0", &m2) == 1) {
+            uint8_t* setter = m2 - 0xb;
+            uint8_t* t1 = nullptr; uint8_t* t2 = nullptr;
+            if (Scan("48 8D 1D ?? ?? ?? ?? 48 8B C3 4C 8D 3D ?? ?? ?? ?? 0F B6 0D", &t1) == 1) g_resTable = Rel32(t1 + 3);
+            if (Scan("0F B6 0D ?? ?? ?? ?? 66 90 4C 8D 35 ?? ?? ?? ?? 38 48 04 74 1E", &t2) == 1) g_resIdRender = Rel32(t2 + 3);
+            g_eyeSizeMode = Ini(L"EyeSize", 1); g_eyeSizeWindowId = Ini(L"EyeSizeWindow", 1);
+            wchar_t b[32]; std::wstring ini = g_dir + L"\\WoLongVR.ini";
+            GetPrivateProfileStringW(L"Settings", L"EyeW", L"0", b, 32, ini.c_str()); g_startW = _wtoi(b);
+            GetPrivateProfileStringW(L"Settings", L"EyeH", L"0", b, 32, ini.c_str()); g_startH = _wtoi(b);
+            MH_STATUS st = MH_CreateHook(setter, (void*)H_idSetter, (void**)&o_idSetter);
+            if (st == MH_OK) st = MH_EnableHook(setter);
+            Log("HOOKED resolution id setter exe+%zx %s, last eye size %dx%d", Rva(setter), MH_StatusToString(st), g_startW, g_startH);
+        } else Log("HOOK resolution id setter not found");
+    }
     Sleep(200);
 
     uint8_t* ctorA = Need("FRAMECAM_CTOR.call", "4C 8D 85 ?? ?? ?? ?? 48 8D 57 18 48 8B C8 E8 ?? ?? ?? ?? 4C 8B E0", 1, 0xe);
@@ -1091,14 +1165,14 @@ static void InitThread() {
     g_eyeSizeMode = Ini(L"EyeSize", 1);
     g_eyeSizeWindowId = Ini(L"EyeSizeWindow", 1);
     g_eye169 = Ini(L"Eye169", 0);
-    g_clientSize = Ini(L"ClientSize", 1);
+    g_clientSize = Ini(L"ClientSize", 0);  // lab only: GetClientRect is read by input code, not by the picture fit
     if (g_clientSize) {
         void* gcr = (void*)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetClientRect");
         MH_STATUS st = gcr ? MH_CreateHook(gcr, (void*)H_getClientRect, (void**)&o_getClientRect) : MH_ERROR_FUNCTION_NOT_FOUND;
         if (st == MH_OK) st = MH_EnableHook(gcr);
         Log("HOOKED GetClientRect %s", MH_StatusToString(st));
     }  // square by default (Steve, 2026-11-20); 16:9 kept as a switch
-    g_monoLoading = Ini(L"MonoLoading", 1);
+    g_monoLoading = Ini(L"MonoLoading", 0);  // off: "no new frame camera" also happens in gameplay (eyes went flat), RigB 2026-11-21
     g_hudSplit = Ini(L"HudSplit", 0);  // build 1: off (the UI-only draw faulted in Streamline)
     g_keepTail = Ini(L"UiKeepTail", 1);
     uint8_t* uiBody = Need("UI_LAYOUT_RN.body", "44 0F B6 A1 ?? ?? ?? ?? 41 8B 86 ?? ?? ?? ?? 41 83 E4 7F 0F BA F0 1F", 0, -0x4b);
@@ -1114,7 +1188,7 @@ static void InitThread() {
         for (wchar_t* t = extra; *t && g_keepCount < 16;) { size_t v = wcstoull(t, &t, 16); if (v) g_keepVt[g_keepCount++] = v; while (*t == L',' || *t == L' ') t++; if (!v) break; }
     }
     uint8_t* afterSite = Need("AFTER_NODE.site", "48 8B 89 ?? ?? ?? ?? E8 ?? ?? ?? ?? 80 BB ?? ?? ?? ?? 00 74 6C 44 8B 8B", 0, 7);
-    if (uiBody && nodeRun && g_rtClear && afterSite) {  // installed always; HudSplit decides whether they change anything
+    if (uiBody && nodeRun && g_rtClear && afterSite && (g_hudSplit || Ini(L"UiHooks", 0))) {  // only when the HUD split or a UI probe is wanted (they cost the pause menu its contents, RigB 2026-11-21: under test)
         HookCall("AFTER_NODE", afterSite, (void*)H_after, (void**)&o_after);
         Hook("UI_LAYOUT_RN", uiBody, (void*)H_uiLayout, (void**)&o_uiLayout);
         Hook("RENDER_NODE_RUN", nodeRun, (void*)H_nodeRun, (void**)&o_nodeRun);

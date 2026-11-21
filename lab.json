@@ -40,6 +40,10 @@
         "from": "build/fonts/EBGaramond.ttf",
         "name": "EBGaramond.ttf",
         "to": "fonts/EBGaramond.ttf"
+      },
+      {
+        "from": "build/WoLongVR.ini",
+        "name": "WoLongVR.ini"
       }
     ]
   }
