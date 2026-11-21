@@ -307,6 +307,42 @@ static HRESULT STDMETHODCALLTYPE H_resizeTarget(IDXGISwapChain* sc, const DXGI_M
     if (g_vrOn && g_eyeSizeMode) { static int n = 0; if (n++ < 5) Log("RENDERSIZE ResizeTarget %ux%u ignored (the window stays)", d ? d->Width : 0, d ? d->Height : 0); return S_OK; }
     return o_resizeTarget(sc, d);
 }
+// Lab probe: does the engine mark its passes in the D3D12 command lists (BeginEvent / SetMarker)? If the UI pass is
+// marked, the mod can put its own commands there (copy the 3D picture, clear for the UI). `events 1` logs new labels.
+using BeginEventFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, const void*, UINT);
+static BeginEventFn o_beginEvent, o_setMarker;
+static std::atomic<int> g_eventsProbe{0};
+static std::mutex g_evMx;
+static std::vector<std::string> g_evSeen;
+static void NoteEvent(const char* kind, UINT meta, const void* data, UINT size) {
+    if (!g_eventsProbe || !data || !size) return;
+    char txt[160] = {};
+    if (meta == 1) WideCharToMultiByte(CP_UTF8, 0, (const wchar_t*)data, (int)(size / 2), txt, sizeof txt - 1, nullptr, nullptr);
+    else { size_t n = size < sizeof txt - 1 ? size : sizeof txt - 1; for (size_t i = 0; i < n; i++) { char c = ((const char*)data)[i]; txt[i] = (c >= 32 && c < 127) ? c : '.'; } }
+    std::lock_guard<std::mutex> lk(g_evMx);
+    std::string k = std::string(kind) + " " + txt;
+    for (auto& e : g_evSeen) if (e == k) return;
+    if (g_evSeen.size() < 300) { g_evSeen.push_back(k); Log("EVENT %s meta %u size %u: %s", kind, meta, size, txt); }
+}
+static void STDMETHODCALLTYPE H_beginEvent(ID3D12GraphicsCommandList* l, UINT m, const void* d, UINT s2) { NoteEvent("begin", m, d, s2); o_beginEvent(l, m, d, s2); }
+static void STDMETHODCALLTYPE H_setMarker(ID3D12GraphicsCommandList* l, UINT m, const void* d, UINT s2) { NoteEvent("marker", m, d, s2); o_setMarker(l, m, d, s2); }
+static void HookEvents(ID3D12CommandQueue* q) {
+    static bool done = false;
+    if (done || !q) return;
+    done = true;
+    ID3D12Device* dev = nullptr; ID3D12CommandAllocator* a = nullptr; ID3D12GraphicsCommandList* l = nullptr;
+    if (FAILED(q->GetDevice(__uuidof(ID3D12Device), (void**)&dev))) return;
+    if (SUCCEEDED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, __uuidof(ID3D12CommandAllocator), (void**)&a)) &&
+        SUCCEEDED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, a, nullptr, __uuidof(ID3D12GraphicsCommandList), (void**)&l))) {
+        void** vt = *(void***)l;
+        MH_STATUS x = MH_CreateHook(vt[57], (void*)H_beginEvent, (void**)&o_beginEvent); if (x == MH_OK) x = MH_EnableHook(vt[57]);
+        MH_STATUS y = MH_CreateHook(vt[56], (void*)H_setMarker, (void**)&o_setMarker); if (y == MH_OK) y = MH_EnableHook(vt[56]);
+        Log("HOOKED command list BeginEvent %s, SetMarker %s (lab probe)", MH_StatusToString(x), MH_StatusToString(y));
+        l->Release(); a->Release();
+    }
+    dev->Release();
+}
+
 static void HookResize(IDXGISwapChain* sc) {
     if (g_resizeHooked.exchange(true) || !sc) return;
     void** vt = *(void***)sc;
@@ -829,6 +865,7 @@ static void* __fastcall H_present(uint8_t* dev, void* a2, void* a3, void* a4) {
         auto* sc = *(IDXGISwapChain3**)(dev + 0x28f8);
         auto* q = *(ID3D12CommandQueue**)(dev + 0x28f0);
         if (sc && !g_resizeHooked && g_eyeSizeMode) { HookResize(sc); }
+        if (g_eventsProbe) HookEvents(q);
         ID3D12Resource* bb = nullptr;
         if (sc && q && SUCCEEDED(sc->GetBuffer(sc->GetCurrentBackBufferIndex(), __uuidof(ID3D12Resource), (void**)&bb)) && bb) {
             D3D12_RESOURCE_DESC bd = bb->GetDesc();
@@ -986,6 +1023,7 @@ static void Command(const std::string& line) {
     else if (c == "hudprobe") g_hudProbe = 4;
     else if (c == "uiskip") g_uiSkipMask = (int)a;
     else if (c == "mono") g_forceMono = (int)a;
+    else if (c == "events") g_eventsProbe = (int)a;
     else if (c == "uipair" && g_resIdRender && n >= 3) { *(int*)(g_resIdRender - 8) = (int)a; *(int*)(g_resIdRender - 4) = (int)b; }
     else if (c == "eyes") { char b[300]; sscanf_s(line.c_str(), "%*s %299s", b, (unsigned)sizeof b); wxr::DumpPair(b); }
     else if (c == "twice") g_twiceFlat = n >= 2 ? a : -2.f;

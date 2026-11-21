@@ -156,3 +156,4 @@ Log `C:\VRLab\evidence\WoLongVR\2026-11-20\riga_20261120_143240_WoLongVR.log`, f
 - The "one draw when no new frame camera" loading heuristic also fired in gameplay and made eyes identical: off by default (`MonoLoading`).
 - RigB at 4200x3652 per eye, 72 Hz null, DLSS Balanced: 60 pairs a second, GPU about 9.3 + 7.1 ms. Stereo by script vertical -0.066 px, near -45 px, far -6 px.
 - Build 2 handed to RigA 2026-11-21 (xinput1_4.dll sha256 e03c9c97...4c6f, plus WoLongVR.ini with EyeW 3628, EyeH 3156 from Steve's build 1 log and BaselineDone=1).
+- Lab probe (`events 1`): hooks on ID3D12GraphicsCommandList::BeginEvent (slot 57) and SetMarker (56), installed from a list made on the game's device: no labels at all in gameplay. The engine does not mark its passes in D3D12; that route to the UI pass is closed.
