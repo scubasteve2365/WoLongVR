@@ -8,7 +8,7 @@
 struct Settings {
     float resolution = 1.0f;          // eye size = OpenXR's recommended size times this (next launch)
     int hudMode = 0;                  // 0 Fixed in the room, 1 Follows head
-    float hudSize = 1.0f, hudAcross = 0.0f, hudHeight = -0.05f, hudDistance = 1.6f;
+    float hudSize = 1.5f, hudAcross = 0.0f, hudHeight = -0.05f, hudDistance = 1.6f;
     float menuSize = 1.0f, menuAcross = 0.0f, menuHeight = -0.15f, menuDistance = 1.4f;
     int menuKey = VK_INSERT;
 };
@@ -23,7 +23,7 @@ static void SaveF(const wchar_t* k, float v) { wchar_t b[64]; swprintf_s(b, L"%.
 static void LoadSettings() {
     g_set.resolution = IniF(L"Resolution", 1.0f);
     g_set.hudMode = (int)IniF(L"HudMode", 0);
-    g_set.hudSize = IniF(L"HudSize", 1.0f); g_set.hudAcross = IniF(L"HudAcross", 0.0f);
+    g_set.hudSize = IniF(L"HudSize", 1.5f); g_set.hudAcross = IniF(L"HudAcross", 0.0f);
     g_set.hudHeight = IniF(L"HudHeight", -0.05f); g_set.hudDistance = IniF(L"HudDistance", 1.6f);
     g_set.menuSize = IniF(L"MenuSize", 1.0f); g_set.menuAcross = IniF(L"MenuAcross", 0.0f);
     g_set.menuHeight = IniF(L"MenuHeight", -0.15f); g_set.menuDistance = IniF(L"MenuDistance", 1.4f);

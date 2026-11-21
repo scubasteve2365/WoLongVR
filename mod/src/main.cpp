@@ -35,7 +35,7 @@
 #include <d3d12.h>
 #include <dxgi1_4.h>
 
-static const char* kVersion = "build 2";
+static const char* kVersion = "build 3";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -581,6 +581,154 @@ static uint64_t __fastcall H_uiLayout(uint8_t* node, uint8_t* engine, uint32_t f
     }
     return o_uiLayout(node, engine, frameId, vd);
 }
+// HUD panel (Fable's fifth pass): right before the final layout node of each eye draw, the mod writes an engine
+// "call this function" command (opcode 0x71, the one DLSS and XeSS use) into the engine's command stream, then a clear
+// of the target to transparent. On the engine's command thread, in stream order, the function copies the finished 3D
+// picture into the mod's own texture. The layout node then draws the UI alone onto the cleared target. At Present the
+// eye picture comes from the mod's texture and the HUD picture from the back buffer.
+// HudPanel: 0 off, 1 copy only (zero-difference control: eyes from the saved texture, UI still in them), 2 HUD panel.
+static int g_hudPanel = 0;
+static ID3D12Resource* g_saveTex[2] = {};
+static ID3D12Resource* g_hudTex = nullptr;     // the UI on transparent, from the left eye draw
+static std::atomic<int> g_hudSaved{0};
+static std::atomic<int> g_saved[2] = {};      // set when the callback copied this eye's picture in the current draw
+static std::atomic<uint64_t> c_uiCallbacks{0}, c_uiCallbackFail{0};
+static bool g_cbTableOk = false;
+static bool EnsureTex(ID3D12Resource* like, ID3D12Resource*& t) {
+    D3D12_RESOURCE_DESC d = like->GetDesc();
+    if (t) { D3D12_RESOURCE_DESC dd = t->GetDesc(); if (dd.Width == d.Width && dd.Height == d.Height && dd.Format == d.Format) return true; t->Release(); t = nullptr; }
+    ID3D12Device* dev = nullptr;
+    if (FAILED(like->GetDevice(__uuidof(ID3D12Device), (void**)&dev))) return false;
+    D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC nd = d; nd.Flags = D3D12_RESOURCE_FLAG_NONE; nd.MipLevels = 1; nd.DepthOrArraySize = 1;
+    HRESULT hr = dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &nd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, __uuidof(ID3D12Resource), (void**)&t);
+    dev->Release();
+    if (FAILED(hr)) { t = nullptr; return false; }
+    return true;
+}
+static void UiAfterRaw(void** pair, uint64_t eye) {
+    auto* list = (ID3D12GraphicsCommandList*)pair[0];
+    uint8_t* ctx = (uint8_t*)pair[1];
+    int si = *(int*)(ctx + 0x24);
+    if (si < 0 || eye > 1 || !g_saveTex[eye]) { c_uiCallbackFail++; return; }
+    uint8_t* tex = *(uint8_t**)(*(uint8_t**)(ctx + 0x18) + si * 0x268 + 0x10);
+    if (!tex) { c_uiCallbackFail++; return; }
+    auto* res = *(ID3D12Resource**)(tex + 0x10);
+    auto* statePtr = *(uint32_t**)(tex + 0x18);
+    if (!res || !statePtr) { c_uiCallbackFail++; return; }
+    bool takeHud = eye == 0 && EnsureTex(res, g_hudTex);
+    D3D12_RESOURCE_STATES st = (D3D12_RESOURCE_STATES)*statePtr;
+    D3D12_RESOURCE_BARRIER b[2] = {};
+    for (auto& x : b) { x.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; x.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; }
+    // 1. the UI picture out (left eye only)
+    if (takeHud) {
+        b[0].Transition.pResource = res; b[0].Transition.StateBefore = st; b[0].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        if (st != D3D12_RESOURCE_STATE_COPY_SOURCE) list->ResourceBarrier(1, b);
+        list->CopyResource(g_hudTex, res);
+        b[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE; b[0].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+    } else {
+        b[0].Transition.pResource = res; b[0].Transition.StateBefore = st; b[0].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+    }
+    if (b[0].Transition.StateBefore != b[0].Transition.StateAfter) list->ResourceBarrier(1, b);
+    // 2. the 3D picture back into the target, so the rest of the frame sees a normal frame
+    b[1].Transition.pResource = g_saveTex[eye]; b[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST; b[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    list->ResourceBarrier(1, &b[1]);
+    list->CopyResource(res, g_saveTex[eye]);
+    std::swap(b[1].Transition.StateBefore, b[1].Transition.StateAfter);
+    list->ResourceBarrier(1, &b[1]);
+    b[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST; b[0].Transition.StateAfter = st;
+    if (st != D3D12_RESOURCE_STATE_COPY_DEST) list->ResourceBarrier(1, b);
+    if (takeHud) g_hudSaved = 1;
+}
+static void UiCopyRaw(void** pair, uint64_t eye) {
+    auto* list = (ID3D12GraphicsCommandList*)pair[0];
+    uint8_t* ctx = (uint8_t*)pair[1];
+    int si = *(int*)(ctx + 0x24);
+    if (si < 0 || eye > 1) { c_uiCallbackFail++; return; }
+    uint8_t* entry = *(uint8_t**)(ctx + 0x18) + si * 0x268;
+    uint8_t* tex = *(uint8_t**)(entry + 0x10);
+    if (!tex) { c_uiCallbackFail++; return; }
+    auto* res = *(ID3D12Resource**)(tex + 0x10);
+    auto* statePtr = *(uint32_t**)(tex + 0x18);
+    if (!res || !statePtr) { c_uiCallbackFail++; return; }
+    D3D12_RESOURCE_DESC d = res->GetDesc();
+    ID3D12Resource*& dst = g_saveTex[eye];
+    if (dst) { D3D12_RESOURCE_DESC dd = dst->GetDesc(); if (dd.Width != d.Width || dd.Height != d.Height || dd.Format != d.Format) { dst->Release(); dst = nullptr; } }
+    if (!dst) {
+        ID3D12Device* dev = nullptr;
+        if (FAILED(res->GetDevice(__uuidof(ID3D12Device), (void**)&dev))) { c_uiCallbackFail++; return; }
+        D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC nd = d; nd.Flags = D3D12_RESOURCE_FLAG_NONE; nd.MipLevels = 1; nd.DepthOrArraySize = 1;
+        HRESULT hr = dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &nd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, __uuidof(ID3D12Resource), (void**)&dst);
+        dev->Release();
+        if (FAILED(hr)) { dst = nullptr; c_uiCallbackFail++; return; }
+    }
+    D3D12_RESOURCE_STATES st = (D3D12_RESOURCE_STATES)*statePtr;
+    D3D12_RESOURCE_BARRIER b{}; b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; b.Transition.pResource = res;
+    b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    if (st != D3D12_RESOURCE_STATE_COPY_SOURCE) { b.Transition.StateBefore = st; b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE; list->ResourceBarrier(1, &b); }
+    list->CopyResource(dst, res);
+    if (st != D3D12_RESOURCE_STATE_COPY_SOURCE) { std::swap(b.Transition.StateBefore, b.Transition.StateAfter); list->ResourceBarrier(1, &b); }
+    if (g_hudPanel == 2 && (d.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)) {  // clear the target to transparent for the UI, with the mod's own render target view
+        static ID3D12DescriptorHeap* heap = nullptr;
+        if (!heap) {
+            ID3D12Device* dev = nullptr;
+            if (SUCCEEDED(res->GetDevice(__uuidof(ID3D12Device), (void**)&dev))) {
+                D3D12_DESCRIPTOR_HEAP_DESC hd{}; hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV; hd.NumDescriptors = 1;
+                dev->CreateDescriptorHeap(&hd, __uuidof(ID3D12DescriptorHeap), (void**)&heap);
+                dev->Release();
+            }
+        }
+        if (heap) {
+            ID3D12Device* dev = nullptr; res->GetDevice(__uuidof(ID3D12Device), (void**)&dev);
+            D3D12_CPU_DESCRIPTOR_HANDLE h = heap->GetCPUDescriptorHandleForHeapStart();
+            dev->CreateRenderTargetView(res, nullptr, h);
+            dev->Release();
+            D3D12_RESOURCE_BARRIER c{}; c.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; c.Transition.pResource = res;
+            c.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            c.Transition.StateBefore = st; c.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            if (st != D3D12_RESOURCE_STATE_RENDER_TARGET) list->ResourceBarrier(1, &c);
+            const float zero[4] = {0, 0, 0, 0};
+            list->ClearRenderTargetView(h, zero, 0, nullptr);
+            if (st != D3D12_RESOURCE_STATE_RENDER_TARGET) { std::swap(c.Transition.StateBefore, c.Transition.StateAfter); list->ResourceBarrier(1, &c); }
+        }
+    }
+    g_saved[eye] = 1;
+    c_uiCallbacks++;
+}
+static void __fastcall UiCopyCallback(void** pair, uint64_t arg) {
+    __try { if (arg & 0x100) UiAfterRaw(pair, arg & 0xff); else UiCopyRaw(pair, arg & 0xff); } __except (EXCEPTION_EXECUTE_HANDLER) { c_uiCallbackFail++; }
+}
+static bool WriteCallback(uint8_t* device, uint64_t arg) {
+    uint32_t* w = *(uint32_t**)(device + 0x25d0);
+    uint8_t* end = *(uint8_t**)(device + 0x25c8);
+    if (!end || end - (uint8_t*)w < 256) { c_uiCallbackFail++; return false; }
+    uint64_t fn = (uint64_t)&UiCopyCallback;
+    w[0] = 0x5d;
+    w[1] = 0x71; w[2] = (uint32_t)fn; w[3] = (uint32_t)(fn >> 32); w[4] = (uint32_t)arg; w[5] = (uint32_t)(arg >> 32);
+    *(uint32_t**)(device + 0x25d0) = w + 6;
+    return true;
+}
+// Record side, window thread: callback words, then (HUD panel mode) the clear.
+static bool InsertUiCopy(uint8_t* device, int eye) {
+    if (!device || !g_cbTableOk) return false;
+    // Mode 2 from the very first frames crashed the game and the D3D11 driver at about 5 s (RigB, 2026-11-21, build 3,
+    // both picture modes); switched on later by command it ran fine. So the split starts once the game has shown a steady
+    // 3D scene, and stays on after that. Until then the eyes carry the UI as before.
+    static bool armed = false;
+    if (!armed) {
+        if (g_presentsTotal < 600 || g_steady3d < 120) return false;
+        armed = true;
+        Log("HUD panel split armed at present %llu", (unsigned long long)g_presentsTotal.load());
+    }
+    int si = *(int*)(device + 0x2034);
+    if (si < 0) return false;
+    uint8_t* top = *(uint8_t**)(device + 0x2028) + si * 0x268;
+    if (*(int*)top <= 0) return false;
+    if (!WriteCallback(device, (uint64_t)eye)) return false;
+    return true;
+}
+
 // The UI-only draw keeps a list built from a trace of a normal eye draw (Fable's fourth pass): every run's effect on the
 // device's target stack (device +0x2034) is recorded; at the final layout node (the layout run after the HDR output
 // run) the pushers still open bind its target. Kept: containers, check-skip begin/end (always paired), those pushers
@@ -642,6 +790,19 @@ static uint64_t __fastcall H_nodeRun(uint8_t* entry, uint8_t* engine, uint32_t f
     uint8_t* node = entry ? *(uint8_t**)(entry + 0x30) : nullptr;
     size_t vt = node ? Rva(*(void**)node) : 0;
     int idx = g_nodeIdx++;
+    static bool sawOutput = false;
+    if (idx == 0) sawOutput = false;
+    if (vt == kVtHdrOut) sawOutput = true;
+    if (g_hudPanel && vt == kVtLayout && sawOutput && g_vrOn && (g_drawEye == 0 || g_drawEye == 1) && engine) {
+        uint8_t* rr = *(uint8_t**)(engine + 0xe0);
+        uint8_t* device = rr ? *(uint8_t**)(rr + 0x18) : nullptr;
+        if (InsertUiCopy(device, g_drawEye)) {
+            sawOutput = false;  // once per draw
+            uint64_t r = o_nodeRun(entry, engine, frameId, vd);
+            if (g_hudPanel >= 2) WriteCallback(device, (uint64_t)g_drawEye | 0x100);
+            return r;
+        }
+    }
     if (g_uiPhase == 2) {
         if (idx >= (int)g_keep.size() || !g_keep[idx] || (idx < (int)g_keepShape.size() && g_keepShape[idx] != vt)) { c_nodesSkipped++; return 0; }
         return o_nodeRun(entry, engine, frameId, vd);
@@ -856,8 +1017,11 @@ static uint64_t g_winFrames = 0;
 static double g_maxGap = 0;
 static LARGE_INTEGER g_lastPresent{};
 static void __fastcall StatsMaybe();
-static void* __fastcall H_present(uint8_t* dev, void* a2, void* a3, void* a4) {
-    g_presentDev = dev;
+// The eye copies go out at IDXGISwapChain::Present: the game's present function (hooked below) closes and executes the
+// frame's command list itself, so a copy queued at its entry ran before the frame's own commands and took the picture
+// of two draws earlier (one tick late; HOOK_MAP fifth pass). At the swap chain's Present every command of the draw is
+// on the queue ahead of the mod's copy.
+static void SubmitDraw(uint8_t* dev) {
     if (dev) gpu::End(*(ID3D12CommandQueue**)(dev + 0x28f0), g_drawEye >= 0 && g_drawEye <= 2 ? g_drawEye : 3);
     int eyeNow = g_mode == 1 ? g_drawEye : g_renderEye;
     const wxr::Views& viewsNow = g_mode == 1 ? g_drawViews : g_renderViews;
@@ -876,11 +1040,38 @@ static void* __fastcall H_present(uint8_t* dev, void* a2, void* a3, void* a4) {
             static bool hudLastSet = false;
             if (eyeNow == 2) hudLastSet = true; else if (eyeNow == 1) {} else if (eyeNow == 0 && g_finalLayout < 0) hudLastSet = false;
             bool first = eyeNow == 2 || (eyeNow == 0 && g_finalLayout < 0);
-            if (sizeOk && eyeNow == 4) { wxr::SubmitEye(q, bb, 0, viewsNow, true); wxr::SubmitEye(q, bb, 1, viewsNow, false); }
+            if (sizeOk && g_hudPanel && (eyeNow == 0 || eyeNow == 1) && g_saved[eyeNow].exchange(0) && g_saveTex[eyeNow]) {
+                bool hud = g_hudPanel >= 2 && eyeNow == 0 && g_hudSaved.exchange(0) && g_hudTex;
+                if (hud) wxr::SubmitEye(q, g_hudTex, 2, viewsNow, true, D3D12_RESOURCE_STATE_COPY_DEST);  // HUD first
+                wxr::SubmitEye(q, g_saveTex[eyeNow], eyeNow, viewsNow, eyeNow == 0 && !hud, D3D12_RESOURCE_STATE_COPY_DEST);
+            } else if (sizeOk && eyeNow == 4) { wxr::SubmitEye(q, bb, 0, viewsNow, true); wxr::SubmitEye(q, bb, 1, viewsNow, false); }
             else if (sizeOk) wxr::SubmitEye(q, bb, eyeNow, viewsNow, first);
             bb->Release();
             c_submits++;
         }
+    }
+}
+using DxgiPresentFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
+static DxgiPresentFn o_dxgiPresent;
+static std::atomic<bool> g_dxgiPresentHooked{false};
+static HRESULT STDMETHODCALLTYPE H_dxgiPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
+    uint8_t* dev = g_presentDev;
+    if (dev && *(IDXGISwapChain**)(dev + 0x28f8) == sc) SubmitDraw(dev);
+    return o_dxgiPresent(sc, sync, flags);
+}
+static void HookDxgiPresent(IDXGISwapChain* sc) {
+    if (!sc || g_dxgiPresentHooked.exchange(true)) return;
+    void** vt = *(void***)sc;
+    MH_STATUS st = MH_CreateHook(vt[8], (void*)H_dxgiPresent, (void**)&o_dxgiPresent);
+    if (st == MH_OK) st = MH_EnableHook(vt[8]);
+    Log("HOOKED IDXGISwapChain::Present %s (eye copies after the frame's commands)", MH_StatusToString(st));
+}
+
+static void* __fastcall H_present(uint8_t* dev, void* a2, void* a3, void* a4) {
+    g_presentDev = dev;
+    if (dev && !g_dxgiPresentHooked) {
+        auto* sc0 = *(IDXGISwapChain3**)(dev + 0x28f8);
+        if (sc0) HookDxgiPresent(sc0);
     }
     void* r = o_present(dev, a2, a3, a4);
     c_present++;
@@ -931,7 +1122,8 @@ static void __fastcall StatsMaybe() {
     wxr::Stats xs;
     wxr::TakeStats(&xs);
     { char gl[200]; gpu::TakeLine(gl, sizeof gl); if (gl[0]) Log("GPU per draw, average/max:%s", gl); }
-    Log("EXEC mono draws (no 3D camera) %llu", (unsigned long long)c_monoDraws.exchange(0));
+    Log("EXEC mono draws (no 3D camera) %llu | HUD callbacks %llu failed %llu", (unsigned long long)c_monoDraws.exchange(0),
+        (unsigned long long)c_uiCallbacks.exchange(0), (unsigned long long)c_uiCallbackFail.exchange(0));
     Log("EXEC calls %llu without views %llu | UI skipped %llu drawn %llu nodes skipped %llu", (unsigned long long)c_exec.exchange(0), (unsigned long long)c_execNoRec.exchange(0),
         (unsigned long long)c_uiSkipped.exchange(0), (unsigned long long)c_uiDrawn.exchange(0), (unsigned long long)c_nodesSkipped.exchange(0));
     Log("XRSTAT state %d hz %d eyes matched %llu unmatched %llu submitted %llu | eyes in %u pairs %u skipped busy %u no slot %u | xr frames %u no new %u layers %u | wait %.2f/%.2f ms end %.2f/%.2f ms submit max %.2f ms | image %dx%d format %d",
@@ -1024,6 +1216,7 @@ static void Command(const std::string& line) {
     else if (c == "uiskip") g_uiSkipMask = (int)a;
     else if (c == "mono") g_forceMono = (int)a;
     else if (c == "events") g_eventsProbe = (int)a;
+    else if (c == "hudpanel" && g_cbTableOk) g_hudPanel = (int)a;
     else if (c == "uipair" && g_resIdRender && n >= 3) { *(int*)(g_resIdRender - 8) = (int)a; *(int*)(g_resIdRender - 4) = (int)b; }
     else if (c == "eyes") { char b[300]; sscanf_s(line.c_str(), "%*s %299s", b, (unsigned)sizeof b); wxr::DumpPair(b); }
     else if (c == "twice") g_twiceFlat = n >= 2 ? a : -2.f;
@@ -1226,8 +1419,16 @@ static void InitThread() {
         for (wchar_t* t = extra; *t && g_keepCount < 16;) { size_t v = wcstoull(t, &t, 16); if (v) g_keepVt[g_keepCount++] = v; while (*t == L',' || *t == L' ') t++; if (!v) break; }
     }
     uint8_t* afterSite = Need("AFTER_NODE.site", "48 8B 89 ?? ?? ?? ?? E8 ?? ?? ?? ?? 80 BB ?? ?? ?? ?? 00 74 6C 44 8B 8B", 0, 7);
-    if (uiBody && nodeRun && g_rtClear && afterSite && (g_hudSplit || Ini(L"UiHooks", 0))) {  // only when the HUD split or a UI probe is wanted (they cost the pause menu its contents, RigB 2026-11-21: under test)
-        HookCall("AFTER_NODE", afterSite, (void*)H_after, (void**)&o_after);
+    g_hudPanel = Ini(L"HudPanel", 2);  // HUD on its own panel (build 3)
+    {
+        uint8_t* tbl = Need("CMD_TABLE.glob", "4C 8D 2D ?? ?? ?? ?? 48 89 74 24 78 4C 89 64 24 70", 2, 3);
+        uint8_t* cb = Need("CMD_CALLBACK.body", "48 8B 81 ?? ?? ?? ?? 49 C1 E1 20 4D 0B C8 48 89 4C 24 28", 0, -0x2e);
+        g_cbTableOk = tbl && cb && *(uint8_t**)(tbl + 0x71 * 8) == cb;
+        Log("HUD engine callback command 0x71 %s", g_cbTableOk ? "matches the handler: usable" : "NOT as expected: HUD panel off");
+        if (!g_cbTableOk) g_hudPanel = 0;
+    }
+    if (uiBody && nodeRun && g_rtClear && afterSite && (g_hudSplit || g_hudPanel || Ini(L"UiHooks", 0))) {  // only when the HUD split or a UI probe is wanted (they cost the pause menu its contents, RigB 2026-11-21: under test)
+        if (g_hudSplit) HookCall("AFTER_NODE", afterSite, (void*)H_after, (void**)&o_after);  // only for the old UI-only draw; it crashed at the title with the HUD panel (RigB 2026-11-21)
         Hook("UI_LAYOUT_RN", uiBody, (void*)H_uiLayout, (void**)&o_uiLayout);
         Hook("RENDER_NODE_RUN", nodeRun, (void*)H_nodeRun, (void**)&o_nodeRun);
     } else Log("HUD split off (ini or signatures)");
