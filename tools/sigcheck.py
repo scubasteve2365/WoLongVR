@@ -112,6 +112,15 @@ SIGS = [
     ('HDR_OUTPUT.pop', '49 63 8E ?? ?? ?? ?? 8D 41 FF 41 89 86 ?? ?? ?? ?? 85 C9 7E 22', 26837210, None),
     ('RT_PUSH.body', '8B 41 08 49 8B D8 4C 63 71 0C FF C8 49 63 E9', 23374458, ('func', 26, 23374432)),
     ('UI_FIT.body', '66 44 0F 6E 05 BB FB DC 02 45 0F 5B C0 66 0F 6E 05 B3 FB DC 02', 20390656, ('func', 80, 20390576)),
+    ('CMD_TABLE.glob', '4C 8D 2D ?? ?? ?? ?? 48 89 74 24 78 4C 89 64 24 70', 23269930, ('glob', 3, 7, 43022160)),
+    ('CMD_DISPATCH.loop', '0F B7 01 48 8D 55 E7 48 8B CB 41 FF 54 C5 00', 23270048, None),
+    ('CMD_CALLBACK.body', '48 8B 81 ?? ?? ?? ?? 49 C1 E1 20 4D 0B C8 48 89 4C 24 28', 23392494, ('func', 46, 23392448)),
+    ('CMD_FLUSH_BATCH.body', '8B B1 ?? ?? ?? ?? 48 8B D9 33 ED C7 44 24 3C ?? ?? ?? ?? 48 8B 83', 23304035, ('func', 35, 23304000)),
+    ('CMD_KICK.body', '44 8B B1 ?? ?? ?? ?? 49 3B F6 0F 83 ?? ?? ?? ?? 48 8D 54 24 50', 23268887, ('func', 39, 23268848)),
+    ('RT_COPY_IMPL.body', '3B 53 40 0F 85 ?? ?? ?? ?? 8B 43 5C 41 39 46 5C', 23307652, ('func', 260, 23307392)),
+    ('RES_TRANSITION.body', '41 8B 00 41 8B D9 49 8B F8 44 3B C8 74 39', 23297770, ('func', 10, 23297760)),
+    ('G_DEVICE.glob', '48 8B 1D ?? ?? ?? ?? 48 8D 50 10 48 8B CB E8 ?? ?? ?? ?? 48 8B CB', 23234545, ('glob', 3, 7, 51091456)),
+    ('UI_PROVIDER.call', '4D 8B 52 20 41 8B D4 48 8B CE 4D 8B 1A E8', 29891393, None),
 ]
 
 # name, RTTI type name, vtable slot, expected function rva
@@ -124,6 +133,7 @@ RTTI = [
     ('RTTI.Renderer.slot66', '.?AVCDX12KatanaRenderer@kids_katana@@', 66, 901344),
     ('RTTI.Renderer.slot29', '.?AVCDX12KatanaRenderer@kids_katana@@', 29, 900496),
     ('RTTI.Renderer.slot30', '.?AVCDX12KatanaRenderer@kids_katana@@', 30, 27187424),
+    ('RTTI.Renderer.slot58', '.?AVCDX12KatanaRenderer@kids_katana@@', 58, 25862064),
     ('RTTI.PreUpdateWorker.slot2', '.?AVPreUpdateTaskWorker@CApplication@@', 2, 954432),
     ('RTTI.DX12App.slot6', '.?AVCDX12Application@@', 6, 20982816),
 ]

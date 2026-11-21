@@ -24,7 +24,7 @@ The analysis copy is for reading only: never run it, never ship it, never put it
 
 ## How to read the signatures
 
-- Every pattern matches exactly once in the executable sections of the analysis copy (`tools\sigcheck.py`, 96 of 96 rows after the fourth pass). `??` is a wildcard: every 4-byte displacement, 4-byte immediate and call or jump distance is wildcarded.
+- Every pattern matches exactly once in the executable sections of the analysis copy (`tools\sigcheck.py`, 106 of 106 rows after the fifth pass). `??` is a wildcard: every 4-byte displacement, 4-byte immediate and call or jump distance is wildcarded.
 - No pattern starts on a function's first bytes. A function is found either from a **call site** (take the call's target and check it) or from a pattern **inside the body** (function start = match minus the delta given). Where both exist they must agree.
 - "disp32 resolves to" means: read the 4-byte displacement at that offset; the address is the end of that instruction plus the displacement.
 - Classes named with RTTI can also be found by their type name (`.?AV...@@`): sigcheck prints 7 vtable slots found that way. The engine's own objects (camera object, 3D view, post effect parameters) have **no RTTI**.
@@ -516,6 +516,98 @@ A fix that follows from this: the UI-only draw does not have to be the eye size.
 | `RT_PUSH.body` | Push a target set on the device's target stack | match exe+164aa7a; function start exe+164aa60 (match minus 0x1a) | `8B 41 08 49 8B D8 4C 63 71 0C FF C8 49 63 E9` | Proven statically |
 | `UI_FIT.body` | UI fit: aspect from the size pair, ultrawide cases | match exe+1372300; function start exe+13722b0 (match minus 0x50) | `66 44 0F 6E 05 BB FB DC 02 45 0F 5B C0 66 0F 6E 05 B3 FB DC 02` | Proven statically. The pattern holds two raw displacements, so it will need redoing after a patch |
 
+## Fifth pass (2026-11-21): the UI on its own picture inside the eye draw
+
+Static reading only, same analysis copy, game not launched. "Proven" means read in the code. Nothing in this section has run.
+
+**Short answer: the mod does not need an engine texture.** The engine has a ready command that calls a function of the caller's choice on the command thread, in stream order, with the live D3D12 command list: **opcode 0x71**. DLSS (`SL_EVALUATE_DLSS`, exe+140ed60) and XeSS (exe+1cd5460) are run through it. The mod writes that command into the stream right before the final layout node, and in its function copies the current target into a texture of its own with plain D3D12 calls. `RT_COPY` into an engine texture also works and its rules are below, but it is the second choice.
+
+### When and where the command stream becomes D3D12
+
+The device has two halves that mirror each other:
+
+| Half | Where | Thread | Target stack |
+|---|---|---|---|
+| Record side | device +0x2010 | window thread (the render nodes) | array device +0x2028, index device +0x2034 |
+| Execute side ("ctx") | device +0x10 | the device's own command thread | array ctx +0x18, index ctx +0x24 (same 0x268 byte entries) |
+
+- The record side writes 4-byte words at the write pointer device +0x25d0 (base +0x25c0, end +0x25c8, last handed over +0x25d8). `CMD_KICK` (exe+1630df0, `rcx` = device, `dl` = wait) queues the range from +0x25d8 to +0x25d0 for the command thread (queue at device +0x2560, entries of 0x20 bytes, a semaphore). When less than device +0x25bc bytes are left it waits for the thread and rewinds to the base. It has 101 call sites, so the stream is handed over many times a frame.
+- The command thread is created in the device init (exe+1630840, thread function exe+16311c0, loop exe+16311f0). For every word it reads the opcode (low 16 bits) and calls **`handler(rcx = ctx, rdx = &cursor)` from the table at exe+2907750** (`CMD_TABLE.glob`, 126 entries, `CMD_DISPATCH.loop`). Handlers make the D3D12 calls on the command list at **ctx +0x550 (= device +0x560)**.
+- End of frame: the renderer's end (exe+19ed6f0) calls exe+1628d30, which queues the rest of the stream and waits (exe+1631080, exe+1631480). The present function (exe+16287c0) then puts the back buffer in the present state, closes and executes the list on the window thread and calls `IDXGISwapChain::Present`. So by the time the mod's swap chain Present hook runs, every command of that draw has been executed on the queue. That the wait is complete is **assumed** from this shape (the window thread could not close the list otherwise).
+
+Commands that matter here (first word = opcode, plus bits above 16 where noted):
+
+| Opcode | Words after the first | Handler | What it does |
+|---|---|---|---|
+| 0x03 | 1 (flags) | exe+164c9c0 | pop the target stack on the execute side (exe+16350e0) |
+| 0x04 | 2 (colour, depth float); the first word also holds the flags (bits 16 to 23) and stencil (bits 24 to 31) | exe+164c9e0 | clear the current target. This is what `RT_CLEAR` writes |
+| 0x5d | 0 | exe+164e2b0 | draw the pending batched vertices now (`CMD_FLUSH_BATCH`, when ctx +0x1f78 is not 0) |
+| 0x65 | 10: source rect (4), destination rect (4), destination texture pointer (2); the first word holds the colour index in bits 16 and up | exe+164eaa0 | `RT_COPY`: runs `RT_COPY_IMPL` (exe+163a480) |
+| **0x71** | **4: function pointer (2 words, low first), argument (2 words, low first)** | exe+164f0c0 (`CMD_CALLBACK`) | **calls `fn(rcx = pointer to {ID3D12GraphicsCommandList* list, ctx}, rdx = argument)`** |
+| 0x75 | 0 | exe+164f420 | end of a debug event (only when ctx +0x522 is set) |
+| 0x76 | 1 | exe+164f430 | sync marker |
+| 0x77, 0x78 | 2 | exe+164f480, exe+164f5c0 | close and execute the command list mid-frame, open the next one |
+
+### Recipe: save the 3D picture and clear, inside the eye draw (recommended)
+
+In the `RENDER_NODE_RUN.call` hook, right before the final layout node (run 304) runs, on the window thread:
+
+1. `device = [renderer+0x18]` (also the global at exe+30b9800, `G_DEVICE.glob`). Check device +0x2034 >= 0 and that the top entry has a colour target, as before.
+2. Write five words at `[device+0x25d0]` and add 20 to device +0x25d0: `0x5d`, then `0x71`, function low, function high, argument low, argument high. The 0x5d first makes sure anything batched before this point is drawn before the copy. The engine's own writers do exactly this inline (for example exe+1cd51db for XeSS, exe+140e689 for DLSS), with no space check.
+3. Call `RT_CLEAR` with colour 0 as planned (it writes opcode 4 behind the callback, so it runs after the copy).
+4. Let the layout node run.
+
+The mod's function runs later, on the command thread, at that exact place in the stream:
+
+- `list = [rcx]`, `ctx = [rcx+8]`.
+- Current target: `entry = [ctx+0x18] + [ctx+0x24] * 0x268`, colour texture `tex = [entry+0x10]`. (Or pass the texture pointer the mod read on the record side as the argument. They are the same object.)
+- **`[tex+0x10]` is the `ID3D12Resource`** (for the back buffer texture: the buffer being drawn this frame). **`[tex+0x18]` points to a dword holding the state the engine believes the resource is in** (D3D12_RESOURCE_STATES; a render target reads 4). Read it there, do not assume it.
+- `ResourceBarrier` from that state to COPY_SOURCE (0x800), `CopyResource` into the mod's own texture (same size and format as the back buffer, kept in COPY_DEST), `ResourceBarrier` back to the state read. Leave the engine's state dword alone. Barriers and copies do not change anything the engine has bound, so nothing needs restoring afterwards (the engine's own copy path does the same three calls).
+- Do not call anything that takes time or waits for the window thread: this is the engine's command thread.
+
+At Present the back buffer then holds the UI over a cleared picture and the mod's texture holds the finished 3D picture of that eye. The mod's texture is only touched by the mod, so its states are the mod's own business.
+
+Check at run time, in this order (not proven):
+1. Zero-difference control: a callback that copies and nothing else (no clear). The picture must be unchanged and the saved texture must equal the back buffer of a draw with the layout node skipped.
+2. Runs 305 to 307 (`CCopyColorRenderTargetRenderNode`, `CHdrOutputRenderNode`, check-skip end) come after the final layout node and see the cleared picture. If the output node at 306 does anything to the back buffer (a type 1 output draws onto the current target), the UI picture changes there. If that hurts, add a second callback after run 304 that copies the UI picture out and copies the saved 3D picture back into the target, so the rest of the frame and the flat window see a normal frame.
+3. The alpha the UI leaves on a cleared target (third pass, point b) is still open.
+4. The table entry for 0x71 must equal the handler found by `CMD_CALLBACK.body` (exe+164f0c0): `[exe+2907750 + 0x71*8]`. Check it at start and do not use the callback when it differs.
+
+### If an engine texture is wanted after all: what RT_COPY does with it
+
+`RT_COPY` (exe+162fd10, record side) only writes opcode 0x65. The work is in `RT_COPY_IMPL` (exe+163a480, command thread). Source = colour target of the top entry, destination = the texture passed.
+
+- **Same rectangle size, same engine format (texture +0x40), same sRGB flag (+0x5c) and same +0x44:** a plain `CopyTextureRegion`. The destination goes to COPY_DEST (0x400) and **stays there**; the source goes to COPY_SOURCE (0x800) and back to RENDER_TARGET (4). States are tracked in the dword at `[tex+0x18]` (`RES_TRANSITION`, exe+1637ee0).
+- **Anything differs: a shader copy.** The destination is pushed as a render target on the execute side and the source is drawn into it with a full-screen draw (linear filter when the sizes differ). **So RT_COPY converts formats and sizes itself; no match is needed**, but the destination must be a texture that can be a render target. Its end state after that path was not read to the end (the engine sets target states lazily at the next draw): read `[tex+0x18]`.
+- Either way the mod should read the state dword at `[tex+0x18]` at Present, transition from that for its own copy, and put it back.
+
+Engine texture object, fields used: +0x10 resource, +0x18 pointer to state, +0x20 and +0x28 a second resource and its state (used by the pop with flag bit 30), +0x40 engine format, +0x44 not identified (compared for the plain copy; sample count assumed), +0x48 width, +0x4c height, +0x50 mip, +0x54 slice, +0x5c sRGB flag. Engine formats (table exe+273df50, 7 dwords a row: typeless, UNORM, sRGB, target UNORM, target sRGB, 0, bits): 0 = RGBA8 (28), **1 = BGRA8 (87, the back buffer)**, 2 = R32F (41), 3 = RGBA16F (10), 4 = RGBA32F (2).
+
+Textures the mod could pass, both **not checked for size or format** (read +0x40, +0x48, +0x4c at run time):
+- **Scene colour:** renderer vtable +0x1d0 is slot 58, exe+18a9fb0: `return [renderer+0xb0]`. No arguments (`RTTI.Renderer.slot58`). It is the texture the output node draws from, most likely a 16 bit float format, so `RT_COPY` into it would take the shader path. Whether it is free after run 302 is not known: runs 305 and 306 (a copy node and a second output node) come later and may read it.
+- **The provider's texture:** in the layout node, `prov = [[node+0x128]+0x20]`, then `tex = [[prov]+0x38](rcx = prov, rdx = engine, r8 = renderer, r9d = 0, [rsp+0x20] = float)` where the float is exe+c91450 `(view data, camera slot)`: frame camera +0x1d1c when it is above 0 and at most the constant at exe+2982178, else 1.0 (`UI_PROVIDER.call`, the call is at match+0x24). Only the earlier layout node has a provider. The provider's class and whether a call hands out a new texture each time were not read.
+
+### Leads, not followed
+
+- Device +0x2532 switches the engine's own D3D12 event names on (exe+1630000 writes a begin-event command with the pass name when it is 1; names such as "xessD3D12Execute" exist in the exe). It reads 0 in the game, which is why the probe saw no markers. Setting it may give named passes for debugging. Not read further.
+- A node hook could also write a 0x71 callback after any other node, which gives the mod an ordered D3D12 hook anywhere in the frame (for example for a later depth copy).
+
+### New signatures (fifth pass)
+
+| Name | What it is | Address | Signature | Proven or assumed |
+|---|---|---|---|---|
+| `CMD_TABLE.glob` | Command thread loop (exe+16311f0): the handler table | match exe+163122a; disp32 at match+0x3 resolves to exe+2907750 | `4C 8D 2D ?? ?? ?? ?? 48 89 74 24 78 4C 89 64 24 70` | Proven statically |
+| `CMD_DISPATCH.loop` | Same loop: `movzx eax, word [cursor]`, then `call [table+rax*8]` at match+0xa with `rcx` = ctx, `rdx` = &cursor | match exe+16312a0 | `0F B7 01 48 8D 55 E7 48 8B CB 41 FF 54 C5 00` | Proven statically |
+| `CMD_CALLBACK.body` | **Opcode 0x71 handler**: reads the function and the argument, calls the function | match exe+164f0ee; function start exe+164f0c0 (match minus 0x2e) | `48 8B 81 ?? ?? ?? ?? 49 C1 E1 20 4D 0B C8 48 89 4C 24 28` | Proven statically. That a mod function called this way is safe is **assumed** from DLSS and XeSS using it |
+| `CMD_FLUSH_BATCH.body` | Draws the pending batched vertices (exe+1639740, `rcx` = ctx). Opcode 0x5d runs it | match exe+1639763; function start exe+1639740 (match minus 0x23) | `8B B1 ?? ?? ?? ?? 48 8B D9 33 ED C7 44 24 3C ?? ?? ?? ?? 48 8B 83` | Proven statically |
+| `CMD_KICK.body` | Hands the recorded stream to the command thread (exe+1630df0, `rcx` = device, `dl` = wait) | match exe+1630e17; function start exe+1630df0 (match minus 0x27) | `44 8B B1 ?? ?? ?? ?? 49 3B F6 0F 83 ?? ?? ?? ?? 48 8D 54 24 50` | Proven statically |
+| `RT_COPY_IMPL.body` | Opcode 0x65 on the command thread (exe+163a480): the format and size test that picks the plain copy | match exe+163a584; function start exe+163a480 (match minus 0x104) | `3B 53 40 0F 85 ?? ?? ?? ?? 8B 43 5C 41 39 46 5C` | Plain copy path proven. Shader path read in outline |
+| `RES_TRANSITION.body` | State change helper (exe+1637ee0): `(ctx, resource, state pointer, new state)` | match exe+1637eea; function start exe+1637ee0 (match minus 0xa) | `41 8B 00 41 8B D9 49 8B F8 44 3B C8 74 39` | Proven statically |
+| `G_DEVICE.glob` | Global pointer to the device, read in the present function | match exe+16287f1; disp32 at match+0x3 resolves to exe+30b9800 | `48 8B 1D ?? ?? ?? ?? 48 8D 50 10 48 8B CB E8 ?? ?? ?? ?? 48 8B CB` | Proven statically |
+| `UI_PROVIDER.call` | Layout node: takes the provider and calls its vtable +0x38 (at match+0x24) | match exe+1c81b41 | `4D 8B 52 20 41 8B D4 48 8B CE 4D 8B 1A E8` | Call shape proven. The provider's class was not read |
+
+New RTTI row in sigcheck: `CDX12KatanaRenderer` slot 58 (exe+18a9fb0, scene colour texture getter).
+
 ## Checking the signatures
 
 On RigB:
@@ -524,4 +616,4 @@ On RigB:
 py -3.12 C:\VRLab\games\WoLongVR\tools\sigcheck.py
 ```
 
-It scans the analysis copy in `re\` by default (pass another path as the first argument), every executable section by its flags, and prints the match count per signature. Expected last line: `RESULT: 96 of 96 rows pass (every signature matches exactly once)`. Pointing it at the Steam exe gives 0 matches, because `.text` is encrypted there. After a game patch: make a new analysis copy with Steamless, run the check, and send any row that is not 1 back to Fable.
+It scans the analysis copy in `re\` by default (pass another path as the first argument), every executable section by its flags, and prints the match count per signature. Expected last line: `RESULT: 106 of 106 rows pass (every signature matches exactly once)`. Pointing it at the Steam exe gives 0 matches, because `.text` is encrypted there. After a game patch: make a new analysis copy with Steamless, run the check, and send any row that is not 1 back to Fable.
