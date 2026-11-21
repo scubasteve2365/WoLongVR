@@ -419,11 +419,11 @@ static void ApplyEyeSize(uint8_t* app) {
     // 30 s into a launch, while a save or the title was loading) crashed in ntdll (RigB, 2026-11-20).
     // Successful re-applies (RigB, 2026-11-21) all came at about 23 s or later with a steady 3D scene; at 10 to 14 s on
     // the title it crashed every time, so both conditions are required.
-    bool alreadyThere = false;
-    if (g_resIdRender && g_resIdRender[0] == 1 && g_resIdRender[1] == 1 && g_eyeTargetW > 0) {
-        for (int i = 0; i < 15; i++) if (g_resTable[i * 0x1c + 4] == 1 && *(int*)(g_resTable + i * 0x1c + 8) == g_eyeTargetW && *(int*)(g_resTable + i * 0x1c + 0xc) == g_eyeTargetH) alreadyThere = true;
-    }
-    if (!alreadyThere && (g_presentsTotal < 600 || g_steady3d < 300 || GetTickCount64() - g_t0 < 25000)) return;
+    // The target size comes first: with the size already written at start, the check below finds it at once and the eye
+    // ring is made right away. Before (build 1 to 3), the target was only set after the 25 s and steady-3D guard, so the
+    // headset stayed black through the title and the first load (RigB, 2026-11-21: ring made at 25 s).
+    // First run (no size from the last run): keep the old order, the target waits for the guard too.
+    if (!g_eyeTargetW && g_startW <= 0 && (g_presentsTotal < 600 || g_steady3d < 300 || GetTickCount64() - g_t0 < 25000)) return;
     if (!g_eyeTargetW) {
         int rw = wxr::RecommendedWidth(), rh = wxr::RecommendedHeight();
         if (rw <= 0) return;
@@ -438,6 +438,11 @@ static void ApplyEyeSize(uint8_t* app) {
           swprintf_s(b, L"%d", g_eyeTargetH); WritePrivateProfileStringW(L"Settings", L"EyeH", b, ini.c_str()); }
         Log("RENDERSIZE headset recommends %dx%d, Resolution %d%%: eyes %dx%d%s", rw, rh, (int)lroundf(g_set.resolution * 100), g_eyeTargetW, g_eyeTargetH, g_eye169 ? " (16:9, stretched over the eye)" : "");
     }
+    bool alreadyThere = false;
+    if (g_resIdRender && g_resIdRender[0] == 1 && g_resIdRender[1] == 1 && g_eyeTargetW > 0) {
+        for (int i = 0; i < 15; i++) if (g_resTable[i * 0x1c + 4] == 1 && *(int*)(g_resTable + i * 0x1c + 8) == g_eyeTargetW && *(int*)(g_resTable + i * 0x1c + 0xc) == g_eyeTargetH) alreadyThere = true;
+    }
+    if (!alreadyThere && (g_presentsTotal < 600 || g_steady3d < 300 || GetTickCount64() - g_t0 < 25000)) return;
     uint8_t* e = nullptr;
     for (int i = 0; i < 15; i++) if (g_resTable[i * 0x1c + 4] == 1) { e = g_resTable + i * 0x1c; break; }
     if (!e) { static bool told = false; if (!told) { told = true; Log("RENDERSIZE no table entry with id 1: game size kept"); } return; }
@@ -854,6 +859,12 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
     bool no3d = ctorNow == lastCtor;  // no frame camera built since the last draw: a loading screen or a held frame
     lastCtor = ctorNow;
     g_steady3d = no3d ? 0 : g_steady3d + 1;
+    {   // loading timeline: log each stretch of draws without a 3D camera that lasted over half a second
+        static uint64_t since = 0; static bool in2d = false;
+        uint64_t now = GetTickCount64();
+        if (no3d && !in2d) { in2d = true; since = now; }
+        else if (!no3d && in2d) { in2d = false; if (now - since > 500) Log("SCENE %.1f s without a 3D camera (loading or a 2D screen) ended", (now - since) / 1000.0); }
+    }
     bool single = g_singleDraws > 0; if (single) g_singleDraws--;
     if (have && ((no3d && g_monoLoading) || g_forceMono || single)) {
         g_drawEye = 4; g_drawViews = v; g_uiPhase = 0; c_monoDraws++;
