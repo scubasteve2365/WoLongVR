@@ -317,6 +317,23 @@ static void HookResize(IDXGISwapChain* sc) {
     Log("HOOKED IDXGISwapChain::ResizeTarget %s (ignored while VR runs)", MH_StatusToString(t));
 }
 static std::atomic<bool> g_askReset{false};
+// The game fits its final picture into the window's client area (app +0x920, from GetClientRect): with the window left
+// at its own size the 3D filled only a 1920x1080 corner of the eye-size back buffer, and sizing the real window to the
+// eye broke the game's menus (RigB, 2026-11-20). So the game's own window reports the eye size as its client area while
+// VR runs, and the real window stays as it is. ini ClientSize=0 turns this off.
+using GetClientRectFn = BOOL(WINAPI*)(HWND, LPRECT);
+static GetClientRectFn o_getClientRect;
+static int g_clientSize = 1;
+static BOOL WINAPI H_getClientRect(HWND h, LPRECT r) {
+    BOOL ok = o_getClientRect(h, r);
+    uint8_t* app = App();
+    if (ok && r && g_clientSize && g_vrOn && g_eyeTargetW > 0 && app && h == *(HWND*)(app + 0x918)) {
+        static int told = 0;
+        if (told++ < 3) Log("RENDERSIZE game window client %ldx%ld reported as %dx%d", r->right - r->left, r->bottom - r->top, g_eyeTargetW, g_eyeTargetH);
+        r->left = r->top = 0; r->right = g_eyeTargetW; r->bottom = g_eyeTargetH;
+    }
+    return ok;
+}
 
 static std::atomic<uint64_t> g_presentsTotal{0};
 static void ApplyEyeSize(uint8_t* app) {
@@ -1073,7 +1090,14 @@ static void InitThread() {
     if (!g_resIdRender || resOut != g_resIdRender + 1) { Log("RENDERSIZE id bytes not where expected: game size kept"); g_resIdRender = nullptr; }
     g_eyeSizeMode = Ini(L"EyeSize", 1);
     g_eyeSizeWindowId = Ini(L"EyeSizeWindow", 1);
-    g_eye169 = Ini(L"Eye169", 0);  // square by default (Steve, 2026-11-20); 16:9 kept as a switch
+    g_eye169 = Ini(L"Eye169", 0);
+    g_clientSize = Ini(L"ClientSize", 1);
+    if (g_clientSize) {
+        void* gcr = (void*)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetClientRect");
+        MH_STATUS st = gcr ? MH_CreateHook(gcr, (void*)H_getClientRect, (void**)&o_getClientRect) : MH_ERROR_FUNCTION_NOT_FOUND;
+        if (st == MH_OK) st = MH_EnableHook(gcr);
+        Log("HOOKED GetClientRect %s", MH_StatusToString(st));
+    }  // square by default (Steve, 2026-11-20); 16:9 kept as a switch
     g_monoLoading = Ini(L"MonoLoading", 1);
     g_hudSplit = Ini(L"HudSplit", 0);  // build 1: off (the UI-only draw faulted in Streamline)
     g_keepTail = Ini(L"UiKeepTail", 1);
@@ -1117,6 +1141,7 @@ static void InitThread() {
     } else Log("VR off (ini VR=0)");
 }
 
+static bool SafeRead(const void* p, void* out, size_t n);
 static std::atomic<int> g_exLogged{0};
 static LONG CALLBACK ExHandler(EXCEPTION_POINTERS* e) {
     DWORD code = e->ExceptionRecord->ExceptionCode;
@@ -1131,6 +1156,20 @@ static LONG CALLBACK ExHandler(EXCEPTION_POINTERS* e) {
         Log("EXCEPTION %08lx at %p (%ls +%zx) info %llx %llx tid %lu rax %llx rcx %llx rdx %llx r8 %llx rsp %llx", code, ip, name,
             m ? (size_t)(ip - (uint8_t*)m) : 0, (unsigned long long)e->ExceptionRecord->ExceptionInformation[0],
             (unsigned long long)e->ExceptionRecord->ExceptionInformation[1], GetCurrentThreadId(), c->Rax, c->Rcx, c->Rdx, c->R8, c->Rsp);
+        // Return addresses on the stack that point into a loaded module, for finding the caller.
+        const uint64_t* sp = (const uint64_t*)c->Rsp;
+        char trail[600] = {}; int at = 0;
+        for (int i = 0; i < 64 && at < 560; i++) {
+            uint64_t v = 0;
+            if (!SafeRead(sp + i, &v, 8)) break;
+            HMODULE mm = nullptr;
+            if (v > 0x10000 && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)v, &mm) && mm) {
+                wchar_t nm[MAX_PATH]; GetModuleFileNameW(mm, nm, MAX_PATH);
+                const wchar_t* base = wcsrchr(nm, L'\\'); base = base ? base + 1 : nm;
+                at += snprintf(trail + at, sizeof trail - at, " %ls+%llx", base, (unsigned long long)(v - (uint64_t)mm));
+            }
+        }
+        Log("EXCEPTION stack:%s", trail);
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
