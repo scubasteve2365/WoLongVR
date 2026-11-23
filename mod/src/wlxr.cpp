@@ -97,11 +97,12 @@ static ID3D11RenderTargetView* g_projRtv[2][8] = {};
 static const int kSlots = 4;
 enum SlotState { Free = 0, Writing = 1, Ready = 2, Shown = 3 };
 struct Slot {
-    ID3D11Texture2D* xrTex[3] = {};   // left eye, right eye, HUD (the game's UI on a transparent picture)
-    HANDLE share[3] = {};
-    ID3D12Resource* gameTex[3] = {};
-    ID3D11ShaderResourceView* hudSrv = nullptr;
-    bool hasHud = false;
+    ID3D11Texture2D* xrTex[4] = {};   // left eye, right eye, HUD over black, HUD over white
+    HANDLE share[4] = {};
+    ID3D12Resource* gameTex[4] = {};
+    ID3D11ShaderResourceView* hudSrv = nullptr;              // HUD over black, read as sRGB (one-picture fallback)
+    ID3D11ShaderResourceView* hudRaw[2] = {};                // HUD over black and over white, raw bytes
+    bool hasHud = false, hasHudW = false;
     std::atomic<int> state{Free};
     uint64_t readyValue = 0;     // game fence value when both copies are done
     uint64_t releaseValue = 0;   // XR fence value when the XR side finished reading
@@ -142,10 +143,11 @@ static bool CreateDeviceForRuntime(const LUID& want) {
 }
 
 // Flat panels drawn into the eyes' projection images (Steady). From Trine 5 VR's stage pass (same author, MIT).
-static ID3D11VertexShader* g_vs; static ID3D11PixelShader* g_ps; static ID3D11PixelShader* g_psHud; static ID3D11Buffer* g_cb;
+static ID3D11VertexShader* g_vs; static ID3D11PixelShader* g_ps; static ID3D11PixelShader* g_psHud; static ID3D11PixelShader* g_psHud2; static ID3D11Buffer* g_cb;
 static ID3D11SamplerState* g_linear; static ID3D11RasterizerState* g_noCull; static ID3D11BlendState* g_alphaBlend; static ID3D11BlendState* g_hudBlend;
 static const char* kPanelShader = R"(
 Texture2D src : register(t0);
+Texture2D srcW : register(t1);
 SamplerState linearClamp : register(s0);
 cbuffer Panel : register(b0) { float4 corner[4]; };
 void vs(uint id : SV_VertexID, out float4 pos : SV_Position, out float2 uv : TEXCOORD0) {
@@ -162,6 +164,17 @@ float4 psHud(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     float a = saturate(max(c.r, max(c.g, c.b)) * 4.0);
     return float4(c, a);
 }
+// Build 4: the left eye's UI is drawn over black, the right eye's over white (the UI is the same in both). The game blends
+// in stored (sRGB-encoded) values, so: over black B = a*c, over white W = a*c + (1 - a). Coverage a = 1 - (W - B), the
+// colour c = B / a, turned to linear light and premultiplied for the panel blend. Both read as raw bytes.
+float3 ToLinear(float3 x) { return x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4); }
+float4 psHud2(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    float3 b = src.Sample(linearClamp, uv).rgb, w = srcW.Sample(linearClamp, uv).rgb;
+    float a = saturate(1.0 - dot(w - b, float3(1, 1, 1)) / 3.0);
+    if (a < 1.0 / 255.0) return float4(0, 0, 0, 0);
+    float3 c = saturate(b / a);
+    return float4(ToLinear(c) * a, a);
+}
 )";
 static bool CreatePanelPass() {
     HMODULE dc = LoadLibraryA("d3dcompiler_47.dll");
@@ -176,6 +189,8 @@ static bool CreatePanelPass() {
     g_dev->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &g_vs);
     g_dev->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &g_ps);
     { ID3DBlob* hb = nullptr; if (SUCCEEDED(compile(kPanelShader, n, "panel", nullptr, nullptr, "psHud", "ps_5_0", 0, 0, &hb, &err))) { g_dev->CreatePixelShader(hb->GetBufferPointer(), hb->GetBufferSize(), nullptr, &g_psHud); hb->Release(); } }
+    { ID3DBlob* hb = nullptr; if (SUCCEEDED(compile(kPanelShader, n, "panel", nullptr, nullptr, "psHud2", "ps_5_0", 0, 0, &hb, &err))) { g_dev->CreatePixelShader(hb->GetBufferPointer(), hb->GetBufferSize(), nullptr, &g_psHud2); hb->Release(); }
+      else Log("XR HUD shader 2 error %s", err ? (const char*)err->GetBufferPointer() : "?"); }
     vsb->Release(); psb->Release();
     D3D11_BUFFER_DESC cb{}; cb.ByteWidth = 64; cb.Usage = D3D11_USAGE_DEFAULT; cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     g_dev->CreateBuffer(&cb, nullptr, &g_cb);
@@ -209,7 +224,7 @@ static bool MakeSwap(Swap& s, int w, int h, uint64_t usage, int64_t format = 0) 
 
 // XR thread: the ring at the game image's size, plus the projection swapchains at the same size.
 static bool CreateRing() {
-    for (auto& s : g_slots) for (int e = 0; e < 3; e++) {
+    for (auto& s : g_slots) for (int e = 0; e < 4; e++) {
         D3D11_TEXTURE2D_DESC d{}; d.Width = g_ringW; d.Height = g_ringH; d.MipLevels = 1; d.ArraySize = 1;
         d.Format = g_bgra ? DXGI_FORMAT_B8G8R8A8_TYPELESS : DXGI_FORMAT_R8G8B8A8_TYPELESS; d.SampleDesc.Count = 1; d.Usage = D3D11_USAGE_DEFAULT;
         d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
@@ -227,6 +242,11 @@ static bool CreateRing() {
             D3D11_SHADER_RESOURCE_VIEW_DESC sv{}; sv.Format = g_bgra ? DXGI_FORMAT_B8G8R8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
             sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; sv.Texture2D.MipLevels = 1;
             g_dev->CreateShaderResourceView(s.xrTex[2], &sv, &s.hudSrv);
+        }
+        if (e >= 2) {
+            D3D11_SHADER_RESOURCE_VIEW_DESC sv{}; sv.Format = g_bgra ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+            sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; sv.Texture2D.MipLevels = 1;
+            g_dev->CreateShaderResourceView(s.xrTex[e], &sv, &s.hudRaw[e - 2]);
         }
     }
     // The eye swapchains take the game image's byte order, so the copy is a plain copy. The game's back buffer holds
@@ -440,16 +460,20 @@ static void PlaceMenu(const XrView* v, const MenuSnapshot& m) {
     memcpy(g_menuPose + 3, turn, sizeof turn);
     g_menuSize[0] = 1.0f * m.size; g_menuSize[1] = g_menuSize[0] * MenuHeight() / (float)MenuWidth();
 }
-static void DrawRect(ID3D11ShaderResourceView* srv, const float* corners, ID3D11PixelShader* ps = nullptr) {
+static void DrawRect(ID3D11ShaderResourceView* srv, const float* corners, ID3D11PixelShader* ps = nullptr, ID3D11ShaderResourceView* srv2 = nullptr) {
     g_ctx->UpdateSubresource(g_cb, 0, nullptr, corners, 0, 0);
     g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     g_ctx->IASetInputLayout(nullptr);
     g_ctx->VSSetShader(g_vs, nullptr, 0); g_ctx->VSSetConstantBuffers(0, 1, &g_cb);
-    g_ctx->PSSetShader(ps ? ps : g_ps, nullptr, 0); g_ctx->PSSetSamplers(0, 1, &g_linear); g_ctx->PSSetShaderResources(0, 1, &srv);
+    g_ctx->PSSetShader(ps ? ps : g_ps, nullptr, 0); g_ctx->PSSetSamplers(0, 1, &g_linear); ID3D11ShaderResourceView* two[2] = {srv, srv2}; g_ctx->PSSetShaderResources(0, 2, two);
     g_ctx->Draw(4, 0);
-    ID3D11ShaderResourceView* no = nullptr; g_ctx->PSSetShaderResources(0, 1, &no);
+    ID3D11ShaderResourceView* no[2] = {}; g_ctx->PSSetShaderResources(0, 2, no);
 }
 static ID3D11ShaderResourceView* g_menuSrv;  // this frame's menu, null when hidden
+static void HudDraw(const float* corners) {
+    if (g_shown->hasHudW && g_psHud2 && g_shown->hudRaw[0] && g_shown->hudRaw[1]) DrawRect(g_shown->hudRaw[0], corners, g_psHud2, g_shown->hudRaw[1]);
+    else DrawRect(g_shown->hudSrv, corners, g_psHud);
+}
 static Swap g_hudSwap;
 static bool HudQuad(XrCompositionLayerQuad& q, const XrView* views) {
     if (!g_shown || !g_shown->hasHud || !g_shown->hudSrv || !g_eyeFormat || g_ringW <= 0) return false;
@@ -479,7 +503,7 @@ static bool HudQuad(XrCompositionLayerQuad& q, const XrView* views) {
         g_ctx->RSSetViewports(1, &vp); g_ctx->RSSetState(g_noCull); g_ctx->OMSetRenderTargets(1, &rtv[idx], nullptr);
         g_ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff); g_ctx->OMSetDepthStencilState(nullptr, 0);
         const float full[16] = {-1, 1, 0.5f, 1, 1, 1, 0.5f, 1, -1, -1, 0.5f, 1, 1, -1, 0.5f, 1};
-        DrawRect(g_shown->hudSrv, full, g_psHud);
+        HudDraw(full);
         ID3D11RenderTargetView* none = nullptr; g_ctx->OMSetRenderTargets(1, &none, nullptr);
     }
     p_release(g_hudSwap.handle, nullptr);
@@ -535,7 +559,7 @@ static bool OpenGameSide(ID3D12CommandQueue* q) {
     if (FAILED(g_dev->OpenSharedFence(h, __uuidof(ID3D11Fence), (void**)&g_gameFence11))) { CloseHandle(h); return false; }
     CloseHandle(h);
     if (FAILED(g_gameDev->OpenSharedHandle(g_xrFenceShare, __uuidof(ID3D12Fence), (void**)&g_xrFence12))) return false;
-    for (auto& s : g_slots) for (int e = 0; e < 3; e++)
+    for (auto& s : g_slots) for (int e = 0; e < 4; e++)
         if (FAILED(g_gameDev->OpenSharedHandle(s.share[e], __uuidof(ID3D12Resource), (void**)&s.gameTex[e]))) { Log("XR game side could not open a slot"); return false; }
     for (int i = 0; i < 8; i++)
         if (FAILED(g_gameDev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, __uuidof(ID3D12CommandAllocator), (void**)&g_alloc[i]))) return false;
@@ -576,9 +600,10 @@ void SubmitEye(ID3D12CommandQueue* queue, ID3D12Resource* image, int eye, const 
         }
         if (!g_writing) { std::lock_guard<std::mutex> sl(g_statMx); g_stats.skippedNoRing++; return; }
         g_writing->views = used;
-        g_writing->hasHud = false;
+        g_writing->hasHud = false; g_writing->hasHudW = false;
     }
     if (eye == 2) g_writing->hasHud = true;
+    if (eye == 3) g_writing->hasHudW = true;
     int a = g_allocAt;
     if (g_gameFence12->GetCompletedValue() < g_allocDone[a]) { std::lock_guard<std::mutex> sl(g_statMx); g_stats.skippedBusy++; return; }
     g_alloc[a]->Reset();
@@ -701,7 +726,7 @@ static bool CopyEye(int e, XrCompositionLayerProjectionView& out) {
             HudRect(headPose, g_ringW / (float)g_ringH, rect, size);
             Corners(rect, size, pose, fov, corners);
             g_ctx->OMSetBlendState(g_alphaBlend, nullptr, 0xffffffff);
-            DrawRect(g_shown->hudSrv, corners, g_psHud);
+            HudDraw(corners);
             g_ctx->OMSetBlendState(g_alphaBlend, nullptr, 0xffffffff);
         }
         if (g_menuSrv) {

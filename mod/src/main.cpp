@@ -35,7 +35,7 @@
 #include <d3d12.h>
 #include <dxgi1_4.h>
 
-static const char* kVersion = "build 3";
+static const char* kVersion = "build 4";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -178,7 +178,15 @@ static std::atomic<uint64_t> c_eyeMatched{0}, c_eyeUnmatched{0}, c_submits{0};
 static int g_mode = 1;
 static int g_drawEye = -1;                        // window thread: the eye RENDER_EXEC is drawing now
 static wxr::Views g_drawViews;
-struct RecViews { void* rec; wxr::Views views; };
+static int g_lensFields = 1;                 // ini LensFields
+static std::atomic<int> g_fromGame{1};       // ini EyeFromGame (lab `fromgame`): eye cameras start from the game's camera
+static std::atomic<float> g_fakeYaw{0.f};    // lab: head turned by this many degrees (camera only)
+static std::atomic<bool> g_eyeDump{false};
+// game[]: the game's own eye, target and up (record +0x10..+0x3c) before the culling camera was put in. The eye cameras
+// start from these: starting from the record (which holds the culling camera, already turned and moved by the head)
+// applied the head pose twice: double turn, double move (Steve's "orbit" in build 3; RigB 2026-11-23: 30 degree head
+// turn gave a 60 degree view turn).
+struct RecViews { void* rec; wxr::Views views; float game[12]; };
 static RecViews g_recViews[8];
 static int g_recAt = 0;
 static std::atomic<uint64_t> c_exec{0}, c_execNoRec{0};
@@ -255,6 +263,15 @@ static void HeadCamera(uint8_t* c, int e, const wxr::Views& v) {
     float l = std::tan(v.fov[e][0]), r = std::tan(v.fov[e][1]), u = std::tan(v.fov[e][2]), d = std::tan(v.fov[e][3]);
     float* P = (float*)(c + 0xc0);  // row vectors, reversed Z: keep the game's depth terms, replace the lens
     P[0] = 2.f / (r - l); P[1] = 0; P[4] = 0; P[5] = 2.f / (u - d); P[8] = (r + l) / (r - l); P[9] = (u + d) / (u - d);
+    if (g_lensFields) {
+        // Build 4: the record's FOV (+0x148, vertical, radians) and aspect (+0x14c) kept the game's 50 degrees and 16:9-ish
+        // shape while +0xc0 held the eye's lens. Streamline (DLSS) and every pass that rebuilds a projection from these
+        // fields saw a much narrower lens than the picture (RigB 2026-11-23: 0.873 rad, 1.150 against a 90 x 90 lens).
+        // They now carry the eye's lens as the nearest symmetric one.
+        float th = (u - d) * 0.5f, tw = (r - l) * 0.5f;
+        *(float*)(c + 0x148) = 2.f * std::atan(th);
+        *(float*)(c + 0x14c) = tw / th;
+    }
     c[0x160] = 1; c[0x161] = 0;
     if (g_camUpdate) g_camUpdate(c, true, false);
 }
@@ -503,7 +520,7 @@ static void* __fastcall H_ctor(void* rec, void* alloc, uint8_t* src, float a4, u
     if (vr && g_mode == 1) {
         std::lock_guard<std::mutex> lk(g_tagMx);
         RecViews& t = g_recViews[g_recAt++ & 7];
-        t.rec = r; t.views = g_pairViews;
+        t.rec = r; t.views = g_pairViews; memcpy(t.game, save + 0x10, sizeof t.game);
     }
     if (touch) memcpy(src, save, sizeof save);
     return r;
@@ -596,6 +613,18 @@ static int g_hudPanel = 0;
 static ID3D12Resource* g_saveTex[2] = {};
 static ID3D12Resource* g_hudTex = nullptr;     // the UI on transparent, from the left eye draw
 static std::atomic<int> g_hudSaved{0};
+// Views travel with the copy (build 4): each eye draw gets a number; its views go in a ring under that number and the
+// number rides in the callback's argument (bits 16+). The callback, in stream order, marks which draw the saved texture
+// now holds, and Present submits it with that draw's views, not with whatever draw the window thread did last.
+static wxr::Views g_viewRing[16];
+static std::atomic<int> g_viewsTravel{1};  // ini ViewsTravel, lab `travel`
+static std::atomic<uint32_t> g_drawNo{0};
+static std::atomic<uint32_t> g_savedNo[2];
+static std::atomic<uint64_t> c_lagSum{0}, c_lagN{0}, c_lagMax{0};
+static std::atomic<uint64_t> c_pSaved{0}, c_pMono{0}, c_pDirect{0}, c_pHud{0}, c_pNoHud{0};
+static ID3D12Resource* g_hudTexW = nullptr;    // build 4: the UI over white, from the right eye draw
+static std::atomic<int> g_hudSavedW{0};
+static int g_hudWhite = 1;                     // ini HudWhite: right eye's UI drawn over white for exact HUD coverage
 static std::atomic<int> g_saved[2] = {};      // set when the callback copied this eye's picture in the current draw
 static std::atomic<uint64_t> c_uiCallbacks{0}, c_uiCallbackFail{0};
 static bool g_cbTableOk = false;
@@ -621,7 +650,8 @@ static void UiAfterRaw(void** pair, uint64_t eye) {
     auto* res = *(ID3D12Resource**)(tex + 0x10);
     auto* statePtr = *(uint32_t**)(tex + 0x18);
     if (!res || !statePtr) { c_uiCallbackFail++; return; }
-    bool takeHud = eye == 0 && EnsureTex(res, g_hudTex);
+    ID3D12Resource*& hudDst = eye == 0 ? g_hudTex : g_hudTexW;
+    bool takeHud = (eye == 0 || g_hudWhite) && EnsureTex(res, hudDst);
     D3D12_RESOURCE_STATES st = (D3D12_RESOURCE_STATES)*statePtr;
     D3D12_RESOURCE_BARRIER b[2] = {};
     for (auto& x : b) { x.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; x.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; }
@@ -629,7 +659,7 @@ static void UiAfterRaw(void** pair, uint64_t eye) {
     if (takeHud) {
         b[0].Transition.pResource = res; b[0].Transition.StateBefore = st; b[0].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
         if (st != D3D12_RESOURCE_STATE_COPY_SOURCE) list->ResourceBarrier(1, b);
-        list->CopyResource(g_hudTex, res);
+        list->CopyResource(hudDst, res);
         b[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE; b[0].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
     } else {
         b[0].Transition.pResource = res; b[0].Transition.StateBefore = st; b[0].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
@@ -643,7 +673,7 @@ static void UiAfterRaw(void** pair, uint64_t eye) {
     list->ResourceBarrier(1, &b[1]);
     b[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST; b[0].Transition.StateAfter = st;
     if (st != D3D12_RESOURCE_STATE_COPY_DEST) list->ResourceBarrier(1, b);
-    if (takeHud) g_hudSaved = 1;
+    if (takeHud) (eye == 0 ? g_hudSaved : g_hudSavedW) = (int)(g_drawNo.load() | 1);
 }
 static void UiCopyRaw(void** pair, uint64_t eye) {
     auto* list = (ID3D12GraphicsCommandList*)pair[0];
@@ -693,8 +723,8 @@ static void UiCopyRaw(void** pair, uint64_t eye) {
             c.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
             c.Transition.StateBefore = st; c.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
             if (st != D3D12_RESOURCE_STATE_RENDER_TARGET) list->ResourceBarrier(1, &c);
-            const float zero[4] = {0, 0, 0, 0};
-            list->ClearRenderTargetView(h, zero, 0, nullptr);
+            const float zero[4] = {0, 0, 0, 0}, white[4] = {1, 1, 1, 1};
+            list->ClearRenderTargetView(h, (eye == 1 && g_hudWhite) ? white : zero, 0, nullptr);
             if (st != D3D12_RESOURCE_STATE_RENDER_TARGET) { std::swap(c.Transition.StateBefore, c.Transition.StateAfter); list->ResourceBarrier(1, &c); }
         }
     }
@@ -702,7 +732,7 @@ static void UiCopyRaw(void** pair, uint64_t eye) {
     c_uiCallbacks++;
 }
 static void __fastcall UiCopyCallback(void** pair, uint64_t arg) {
-    __try { if (arg & 0x100) UiAfterRaw(pair, arg & 0xff); else UiCopyRaw(pair, arg & 0xff); } __except (EXCEPTION_EXECUTE_HANDLER) { c_uiCallbackFail++; }
+    __try { if (arg & 0x100) UiAfterRaw(pair, arg & 0xff); else { UiCopyRaw(pair, arg & 0xff); g_savedNo[arg & 1] = (uint32_t)(arg >> 16); } } __except (EXCEPTION_EXECUTE_HANDLER) { c_uiCallbackFail++; }
 }
 static bool WriteCallback(uint8_t* device, uint64_t arg) {
     uint32_t* w = *(uint32_t**)(device + 0x25d0);
@@ -730,7 +760,9 @@ static bool InsertUiCopy(uint8_t* device, int eye) {
     if (si < 0) return false;
     uint8_t* top = *(uint8_t**)(device + 0x2028) + si * 0x268;
     if (*(int*)top <= 0) return false;
-    if (!WriteCallback(device, (uint64_t)eye)) return false;
+    uint32_t no = ++g_drawNo;
+    g_viewRing[no & 15] = g_drawViews;
+    if (!WriteCallback(device, (uint64_t)eye | ((uint64_t)no << 16))) return false;
     return true;
 }
 
@@ -838,10 +870,11 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
     c_exec++;
     uint8_t* rec = (g_vrOn && g_mode == 1 && vd) ? *(uint8_t**)(vd + 0x150) : nullptr;
     wxr::Views v;
+    float gameCam[12];
     bool have = false;
     if (rec) {
         std::lock_guard<std::mutex> lk(g_tagMx);
-        for (auto& t : g_recViews) if (t.rec == rec) { v = t.views; have = true; break; }
+        for (auto& t : g_recViews) if (t.rec == rec) { v = t.views; memcpy(gameCam, t.game, sizeof gameCam); have = true; break; }
     }
     float tw = g_twiceFlat.load();
     if (!have && tw > -1.f && vd && *(uint8_t**)(vd + 0x150)) {  // lab, flat: draw the packet twice, the second moved sideways by tw (0 = control)
@@ -885,7 +918,14 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
     }
     for (int eye = 0; eye < 2; eye++) {
         memcpy(rec, save, sizeof save);
+        if (g_fromGame) memcpy(rec + 0x10, gameCam, sizeof gameCam);
         HeadCamera(rec, eye, v);
+        if (g_eyeDump && eye == 0) {
+            g_eyeDump = false;
+            Log("EYEDUMP left eye lens: tan left %.4f right %.4f up %.4f down %.4f (fov %.1f x %.1f deg)", std::tan(v.fov[0][0]), std::tan(v.fov[0][1]),
+                std::tan(v.fov[0][2]), std::tan(v.fov[0][3]), (v.fov[0][1] - v.fov[0][0]) * 57.2958f, (v.fov[0][2] - v.fov[0][3]) * 57.2958f);
+            DumpCamera("left eye after HeadCamera", rec);
+        }
         g_drawEye = eye; g_drawViews = v; g_uiPhase = uiDraw ? 1 : 0;
         g_nodeIdx = 0;
         g_tracing = split && eye == 1; g_traceN = 0;  // the right eye draw is traced (its layout run is skipped once a list exists)
@@ -998,6 +1038,18 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
         if (g_optVsync && *g_optVsync != 1) { *g_optVsync = 1; Log("GAMESET the game's VSync was on: turned off, the headset paces the game"); }
         ApplyEyeSize(app);
         { wxr::HudPlacement hp; hp.mode = g_set.hudMode; hp.size = g_set.hudSize; hp.across = g_set.hudAcross; hp.height = g_set.hudHeight; hp.distance = g_set.hudDistance; wxr::SetHud(hp); }
+        if (float fy = g_fakeYaw.load()) {  // lab: as if the head turned left by fy degrees about the point between the eyes
+            float h = fy * 0.0087266f, q[4] = {0, std::sin(h), 0, std::cos(h)};
+            float mid[3]; for (int i = 0; i < 3; i++) mid[i] = (v.local[0][i] + v.local[1][i]) * 0.5f;
+            for (int e = 0; e < 2; e++) {
+                float o[4], *r = v.rot[e];
+                o[0] = q[3] * r[0] + q[0] * r[3] + q[1] * r[2] - q[2] * r[1]; o[1] = q[3] * r[1] - q[0] * r[2] + q[1] * r[3] + q[2] * r[0];
+                o[2] = q[3] * r[2] + q[0] * r[1] - q[1] * r[0] + q[2] * r[3]; o[3] = q[3] * r[3] - q[0] * r[0] - q[1] * r[1] - q[2] * r[2];
+                memcpy(r, o, sizeof o);
+                float x = v.local[e][0] - mid[0], z = v.local[e][2] - mid[2], c = std::cos(2 * h), sn = std::sin(2 * h);
+                v.local[e][0] = mid[0] + c * x + sn * z; v.local[e][2] = mid[2] - sn * x + c * z;
+            }
+        }
         if (g_mode == 1) { g_pairViews = v; g_parity = 0; }
         else {
             g_parity = (int)(f & 1);
@@ -1052,11 +1104,20 @@ static void SubmitDraw(uint8_t* dev) {
             if (eyeNow == 2) hudLastSet = true; else if (eyeNow == 1) {} else if (eyeNow == 0 && g_finalLayout < 0) hudLastSet = false;
             bool first = eyeNow == 2 || (eyeNow == 0 && g_finalLayout < 0);
             if (sizeOk && g_hudPanel && (eyeNow == 0 || eyeNow == 1) && g_saved[eyeNow].exchange(0) && g_saveTex[eyeNow]) {
-                bool hud = g_hudPanel >= 2 && eyeNow == 0 && g_hudSaved.exchange(0) && g_hudTex;
-                if (hud) wxr::SubmitEye(q, g_hudTex, 2, viewsNow, true, D3D12_RESOURCE_STATE_COPY_DEST);  // HUD first
-                wxr::SubmitEye(q, g_saveTex[eyeNow], eyeNow, viewsNow, eyeNow == 0 && !hud, D3D12_RESOURCE_STATE_COPY_DEST);
-            } else if (sizeOk && eyeNow == 4) { wxr::SubmitEye(q, bb, 0, viewsNow, true); wxr::SubmitEye(q, bb, 1, viewsNow, false); }
-            else if (sizeOk) wxr::SubmitEye(q, bb, eyeNow, viewsNow, first);
+                // Sticky (build 4): a HUD saved in the last few draws is sent again rather than none, so a late copy
+                // does not blink the HUD off for a frame (Steve saw flicker on the main menu with build 3).
+                bool hud = g_hudPanel >= 2 && eyeNow == 0 && g_hudSaved && (int)(g_drawNo.load() - (uint32_t)g_hudSaved.load()) < 8 && g_hudTex;
+                uint32_t no = g_savedNo[eyeNow], lag = g_drawNo - no;
+                c_lagSum += lag; c_lagN++; if (lag > c_lagMax) c_lagMax = lag;
+                const wxr::Views& vEye = (g_viewsTravel && lag < 12) ? g_viewRing[no & 15] : viewsNow;
+                if (eyeNow == 0) (hud ? c_pHud : c_pNoHud)++;
+                c_pSaved++;
+                if (hud) wxr::SubmitEye(q, g_hudTex, 2, vEye, true, D3D12_RESOURCE_STATE_COPY_DEST);  // HUD first
+                if (g_hudPanel >= 2 && eyeNow == 1 && g_hudWhite && g_hudSavedW && (int)(g_drawNo.load() - (uint32_t)g_hudSavedW.load()) < 8 && g_hudTexW)
+                    wxr::SubmitEye(q, g_hudTexW, 3, vEye, false, D3D12_RESOURCE_STATE_COPY_DEST);  // the UI over white, before the pair closes
+                wxr::SubmitEye(q, g_saveTex[eyeNow], eyeNow, vEye, eyeNow == 0 && !hud, D3D12_RESOURCE_STATE_COPY_DEST);
+            } else if (sizeOk && eyeNow == 4) { c_pMono++; wxr::SubmitEye(q, bb, 0, viewsNow, true); wxr::SubmitEye(q, bb, 1, viewsNow, false); }
+            else if (sizeOk) { c_pDirect++; wxr::SubmitEye(q, bb, eyeNow, viewsNow, first); }
             bb->Release();
             c_submits++;
         }
@@ -1135,6 +1196,11 @@ static void __fastcall StatsMaybe() {
     { char gl[200]; gpu::TakeLine(gl, sizeof gl); if (gl[0]) Log("GPU per draw, average/max:%s", gl); }
     Log("EXEC mono draws (no 3D camera) %llu | HUD callbacks %llu failed %llu", (unsigned long long)c_monoDraws.exchange(0),
         (unsigned long long)c_uiCallbacks.exchange(0), (unsigned long long)c_uiCallbackFail.exchange(0));
+    { uint64_t n = c_lagN.exchange(0), sum = c_lagSum.exchange(0), mx = c_lagMax.exchange(0);
+      Log("PATHS eye pictures from the saved copy %llu, one picture for both eyes %llu, straight from the back buffer %llu | pairs with HUD %llu without %llu",
+          (unsigned long long)c_pSaved.exchange(0), (unsigned long long)c_pMono.exchange(0), (unsigned long long)c_pDirect.exchange(0),
+          (unsigned long long)c_pHud.exchange(0), (unsigned long long)c_pNoHud.exchange(0));
+      if (n) Log("VIEWS eye copy at Present is %.2f eye draws behind the window thread (max %llu); submitted with the %s views", sum / (double)n, (unsigned long long)mx, g_viewsTravel ? "copy's own" : "latest"); }
     Log("EXEC calls %llu without views %llu | UI skipped %llu drawn %llu nodes skipped %llu", (unsigned long long)c_exec.exchange(0), (unsigned long long)c_execNoRec.exchange(0),
         (unsigned long long)c_uiSkipped.exchange(0), (unsigned long long)c_uiDrawn.exchange(0), (unsigned long long)c_nodesSkipped.exchange(0));
     Log("XRSTAT state %d hz %d eyes matched %llu unmatched %llu submitted %llu | eyes in %u pairs %u skipped busy %u no slot %u | xr frames %u no new %u layers %u | wait %.2f/%.2f ms end %.2f/%.2f ms submit max %.2f ms | image %dx%d format %d",
@@ -1227,6 +1293,12 @@ static void Command(const std::string& line) {
     else if (c == "uiskip") g_uiSkipMask = (int)a;
     else if (c == "mono") g_forceMono = (int)a;
     else if (c == "events") g_eventsProbe = (int)a;
+    else if (c == "travel") g_viewsTravel = (int)a;
+    else if (c == "eyedump") g_eyeDump = true;
+    else if (c == "fakeyaw") g_fakeYaw = a;
+    else if (c == "fromgame") g_fromGame = (int)a;
+    else if (c == "lensfields") g_lensFields = (int)a;
+    else if (c == "hudwhite") g_hudWhite = (int)a;
     else if (c == "hudpanel" && g_cbTableOk) g_hudPanel = (int)a;
     else if (c == "uipair" && g_resIdRender && n >= 3) { *(int*)(g_resIdRender - 8) = (int)a; *(int*)(g_resIdRender - 4) = (int)b; }
     else if (c == "eyes") { char b[300]; sscanf_s(line.c_str(), "%*s %299s", b, (unsigned)sizeof b); wxr::DumpPair(b); }
@@ -1431,6 +1503,10 @@ static void InitThread() {
     }
     uint8_t* afterSite = Need("AFTER_NODE.site", "48 8B 89 ?? ?? ?? ?? E8 ?? ?? ?? ?? 80 BB ?? ?? ?? ?? 00 74 6C 44 8B 8B", 0, 7);
     g_hudPanel = Ini(L"HudPanel", 2);  // HUD on its own panel (build 3)
+    g_viewsTravel = Ini(L"ViewsTravel", 1);
+    g_hudWhite = Ini(L"HudWhite", 1);
+    g_lensFields = Ini(L"LensFields", 1);
+    g_fromGame = Ini(L"EyeFromGame", 1);
     {
         uint8_t* tbl = Need("CMD_TABLE.glob", "4C 8D 2D ?? ?? ?? ?? 48 89 74 24 78 4C 89 64 24 70", 2, 3);
         uint8_t* cb = Need("CMD_CALLBACK.body", "48 8B 81 ?? ?? ?? ?? 49 C1 E1 20 4D 0B C8 48 89 4C 24 28", 0, -0x2e);
