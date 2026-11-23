@@ -35,7 +35,7 @@
 #include <d3d12.h>
 #include <dxgi1_4.h>
 
-static const char* kVersion = "build 4";
+static const char* kVersion = "build 5";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -454,6 +454,15 @@ static void ApplyEyeSize(uint8_t* app) {
           swprintf_s(b, L"%d", g_eyeTargetW); WritePrivateProfileStringW(L"Settings", L"EyeW", b, ini.c_str());
           swprintf_s(b, L"%d", g_eyeTargetH); WritePrivateProfileStringW(L"Settings", L"EyeH", b, ini.c_str()); }
         Log("RENDERSIZE headset recommends %dx%d, Resolution %d%%: eyes %dx%d%s", rw, rh, (int)lroundf(g_set.resolution * 100), g_eyeTargetW, g_eyeTargetH, g_eye169 ? " (16:9, stretched over the eye)" : "");
+        // A new size while the game is still starting: forcing it early hung the game at 8 s (RigB 2026-11-23, start
+        // size 1600x1392, new target 1596x1388).
+        bool early = g_presentsTotal < 600 || g_steady3d < 300 || GetTickCount64() - g_t0 < 25000;
+        if (early && g_startW > 0 && (g_eyeTargetW != g_startW || g_eyeTargetH != g_startH)) {
+            // A switch later in the session would need the eye ring remade (RigB: the headset went black after it), so the
+            // new size starts with the next launch (already saved in the ini above), like the Resolution setting.
+            Log("RENDERSIZE new size %dx%d starts next launch; %dx%d from the last run this time", g_eyeTargetW, g_eyeTargetH, g_startW, g_startH);
+            g_eyeTargetW = g_startW; g_eyeTargetH = g_startH;
+        }
     }
     bool alreadyThere = false;
     if (g_resIdRender && g_resIdRender[0] == 1 && g_resIdRender[1] == 1 && g_eyeTargetW > 0) {
@@ -1126,9 +1135,27 @@ static void SubmitDraw(uint8_t* dev) {
 using DxgiPresentFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
 static DxgiPresentFn o_dxgiPresent;
 static std::atomic<bool> g_dxgiPresentHooked{false};
+// Build 5: Steve's build 4 ran at exactly 60 eye pairs a second on a 72 Hz headset (RigA log: 300 pairs per 5 s, 60 of
+// 360 headset frames with no new picture), and RigB's flat monitor capped it at 144 presents a second. Render twice makes
+// two Presents per tick, and the desktop window's Present waits for the monitor. The headset is the only clock that
+// matters: the desktop window is shown with sync interval 0 (and tearing allowed when the swap chain supports it).
+static int g_freePresent = 1;  // ini FreePresent, lab `freepresent`
 static HRESULT STDMETHODCALLTYPE H_dxgiPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
     uint8_t* dev = g_presentDev;
-    if (dev && *(IDXGISwapChain**)(dev + 0x28f8) == sc) SubmitDraw(dev);
+    bool ours = dev && *(IDXGISwapChain**)(dev + 0x28f8) == sc;
+    if (ours) SubmitDraw(dev);
+    static bool told = false; static UINT tearing = 2;
+    if (ours && tearing == 2) {
+        DXGI_SWAP_CHAIN_DESC d{}; sc->GetDesc(&d);
+        tearing = (d.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) ? 1 : 0;
+        Log("PRESENT desktop window: game asks sync interval %u flags %x; swap effect %d, buffers %u, swap chain flags %x (tearing %s), windowed %d",
+            sync, flags, (int)d.SwapEffect, d.BufferCount, d.Flags, tearing ? "allowed" : "not allowed", (int)d.Windowed);
+    }
+    if (ours && g_freePresent && g_vrOn) {
+        if (!told) { told = true; Log("PRESENT desktop window freed from the monitor: sync interval %u -> 0%s", sync, tearing == 1 ? ", tearing allowed" : ""); }
+        sync = 0;
+        if (tearing == 1) flags |= DXGI_PRESENT_ALLOW_TEARING;
+    }
     return o_dxgiPresent(sc, sync, flags);
 }
 static void HookDxgiPresent(IDXGISwapChain* sc) {
@@ -1297,6 +1324,7 @@ static void Command(const std::string& line) {
     else if (c == "eyedump") g_eyeDump = true;
     else if (c == "fakeyaw") g_fakeYaw = a;
     else if (c == "fromgame") g_fromGame = (int)a;
+    else if (c == "freepresent") g_freePresent = (int)a;
     else if (c == "lensfields") g_lensFields = (int)a;
     else if (c == "hudwhite") g_hudWhite = (int)a;
     else if (c == "hudpanel" && g_cbTableOk) g_hudPanel = (int)a;
@@ -1507,6 +1535,7 @@ static void InitThread() {
     g_hudWhite = Ini(L"HudWhite", 1);
     g_lensFields = Ini(L"LensFields", 1);
     g_fromGame = Ini(L"EyeFromGame", 1);
+    g_freePresent = Ini(L"FreePresent", 1);
     {
         uint8_t* tbl = Need("CMD_TABLE.glob", "4C 8D 2D ?? ?? ?? ?? 48 89 74 24 78 4C 89 64 24 70", 2, 3);
         uint8_t* cb = Need("CMD_CALLBACK.body", "48 8B 81 ?? ?? ?? ?? 49 C1 E1 20 4D 0B C8 48 89 4C 24 28", 0, -0x2e);
@@ -1580,7 +1609,9 @@ static LONG CALLBACK ExHandler(EXCEPTION_POINTERS* e) {
 // field and lens flare off (Steve, 2026-11-20). Once only (ini [Settings] BaselineDone); players may turn them back on.
 // A copy of the file as it was is kept next to it. Bloom has no option (not handled yet).
 static void VrBaseline() {
-    if (GetPrivateProfileIntW(L"Settings", L"BaselineDone", 0, (g_dir + L"\\WoLongVR.ini").c_str())) return;
+    bool baseline = !GetPrivateProfileIntW(L"Settings", L"BaselineDone", 0, (g_dir + L"\\WoLongVR.ini").c_str());
+    wchar_t db[16]; GetPrivateProfileStringW(L"Settings", L"Dlss", L"2", db, 16, (g_dir + L"\\WoLongVR.ini").c_str());
+    int dlss = _wtoi(db);
     wchar_t docs[MAX_PATH];
     if (!GetEnvironmentVariableW(L"USERPROFILE", docs, MAX_PATH)) return;
     std::wstring path = std::wstring(docs) + L"\\Documents\\KoeiTecmo\\Wolong\\Savedata\\graphics_option.json";
@@ -1598,16 +1629,24 @@ static void VrBaseline() {
         if (e == std::string::npos) return;
         t.replace(a + k.size(), e - (a + k.size()), val);
     };
+    if (baseline) {
     set("config_type", "CUSTOM"); set("vsync", "OFF");
     set("display_mode", "WINDOW");  // Fullscreen minimises on focus loss (hook map); the eye size was proven in Window mode
     for (const char* k : {"ambient_occlusion", "screen_space_reflection", "motion_blur", "chromatic_aberration", "film_grain", "dof", "lens_flare"}) set(k, "OFF");
+    }
+    // Every launch (build 5): the mod menu's DLSS row. Steve can't reach the game's graphics page in VR, and his build 4
+    // ran GPU-bound at 60 pairs a second on DLSS Quality (16 ms a pair against 13.9).
+    static const char* kModes[5] = {nullptr, "QUALITY", "BALANCED", "PERFORMANCE", "ULTRA_PERFORMANCE"};
+    if (dlss >= 1 && dlss <= 4) set("dlss_parameters_mode", kModes[dlss]);
+    if (t == orig) { if (baseline) WritePrivateProfileStringW(L"Settings", L"BaselineDone", L"1", (g_dir + L"\\WoLongVR.ini").c_str()); Log("BASELINE graphics_option.json already as wanted (DLSS %s)", dlss >= 1 && dlss <= 4 ? kModes[dlss] : "game's own"); return; }
     std::wstring bak = path + L".wolongvr_backup";
     if (GetFileAttributesW(bak.c_str()) == INVALID_FILE_ATTRIBUTES) CopyFileW(path.c_str(), bak.c_str(), TRUE);
     if (_wfopen_s(&f, path.c_str(), L"wb") || !f) { Log("BASELINE could not write graphics_option.json"); return; }
     fwrite(t.data(), 1, t.size(), f);
     fclose(f);
+    if (!baseline) { Log("BASELINE DLSS mode %s written to graphics_option.json", dlss >= 1 && dlss <= 4 ? kModes[dlss] : "?"); return; }
     WritePrivateProfileStringW(L"Settings", L"BaselineDone", L"1", (g_dir + L"\\WoLongVR.ini").c_str());
-    Log("BASELINE VR settings written to graphics_option.json (Custom, Window mode, VSync off, AO, SSR, motion blur, chromatic aberration, film grain, DOF, lens flare off); old file kept as .wolongvr_backup");
+    Log("BASELINE (DLSS mode from the mod menu) VR settings written to graphics_option.json (Custom, Window mode, VSync off, AO, SSR, motion blur, chromatic aberration, film grain, DOF, lens flare off); old file kept as .wolongvr_backup");
 }
 static void LogGameSet() {
     auto opt = [](size_t rva) { return *(int*)(g_base + rva); };
