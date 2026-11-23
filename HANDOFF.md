@@ -1,6 +1,6 @@
 # Wo Long VR: handoff
 
-Updated 2026-11-21. Phase 1. Build 3 ready (xinput1_4.dll sha256 98243b6962999c75171c06bfcf34d6cdb2d51fdd302d2fbb2b84d204ba64feff), on RigA (deployed 2026-11-23 13:11). Read `HOOK_MAP.md`, then `RE_NOTES.md`.
+Updated 2026-11-23. Phase 1. Build 4 on RigA (xinput1_4.dll sha256 11ff9541673b64f6200dfaec06024fc69855ebf856f6e0a60e6b45a686b43bba): head pose no longer doubled, exact HUD coverage, sticky HUD, lens fields. Read `HOOK_MAP.md`, then `RE_NOTES.md`.
 
 ## Where things stand
 - Render twice (one tick drawn once per eye) runs at the headset rate, speed 1.000, stereo by script OK. Eye size written at start from WoLongVR.ini (EyeW/EyeH).
