@@ -178,3 +178,12 @@ Exe 1.0.26.0, sha256 43600c45...6fbb. Steve (Pimax, RigA, build 3): HUD panel an
 - Sticky HUD: a HUD saved within the last 8 eye draws is sent again rather than none (build 3 dropped it whenever the copy was late: likely the menu flicker). PATHS log: 0 pairs without HUD after the split is armed.
 - Views lag: eye copy at Present is 0 draws behind on RigB; each copy is still sent with its own draw's views.
 - Per-eye sky and lighting: not reproduced in RigB dumps; likely DLSS history shared by the eyes (later phase) or the FOV fields above.
+
+## 2026-11-23 (RigB): build 5, Steve's build 4 report
+Steve (build 4): world steadier; rubber banding when the camera moves with the stick or the character moves; main menu still flickers; can't reach the game's DLSS setting in VR.
+- His log `evidence\WoLongVR\2026-11-23\riga_20261123_164107_WoLongVR.log`: game 72 ticks a second, 60 pairs a second (300 per 5 s), 60 of 360 headset frames with no new picture; GPU per pair about 16 ms (left 13.8, right 2.4 as timed) on DLSS Quality at 3628x3156. GPU-bound: one tick in six never reaches the headset, a judder in all motion.
+- Desktop Present: the game already asks sync interval 0 (FLIP_DISCARD, 3 buffers, no tearing flag). RigB at 1596x1388 and 90 Hz drew 180 frames a second: no monitor cap.
+- Build 5: mod menu DLSS row (Game's setting, Quality, Balanced default, Performance, Ultra Performance), written into graphics_option.json `dlss_parameters_mode` at every launch (tokens from the exe: QUALITY, BALANCED, PERFORMANCE, ULTRA_PERFORMANCE). Verified: GAMESET dlss mode 3 after `Dlss=3`. RigB 3628x3154 Performance: 72 pairs, GPU about 12.4 ms a pair.
+- Eye size: a new size (headset or Resolution change) is no longer forced early in a launch: that hung the game at 8 s (RigB, 1600x1392 start, 1596x1388 target). Forcing it later blacked the headset (eye ring kept the old size). It now starts with the next launch.
+- Still open, and the likely cause of the menu flicker, per-eye lighting and part of the rubber banding: temporal history shared by the eyes. Render twice draws left then right with the same view object, so DLSS (one viewport), its camera globals (exe+41394b0.., shifted every draw) and the game's own previous-frame data see left, right, left. Needs per-eye DLSS viewports and per-eye previous camera for motion vectors.
+- RigB note: today the game uses Steam save folder 242422380 (not 647088516 as before), and the camera at that save is stuck looking straight down, also with VR=0. Not the mod.
