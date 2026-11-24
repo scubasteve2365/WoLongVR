@@ -1,0 +1,130 @@
+// WoLongVR. Copyright (c) 2026 scubasteve2365. MIT licence.
+// Temporal history per eye (build 6), from HOOK_MAP.md "Sixth pass" (static) and Rift Apart VR's "DLSS for each eye"
+// (same author, MIT). Render twice draws the same packet for the left eye, then the right: without this, DLSS, its
+// camera history, the engine's previous cameras and the jitter all see left, right, left.
+// Hist bits (ini Hist, lab `hist`): 1 DLSS viewport per eye (left 1, right 2), 2 DLSS camera history per eye,
+// 4 the engine's previous cameras per eye (view data A and B), 8 jitter and draw counter once per pair.
+
+static int g_hist = 15;
+static uint8_t* g_slWrapper = nullptr;     // exe+417c5e0
+static uint8_t* g_slReset = nullptr;       // exe+2f7ba1c: reset history at the next evaluate
+static int32_t* g_drawCounter = nullptr;   // exe+414c2b8
+static uint8_t* g_slCurView = nullptr;     // exe+41394b0 (previous view +0x40)
+static uint8_t* g_slCurProj = nullptr;     // exe+4139530 (previous projection +0x40)
+static int32_t* g_slState = nullptr;       // exe+4148c3c: 0 setup, 1 tag, 2..5 evaluate
+static std::atomic<uint64_t> c_slConst[3], c_slEval[3], c_slTag{0}, c_slOpt{0}, c_slFree{0}, c_eyeMarks{0};
+static bool g_slHooked = false;
+
+using SlConstFn = int(__cdecl*)(const void*, const void*, const void*);
+using SlEvalFn = int(__cdecl*)(uint32_t, const void*, const void**, uint32_t, void*);
+using SlTagFn = int(__cdecl*)(const void*, const void*, uint32_t, void*);
+using SlOptFn = int(__cdecl*)(const void*, const void*);
+using SlFreeFn = int(__cdecl*)(uint32_t, const void*);
+static SlConstFn o_slConst; static SlEvalFn o_slEval; static SlTagFn o_slTag; static SlOptFn o_slOpt; static SlFreeFn o_slFree;
+
+static void VpCopy(const void* vp, uint8_t* out, uint32_t n) { memcpy(out, vp, 0x28); *(uint32_t*)(out + 0x20) = n; }
+static int EyeViewport() { int e = g_cmdEye.load(); return ((g_hist & 1) && (e == 0 || e == 1)) ? e + 1 : 0; }
+static bool g_resetPending[3];
+
+static int __cdecl H_slConst(const void* values, const void* frame, const void* vp) {
+    int n = EyeViewport();
+    c_slConst[n]++;
+    if (!n) return o_slConst(values, frame, vp);
+    uint8_t* blk = (uint8_t*)values;  // a reset reaches only the eye drawn next: carry it to the other eye too
+    if (blk[0x1bf]) { g_resetPending[n == 1 ? 2 : 1] = true; g_resetPending[n] = false; }
+    else if (g_resetPending[n]) { blk[0x1bf] = 1; g_resetPending[n] = false; }
+    alignas(8) uint8_t c[0x28]; VpCopy(vp, c, (uint32_t)n);
+    return o_slConst(values, frame, c);
+}
+static int __cdecl H_slEval(uint32_t feature, const void* frame, const void** inputs, uint32_t count, void* cmd) {
+    int n = EyeViewport();
+    c_slEval[n]++;
+    if (!n || !inputs || count == 0 || count > 8) return o_slEval(feature, frame, inputs, count, cmd);
+    const void* in[8]; alignas(8) uint8_t c[0x28];
+    for (uint32_t i = 0; i < count; i++) {
+        in[i] = inputs[i];
+        if (inputs[i] && memcmp(inputs[i], g_slWrapper + 0x4c8, 16) == 0) { VpCopy(inputs[i], c, (uint32_t)n); in[i] = c; }  // same struct type
+    }
+    return o_slEval(feature, frame, in, count, cmd);
+}
+// Tags, options and freeing go to the game's viewport and both eye viewports: the eyes use the same engine textures in turn.
+static int __cdecl H_slTag(const void* vp, const void* tags, uint32_t n, void* cmd) {
+    c_slTag++;
+    int r = o_slTag(vp, tags, n, cmd);
+    alignas(8) uint8_t c[0x28];
+    for (uint32_t e = 1; e <= 2; e++) { VpCopy(vp, c, e); o_slTag(c, tags, n, cmd); }
+    return r;
+}
+static int __cdecl H_slOpt(const void* vp, const void* opt) {
+    c_slOpt++;
+    int r = o_slOpt(vp, opt);
+    alignas(8) uint8_t c[0x28];
+    for (uint32_t e = 1; e <= 2; e++) { VpCopy(vp, c, e); o_slOpt(c, opt); }
+    return r;
+}
+static int __cdecl H_slFree(uint32_t feature, const void* vp) {
+    c_slFree++;
+    int r = o_slFree(feature, vp);
+    alignas(8) uint8_t c[0x28];
+    for (uint32_t e = 1; e <= 2; e++) { VpCopy(vp, c, e); o_slFree(feature, c); }
+    return r;
+}
+// The wrapper's function pointers are plain data written once by SL_LOAD: swapped once they are filled.
+static void HistHookStreamline() {
+    if (g_slHooked || !g_slWrapper) return;
+    void** f = (void**)g_slWrapper;
+    void *cst = f[0x550 / 8], *ev = f[0x518 / 8], *tg = f[0x530 / 8], *op = f[0x588 / 8], *fr = f[0x528 / 8];
+    if (!cst || !ev || !tg || !op || !fr) return;
+    g_slHooked = true;
+    o_slConst = (SlConstFn)cst; o_slEval = (SlEvalFn)ev; o_slTag = (SlTagFn)tg; o_slOpt = (SlOptFn)op; o_slFree = (SlFreeFn)fr;
+    DWORD old; VirtualProtect(g_slWrapper + 0x500, 0x100, PAGE_READWRITE, &old);
+    f[0x550 / 8] = (void*)H_slConst; f[0x518 / 8] = (void*)H_slEval; f[0x530 / 8] = (void*)H_slTag; f[0x588 / 8] = (void*)H_slOpt; f[0x528 / 8] = (void*)H_slFree;
+    uint32_t vpNow = *(uint32_t*)(g_slWrapper + 0x4e8);
+    // Tags are sent once, in DLSS state 1, maybe before this point: the state goes back to 1 so the next draw tags again,
+    // now for all three viewports, then moves on to evaluating as usual.
+    int st = g_slState ? *g_slState : -1;
+    if (g_slState && *g_slState >= 2) *g_slState = 1;
+    Log("HIST Streamline calls taken over in the wrapper (game viewport %u, DLSS state %d -> %d): eyes get viewports 1 and 2", vpNow, st, g_slState ? *g_slState : -1);
+}
+
+// Per-eye stores.
+struct EyeHist {
+    alignas(16) uint8_t slView[0x40], slProj[0x40];
+    bool slHave = false;
+    alignas(16) uint8_t body[2][0x148];   // [0] last tick, [1] the tick before
+    int bodies = 0;
+};
+static EyeHist g_eh[2];
+static int32_t g_jitterIdx = 0, g_drawCount = 0;
+static uint64_t c_histPairs = 0;
+static void HistReset() { for (auto& e : g_eh) { e.slHave = false; e.bodies = 0; } }
+
+// Before an eye's draw. rec holds that eye's clean camera (no jitter yet).
+static void HistBefore(int eye, uint8_t* renderer, uint8_t* vd, uint8_t* rec, uint8_t* device) {
+    EyeHist& h = g_eh[eye];
+    if ((g_hist & 2) && g_slCurView && h.slHave) { memcpy(g_slCurView, h.slView, 0x40); memcpy(g_slCurProj, h.slProj, 0x40); }
+    if ((g_hist & 4) && vd) {
+        const uint8_t* now = rec + 0x10;
+        memcpy(vd + 0x870, h.bodies >= 1 ? h.body[0] : now, 0x148);
+        memcpy(vd + 0x9c0, h.bodies >= 2 ? h.body[1] : (h.bodies >= 1 ? h.body[0] : now), 0x148);
+    }
+    if (g_hist & 8) {
+        if (eye == 0) { g_jitterIdx = *(int32_t*)(renderer + 0xd98); if (g_drawCounter) g_drawCount = *g_drawCounter; }
+        else { *(int32_t*)(renderer + 0xd98) = g_jitterIdx; if (g_drawCounter) *g_drawCounter = g_drawCount; }
+    }
+    if (device && g_cbTableOk && WriteCallback(device, 0x200 | (uint64_t)eye)) c_eyeMarks++;
+}
+static void HistAfter(int eye, uint8_t* rec_clean) {
+    EyeHist& h = g_eh[eye];
+    if (g_slCurView) { memcpy(h.slView, g_slCurView, 0x40); memcpy(h.slProj, g_slCurProj, 0x40); h.slHave = true; }
+    memcpy(h.body[1], h.body[0], 0x148);
+    memcpy(h.body[0], rec_clean, 0x148);
+    if (h.bodies < 2) h.bodies++;
+}
+static void HistLog() {
+    Log("HIST bits %d | constants vp0 %llu vp1 %llu vp2 %llu | evaluates vp0 %llu vp1 %llu vp2 %llu | tags %llu options %llu frees %llu | eye marks %llu | jitter index %d counter %d",
+        g_hist, (unsigned long long)c_slConst[0].exchange(0), (unsigned long long)c_slConst[1].exchange(0), (unsigned long long)c_slConst[2].exchange(0),
+        (unsigned long long)c_slEval[0].exchange(0), (unsigned long long)c_slEval[1].exchange(0), (unsigned long long)c_slEval[2].exchange(0),
+        (unsigned long long)c_slTag.exchange(0), (unsigned long long)c_slOpt.exchange(0), (unsigned long long)c_slFree.exchange(0),
+        (unsigned long long)c_eyeMarks.exchange(0), g_jitterIdx, g_drawCount);
+}

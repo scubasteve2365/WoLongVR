@@ -1,6 +1,6 @@
 # Wo Long VR: handoff
 
-Updated 2026-11-23. Phase 1. Build 5 on RigA (xinput1_4.dll sha256 8a44e31018f8c47e8a6b91ada93af11836e9cc41d21960e54bcfeccdd7634a5f): DLSS row (Balanced default), eye size changes wait a launch. Open: temporal history per eye (DLSS, motion vectors).
+Updated 2026-11-24. Phase 1. Build 6 on RigA: per-eye DLSS and camera history (sixth pass), mouse camera fix for the oversized window. Open: auto exposure and cloud history per eye (not seen on RigB).
 
 ## Where things stand
 - Render twice (one tick drawn once per eye) runs at the headset rate, speed 1.000, stereo by script OK. Eye size written at start from WoLongVR.ini (EyeW/EyeH).

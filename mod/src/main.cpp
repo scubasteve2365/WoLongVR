@@ -35,7 +35,7 @@
 #include <d3d12.h>
 #include <dxgi1_4.h>
 
-static const char* kVersion = "build 5";
+static const char* kVersion = "build 6";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -375,6 +375,29 @@ static std::atomic<bool> g_askReset{false};
 // at its own size the 3D filled only a 1920x1080 corner of the eye-size back buffer, and sizing the real window to the
 // eye broke the game's menus (RigB, 2026-11-20). So the game's own window reports the eye size as its client area while
 // VR runs, and the real window stays as it is. ini ClientSize=0 turns this off.
+// Mouse camera (build 6): the game puts the cursor at its window's centre and reads how far it moved. With the window at
+// eye size it is larger than the monitor, the centre is off the screen, Windows clamps the cursor to the screen edge, and
+// the game reads that as a constant mouse move: the camera spun and pitched to its limit on RigB (cursor held at
+// 1919,1079 with the window 4220x3695). The game is now told the cursor sits where it asked, plus the real mouse movement.
+using SetCursorPosFn = BOOL(WINAPI*)(int, int);
+using GetCursorPosFn = BOOL(WINAPI*)(LPPOINT);
+static SetCursorPosFn o_setCursorPos; static GetCursorPosFn o_getCursorPos;
+static std::atomic<bool> g_cursorSet{false};
+static LONG g_cursorWantX, g_cursorWantY, g_cursorGotX, g_cursorGotY;
+static std::atomic<uint64_t> c_cursorFix{0};
+static BOOL WINAPI H_setCursorPos(int x, int y) {
+    BOOL r = o_setCursorPos(x, y);
+    POINT p; if (o_getCursorPos(&p)) { g_cursorWantX = x; g_cursorWantY = y; g_cursorGotX = p.x; g_cursorGotY = p.y; g_cursorSet = true; }
+    return r;
+}
+static BOOL WINAPI H_getCursorPos(LPPOINT pt) {
+    BOOL r = o_getCursorPos(pt);
+    if (r && pt && g_cursorSet && (g_cursorWantX != g_cursorGotX || g_cursorWantY != g_cursorGotY)) {
+        pt->x = g_cursorWantX + (pt->x - g_cursorGotX); pt->y = g_cursorWantY + (pt->y - g_cursorGotY);
+        c_cursorFix++;
+    }
+    return r;
+}
 using GetClientRectFn = BOOL(WINAPI*)(HWND, LPRECT);
 static GetClientRectFn o_getClientRect;
 static int g_clientSize = 1;
@@ -740,8 +763,10 @@ static void UiCopyRaw(void** pair, uint64_t eye) {
     g_saved[eye] = 1;
     c_uiCallbacks++;
 }
+static std::atomic<int> g_cmdEye{-1};  // eye being drawn, in command stream order (own 0x71 command at each draw's start; hist.inc)
 static void __fastcall UiCopyCallback(void** pair, uint64_t arg) {
-    __try { if (arg & 0x100) UiAfterRaw(pair, arg & 0xff); else { UiCopyRaw(pair, arg & 0xff); g_savedNo[arg & 1] = (uint32_t)(arg >> 16); } } __except (EXCEPTION_EXECUTE_HANDLER) { c_uiCallbackFail++; }
+    __try { if (arg & 0x200) { g_cmdEye = (arg & 0xff) == 0xff ? -1 : (int)(arg & 1); return; }
+            if (arg & 0x100) UiAfterRaw(pair, arg & 0xff); else { UiCopyRaw(pair, arg & 0xff); g_savedNo[arg & 1] = (uint32_t)(arg >> 16); } } __except (EXCEPTION_EXECUTE_HANDLER) { c_uiCallbackFail++; }
 }
 static bool WriteCallback(uint8_t* device, uint64_t arg) {
     uint32_t* w = *(uint32_t**)(device + 0x25d0);
@@ -753,6 +778,7 @@ static bool WriteCallback(uint8_t* device, uint64_t arg) {
     *(uint32_t**)(device + 0x25d0) = w + 6;
     return true;
 }
+#include "hist.inc"
 // Record side, window thread: callback words, then (HUD panel mode) the clear.
 static bool InsertUiCopy(uint8_t* device, int eye) {
     if (!device || !g_cbTableOk) return false;
@@ -925,10 +951,14 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
         g_uiPhase = 2; g_drawEye = 2; g_drawViews = v; g_nodeIdx = 0;
         (gpu::Begin(GameQueue()), o_exec(renderer, engine, list, frameId, vd));
     }
+    HistHookStreamline();
+    c_histPairs++;
     for (int eye = 0; eye < 2; eye++) {
         memcpy(rec, save, sizeof save);
         if (g_fromGame) memcpy(rec + 0x10, gameCam, sizeof gameCam);
         HeadCamera(rec, eye, v);
+        alignas(16) uint8_t clean[0x148]; memcpy(clean, rec + 0x10, sizeof clean);
+        HistBefore(eye, (uint8_t*)renderer, vd, rec, g_device);
         if (g_eyeDump && eye == 0) {
             g_eyeDump = false;
             Log("EYEDUMP left eye lens: tan left %.4f right %.4f up %.4f down %.4f (fov %.1f x %.1f deg)", std::tan(v.fov[0][0]), std::tan(v.fov[0][1]),
@@ -939,6 +969,7 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
         g_nodeIdx = 0;
         g_tracing = split && eye == 1; g_traceN = 0;  // the right eye draw is traced (its layout run is skipped once a list exists)
         ret = (gpu::Begin(GameQueue()), o_exec(renderer, engine, list, frameId, vd));
+        HistAfter(eye, clean);
         if (g_tracing) {
             g_tracing = false;
             bool same = (int)g_keepShape.size() == g_traceN;
@@ -947,6 +978,7 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
         }
     }
     memcpy(rec, save, sizeof save);
+    if (g_device && g_cbTableOk) WriteCallback(g_device, 0x2ff);  // after the pair: draws that follow are not an eye's
     g_drawEye = -1; g_uiPhase = 0;
     return ret;
 }
@@ -1224,6 +1256,8 @@ static void __fastcall StatsMaybe() {
     Log("EXEC mono draws (no 3D camera) %llu | HUD callbacks %llu failed %llu", (unsigned long long)c_monoDraws.exchange(0),
         (unsigned long long)c_uiCallbacks.exchange(0), (unsigned long long)c_uiCallbackFail.exchange(0));
     { uint64_t n = c_lagN.exchange(0), sum = c_lagSum.exchange(0), mx = c_lagMax.exchange(0);
+      HistLog();
+      { uint64_t cf = c_cursorFix.exchange(0); if (cf) Log("CURSOR %llu reads corrected (cursor held at the screen edge)", (unsigned long long)cf); }
       Log("PATHS eye pictures from the saved copy %llu, one picture for both eyes %llu, straight from the back buffer %llu | pairs with HUD %llu without %llu",
           (unsigned long long)c_pSaved.exchange(0), (unsigned long long)c_pMono.exchange(0), (unsigned long long)c_pDirect.exchange(0),
           (unsigned long long)c_pHud.exchange(0), (unsigned long long)c_pNoHud.exchange(0));
@@ -1325,6 +1359,7 @@ static void Command(const std::string& line) {
     else if (c == "fakeyaw") g_fakeYaw = a;
     else if (c == "fromgame") g_fromGame = (int)a;
     else if (c == "freepresent") g_freePresent = (int)a;
+    else if (c == "hist") { g_hist = (int)a; HistReset(); if (g_slReset) *g_slReset = 1; }
     else if (c == "lensfields") g_lensFields = (int)a;
     else if (c == "hudwhite") g_hudWhite = (int)a;
     else if (c == "hudpanel" && g_cbTableOk) g_hudPanel = (int)a;
@@ -1514,6 +1549,15 @@ static void InitThread() {
         if (st == MH_OK) st = MH_EnableHook(gcr);
         Log("HOOKED GetClientRect %s", MH_StatusToString(st));
     }  // square by default (Steve, 2026-11-20); 16:9 kept as a switch
+    if (Ini(L"CursorFix", 1)) {
+        HMODULE u = GetModuleHandleW(L"user32.dll");
+        void* sc = (void*)GetProcAddress(u, "SetCursorPos"); void* gc = (void*)GetProcAddress(u, "GetCursorPos");
+        MH_STATUS a = MH_CreateHook(sc, (void*)H_setCursorPos, (void**)&o_setCursorPos);
+        MH_STATUS b = MH_CreateHook(gc, (void*)H_getCursorPos, (void**)&o_getCursorPos);
+        if (a == MH_OK) a = MH_EnableHook(sc);
+        if (b == MH_OK) b = MH_EnableHook(gc);
+        Log("HOOKED SetCursorPos %s, GetCursorPos %s (mouse camera with a window larger than the screen)", MH_StatusToString(a), MH_StatusToString(b));
+    }
     g_monoLoading = Ini(L"MonoLoading", 0);  // off: "no new frame camera" also happens in gameplay (eyes went flat), RigB 2026-11-21
     g_hudSplit = Ini(L"HudSplit", 0);  // build 1: off (the UI-only draw faulted in Streamline)
     g_keepTail = Ini(L"UiKeepTail", 1);
@@ -1536,6 +1580,15 @@ static void InitThread() {
     g_lensFields = Ini(L"LensFields", 1);
     g_fromGame = Ini(L"EyeFromGame", 1);
     g_freePresent = Ini(L"FreePresent", 1);
+    g_hist = Ini(L"Hist", 15);
+    g_slWrapper = Need("SL_WRAPPER.glob", "48 8D 05 ?? ?? ?? ?? 48 83 C4 30 5B C3 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 83 3D ?? ?? ?? ?? FF 75 DE 33 D2 41 B8 ?? ?? ?? ?? 48 8D 1D ?? ?? ?? ?? 48 8B CB E8 ?? ?? ?? ?? E8", 2, 3);
+    g_slState = (int32_t*)Need("SL_DLSS_STATE.glob", "8B 0D ?? ?? ?? ?? 85 C9 74 17 83 F9 01 74 09 48 8D 0D", 2, 2);
+    g_drawCounter = (int32_t*)Need("VIEW_SETUP.counter", "8B 15 ?? ?? ?? ?? 83 E2 07 48 8B C8 E8 ?? ?? ?? ?? FF 05 ?? ?? ?? ?? 49 8B CC", 2, 2);
+    g_slCurView = Need("SL_CAMERA.view", "0F 28 05 ?? ?? ?? ?? 0F 29 05 ?? ?? ?? ?? 0F 28 0D ?? ?? ?? ?? 0F 29 0D ?? ?? ?? ?? 0F 28 05 ?? ?? ?? ?? 0F 29 05 ?? ?? ?? ?? 0F 28 0D ?? ?? ?? ?? 0F 29 0D ?? ?? ?? ?? 0F 28 85", 2, 3);
+    g_slCurProj = Need("SL_CAMERA.proj", "0F 28 05 ?? ?? ?? ?? 0F 29 05 ?? ?? ?? ?? 0F 28 0D ?? ?? ?? ?? 0F 29 0D ?? ?? ?? ?? 0F 28 05 ?? ?? ?? ?? 0F 29 05 ?? ?? ?? ?? 0F 28 0D ?? ?? ?? ?? 0F 29 0D ?? ?? ?? ?? F3 0F 10 85", 2, 3);
+    { uint8_t* m = Need("SL_RESET.glob", "80 3D ?? ?? ?? ?? 00 74 11 C6 05 ?? ?? ?? ?? 00 C7 05 ?? ?? ?? ?? ?? ?? ?? ?? C6 05 ?? ?? ?? ?? 00", 0, 0);
+      if (m) g_slReset = m + 7 + *(int32_t*)(m + 2); }
+    if (!g_slWrapper || !g_slCurView || !g_slCurProj || !g_drawCounter) { Log("HIST some signatures missing: per-eye history off"); g_hist = 0; }
     {
         uint8_t* tbl = Need("CMD_TABLE.glob", "4C 8D 2D ?? ?? ?? ?? 48 89 74 24 78 4C 89 64 24 70", 2, 3);
         uint8_t* cb = Need("CMD_CALLBACK.body", "48 8B 81 ?? ?? ?? ?? 49 C1 E1 20 4D 0B C8 48 89 4C 24 28", 0, -0x2e);
