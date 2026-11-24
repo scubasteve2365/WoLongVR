@@ -13,7 +13,7 @@ struct Settings {
     int menuKey = VK_INSERT;
     int dlss = 2;                     // 0 the game's own, 1 Quality, 2 Balanced, 3 Performance, 4 Ultra Performance (next launch)
 };
-static const char* kDlssNames[5] = {"Game's setting", "Quality", "Balanced", "Performance", "Ultra Performance"};
+static const char* kDlssNames[6] = {"Game's setting", "Quality", "Balanced", "Performance", "Ultra Performance", "Off (test)"};
 static Settings g_set;
 static std::wstring IniPath() { return g_dir + L"\\WoLongVR.ini"; }
 static float IniF(const wchar_t* k, float def) {
@@ -30,7 +30,7 @@ static void LoadSettings() {
     g_set.menuSize = IniF(L"MenuSize", 1.0f); g_set.menuAcross = IniF(L"MenuAcross", 0.0f);
     g_set.menuHeight = IniF(L"MenuHeight", -0.15f); g_set.menuDistance = IniF(L"MenuDistance", 1.4f);
     g_set.menuKey = (int)IniF(L"MenuKey", (float)VK_INSERT);
-    g_set.dlss = (int)IniF(L"Dlss", 2.0f); if (g_set.dlss < 0 || g_set.dlss > 4) g_set.dlss = 2;
+    g_set.dlss = (int)IniF(L"Dlss", 2.0f); if (g_set.dlss < 0 || g_set.dlss > 5) g_set.dlss = 2;
     Log("SETTINGS resolution %.2f hud %s size %.2f across %.2f height %.2f distance %.2f menu size %.2f across %.2f height %.2f distance %.2f menu key %d",
         g_set.resolution, g_set.hudMode ? "Follows head" : "Fixed", g_set.hudSize, g_set.hudAcross, g_set.hudHeight, g_set.hudDistance,
         g_set.menuSize, g_set.menuAcross, g_set.menuHeight, g_set.menuDistance, g_set.menuKey);
@@ -67,7 +67,7 @@ static void Build() {
         {"General", {
             {"Recenter", Button, "Places the view, the HUD and this menu in front of you again, at your current height and facing. The headset's own recenter does the same."},
             {"Resolution", Value, nullptr},
-            {"DLSS", Value, "DLSS quality for VR, used from the next launch. Balanced is the default: the two eyes cost about twice a flat frame, and the game must keep up with the headset. Quality is sharper but slower; Performance is faster. Game's setting leaves the game's own choice alone."},
+            {"DLSS", Value, "DLSS quality for VR, used from the next launch. Balanced is the default: the two eyes cost about twice a flat frame, and the game must keep up with the headset. Quality is sharper but slower; Performance is faster. Game's setting leaves the game's own choice alone. Off (test) turns DLSS off (plain scaling, slower): only to compare."},
             {"Close menu", Button, "Closes the mod menu. The menu key or both sticks held also close it."}}},
         {"HUD", {
             {"HUD", Value, "Fixed: the game's HUD stays in place in the room, ahead of where you recentered. Follows head: it stays in front of your eyes wherever you look."},
@@ -102,7 +102,7 @@ static float Clamp(float v, float lo, float hi) { return v < lo ? lo : v > hi ? 
 static float Step(float v, float st, int dir, float lo, float hi) { return Clamp(roundf((v + dir * st) / st) * st, lo, hi); }
 static void Change(const std::string& l, int dir) {
     if (l == "Resolution") g_set.resolution = Step(g_set.resolution, 0.05f, dir, 0.5f, 2.0f);
-    else if (l == "DLSS") g_set.dlss = (g_set.dlss + dir + 5) % 5;
+    else if (l == "DLSS") g_set.dlss = (g_set.dlss + dir + 6) % 6;
     else if (l == "HUD") g_set.hudMode = g_set.hudMode ? 0 : 1;
     else if (l == "HUD size") g_set.hudSize = Step(g_set.hudSize, 0.05f, dir, 0.3f, 3.0f);
     else if (l == "HUD left / right") g_set.hudAcross = Step(g_set.hudAcross, 0.05f, dir, -1.5f, 1.5f);

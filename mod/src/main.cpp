@@ -35,7 +35,7 @@
 #include <d3d12.h>
 #include <dxgi1_4.h>
 
-static const char* kVersion = "build 7";
+static const char* kVersion = "build 8";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -1714,14 +1714,15 @@ static void VrBaseline() {
     // Every launch (build 5): the mod menu's DLSS row. Steve can't reach the game's graphics page in VR, and his build 4
     // ran GPU-bound at 60 pairs a second on DLSS Quality (16 ms a pair against 13.9).
     static const char* kModes[5] = {nullptr, "QUALITY", "BALANCED", "PERFORMANCE", "ULTRA_PERFORMANCE"};
-    if (dlss >= 1 && dlss <= 4) set("dlss_parameters_mode", kModes[dlss]);
-    if (t == orig) { if (baseline) WritePrivateProfileStringW(L"Settings", L"BaselineDone", L"1", (g_dir + L"\\WoLongVR.ini").c_str()); Log("BASELINE graphics_option.json already as wanted (DLSS %s)", dlss >= 1 && dlss <= 4 ? kModes[dlss] : "game's own"); return; }
+    if (dlss >= 1 && dlss <= 4) { set("dlss_parameters_mode", kModes[dlss]); set("resolution_scaling_type", "DLSS"); }
+    if (dlss == 5) set("resolution_scaling_type", "BILINEAR");  // test: no DLSS, to tell DLSS effects from others
+    if (t == orig) { if (baseline) WritePrivateProfileStringW(L"Settings", L"BaselineDone", L"1", (g_dir + L"\\WoLongVR.ini").c_str()); Log("BASELINE graphics_option.json already as wanted (DLSS %s)", dlss >= 1 && dlss <= 4 ? kModes[dlss] : dlss == 5 ? "off" : "game's own"); return; }
     std::wstring bak = path + L".wolongvr_backup";
     if (GetFileAttributesW(bak.c_str()) == INVALID_FILE_ATTRIBUTES) CopyFileW(path.c_str(), bak.c_str(), TRUE);
     if (_wfopen_s(&f, path.c_str(), L"wb") || !f) { Log("BASELINE could not write graphics_option.json"); return; }
     fwrite(t.data(), 1, t.size(), f);
     fclose(f);
-    if (!baseline) { Log("BASELINE DLSS mode %s written to graphics_option.json", dlss >= 1 && dlss <= 4 ? kModes[dlss] : "?"); return; }
+    if (!baseline) { Log("BASELINE DLSS mode %s written to graphics_option.json", dlss >= 1 && dlss <= 4 ? kModes[dlss] : dlss == 5 ? "off (BILINEAR)" : "?"); return; }
     WritePrivateProfileStringW(L"Settings", L"BaselineDone", L"1", (g_dir + L"\\WoLongVR.ini").c_str());
     Log("BASELINE (DLSS mode from the mod menu) VR settings written to graphics_option.json (Custom, Window mode, VSync off, AO, SSR, motion blur, chromatic aberration, film grain, DOF, lens flare off); old file kept as .wolongvr_backup");
 }
