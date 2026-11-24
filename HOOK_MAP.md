@@ -660,7 +660,7 @@ Not proven (the consumer side was not traced): that these two cameras are what t
 | +0x4f0 to +0x570 | function pointers, in `SL_LOAD` order: +0x4f0 slInit, +0x4f8 slShutdown, +0x500 slIsFeatureSupported, +0x508 slIsFeatureLoaded, +0x510 slSetFeatureLoaded, **+0x518 slEvaluateFeature**, +0x520 slAllocateResources (never called), **+0x528 slFreeResources**, **+0x530 slSetTag**, +0x538 slGetFeatureRequirements, +0x540 slGetFeatureVersion, +0x548 slUpgradeInterface, **+0x550 slSetConstants**, +0x558 slGetNativeInterface, +0x560 slGetFeatureFunction, +0x568 slGetNewFrameToken, +0x570 slSetD3DDevice |
 | **+0x588** | **slDLSSSetOptions** (from slGetFeatureFunction). +0x5b8 = Reflex set options |
 
-The second pass listed some of these pointers one slot off (it gave +0x550 as slSetConstants, which is right, but +0x548 and +0x570 in `SL_SET_D3D_DEVICE.site` are slUpgradeInterface and slSetD3DDevice). The table above is read from the store order in `SL_LOAD`.
+The offsets are read from the store order in `SL_LOAD` and agree with the first pass (+0x548 slUpgradeInterface, +0x570 slSetD3DDevice).
 
 **(a) When the constants block is read.** Per draw, on the window thread (record side), two renderer slots run from the engine's upscale node:
 - Slot 66 (exe+dc0e0 to `SL_CAMERA`, exe+140d2f0): shifts the four camera globals and writes the matrix part of wrapper +0xb8.
