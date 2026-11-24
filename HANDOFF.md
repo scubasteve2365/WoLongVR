@@ -1,6 +1,6 @@
 # Wo Long VR: handoff
 
-Updated 2026-11-24. Phase 1. Build 6 on RigA: per-eye DLSS and camera history (sixth pass), mouse camera fix for the oversized window. Open: auto exposure and cloud history per eye (not seen on RigB).
+Updated 2026-11-24 night. Phase 1. Build 9 on RigA: rubber band fixed (stale camera lookup), GPU occlusion culling off in VR, per-eye DLSS history, DLSS row with Off (test).
 
 ## Where things stand
 - Render twice (one tick drawn once per eye) runs at the headset rate, speed 1.000, stereo by script OK. Eye size written at start from WoLongVR.ini (EyeW/EyeH).

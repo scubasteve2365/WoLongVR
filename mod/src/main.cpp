@@ -35,7 +35,7 @@
 #include <d3d12.h>
 #include <dxgi1_4.h>
 
-static const char* kVersion = "build 8";
+static const char* kVersion = "build 9";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -901,6 +901,22 @@ static uint64_t __fastcall H_after(void* a, void* b, void* c, void* d) {
 
 using ExecFn = uint64_t(__fastcall*)(void*, void*, void*, uint32_t, uint8_t*);
 static ExecFn o_exec;
+// GPU occlusion culling (seventh pass): its result comes from one eye's draw and culls both eyes on the next tick, so
+// scenery blinks (Steve, build 6, main menu). The game's own off path: GpuCulling update called with r8b = 1.
+// Ini GpuCull (0 off while VR runs, the default; 1 the game's own), lab `gpucull`.
+static std::atomic<int> g_gpuCull{0};
+static uint8_t* g_gpuCullEnable = nullptr;   // exe+2f609c0, 1 = live this tick
+using GpuCullUpdFn = void(__fastcall*)(void*, void*, uint8_t);
+static GpuCullUpdFn o_gpuCullUpd;
+static std::atomic<uint64_t> c_gpuCullOff{0};
+static void __fastcall H_gpuCullUpd(void* obj, void* ctx, uint8_t off) {
+    if (!g_gpuCull && g_vrOn) { if (!off) c_gpuCullOff++; off = 1; }
+    o_gpuCullUpd(obj, ctx, off);
+}
+// Rubber band check (seventh pass): yaw of the game's camera per pair, and the packet byte that picks the velocity pass's
+// previous camera (+0x256: 0 = last tick, else two ticks ago). Lab `yawlog <n>` logs the next n pairs.
+static std::atomic<int> g_yawLog{0};
+static std::atomic<uint64_t> c_pkt256[2];
 // CPU timing (build 7 probe): wall time of each eye's RENDER_EXEC on the window thread, of the game's present function
 // and of IDXGISwapChain::Present, to tell a CPU-bound pair from a GPU-bound one (Steve's 60 pairs did not move with DLSS).
 static std::atomic<uint64_t> t_pairGap{0}, n_pairGap{0}, t_outside{0};
@@ -916,7 +932,13 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
     bool have = false;
     if (rec) {
         std::lock_guard<std::mutex> lk(g_tagMx);
-        for (auto& t : g_recViews) if (t.rec == rec) { v = t.views; memcpy(gameCam, t.game, sizeof gameCam); have = true; break; }
+        // Newest first (build 9): the records are reused in a ring, so the ring of 8 holds older entries for the same record.
+        // Taking the first match in array order picked a stale one on some ticks: the camera stepped back every third pair
+        // while turning (YAW log, RigB 2026-11-24: -0.27, -0.33, +0.60 ...), Steve's rubber band.
+        for (int k = 1; k <= 8 && !have; k++) {
+            RecViews& t = g_recViews[(g_recAt - k) & 7];
+            if (t.rec == rec) { v = t.views; memcpy(gameCam, t.game, sizeof gameCam); have = true; }
+        }
     }
     float tw = g_twiceFlat.load();
     if (!have && tw > -1.f && vd && *(uint8_t**)(vd + 0x150)) {  // lab, flat: draw the packet twice, the second moved sideways by tw (0 = control)
@@ -960,6 +982,15 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
     }
     HistHookStreamline();
     c_histPairs++;
+    c_pkt256[vd[0x256] ? 1 : 0]++;
+    if (g_yawLog > 0) {
+        static float lastYaw = 0; static uint32_t lastFrame = 0;
+        float fx = gameCam[4] - gameCam[0], fz = gameCam[6] - gameCam[2];  // target - eye (record +0x20 - +0x10)
+        float yaw = std::atan2(fx, fz) * 57.2958f, d = yaw - lastYaw;
+        if (d > 180) d -= 360; if (d < -180) d += 360;
+        Log("YAW pair frame %u (+%u) game camera yaw %.2f step %+.3f packet+0x256 %d", frameId, frameId - lastFrame, yaw, d, vd[0x256]);
+        lastYaw = yaw; lastFrame = frameId; g_yawLog--;
+    }
     { int64_t now = Qpc(); if (g_pairStart) { t_pairGap += (uint64_t)(now - g_pairStart); n_pairGap++; t_outside += (uint64_t)(now - g_pairEnd); } g_pairStart = now; }
     for (int eye = 0; eye < 2; eye++) {
         memcpy(rec, save, sizeof save);
@@ -1273,6 +1304,9 @@ static void __fastcall StatsMaybe() {
         (unsigned long long)c_uiCallbacks.exchange(0), (unsigned long long)c_uiCallbackFail.exchange(0));
     { uint64_t n = c_lagN.exchange(0), sum = c_lagSum.exchange(0), mx = c_lagMax.exchange(0);
       HistLog();
+      Log("GPUCULL game's GPU occlusion culling %s (enable byte %d), ticks switched off by the mod %llu | packet +0x256: 0 x%llu, not 0 x%llu",
+          g_gpuCull ? "left to the game" : "off while VR runs", g_gpuCullEnable ? *g_gpuCullEnable : -1, (unsigned long long)c_gpuCullOff.exchange(0),
+          (unsigned long long)c_pkt256[0].exchange(0), (unsigned long long)c_pkt256[1].exchange(0));
       { uint64_t two, one; wxr::TakeHudCounts(&two, &one); Log("HUDPATH XR frames with the HUD from both pictures %llu, from one (fallback) %llu", (unsigned long long)two, (unsigned long long)one); }
       { auto avg = [](std::atomic<uint64_t>& t, std::atomic<uint64_t>& n) { uint64_t nn = n.exchange(0), tt = t.exchange(0); return nn ? QpcMs((int64_t)(tt / nn)) : 0.0; };
         double mx0 = QpcMs((int64_t)t_execMax[0].exchange(0)), mx1 = QpcMs((int64_t)t_execMax[1].exchange(0));
@@ -1382,6 +1416,8 @@ static void Command(const std::string& line) {
     else if (c == "fakeyaw") g_fakeYaw = a;
     else if (c == "fromgame") g_fromGame = (int)a;
     else if (c == "freepresent") g_freePresent = (int)a;
+    else if (c == "gpucull") g_gpuCull = (int)a;
+    else if (c == "yawlog") g_yawLog = (int)a;
     else if (c == "hist") { g_hist = (int)a; HistReset(); if (g_slReset) *g_slReset = 1; }
     else if (c == "lensfields") g_lensFields = (int)a;
     else if (c == "hudwhite") g_hudWhite = (int)a;
@@ -1605,6 +1641,10 @@ static void InitThread() {
     g_fromGame = Ini(L"EyeFromGame", 1);
     g_freePresent = Ini(L"FreePresent", 1);
     g_hist = Ini(L"Hist", 15);
+    g_gpuCull = Ini(L"GpuCull", 0);
+    g_gpuCullEnable = Need("GPUCULL_ENABLE.glob", "41 0F B6 C2 45 84 C0 0F 45 C8 84 C9 0F 95 05", 2, 15);
+    { uint8_t* site = Need("GPUCULL_UPDATE.call", "44 0F B6 C3 48 8B D6 E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 85 C9", 0, 7);
+      if (site) HookCall("GPUCULL_UPDATE", site, (void*)H_gpuCullUpd, (void**)&o_gpuCullUpd); }
     g_slWrapper = Need("SL_WRAPPER.glob", "48 8D 05 ?? ?? ?? ?? 48 83 C4 30 5B C3 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 83 3D ?? ?? ?? ?? FF 75 DE 33 D2 41 B8 ?? ?? ?? ?? 48 8D 1D ?? ?? ?? ?? 48 8B CB E8 ?? ?? ?? ?? E8", 2, 3);
     g_slState = (int32_t*)Need("SL_DLSS_STATE.glob", "8B 0D ?? ?? ?? ?? 85 C9 74 17 83 F9 01 74 09 48 8D 0D", 2, 2);
     g_drawCounter = (int32_t*)Need("VIEW_SETUP.counter", "8B 15 ?? ?? ?? ?? 83 E2 07 48 8B C8 E8 ?? ?? ?? ?? FF 05 ?? ?? ?? ?? 49 8B CC", 2, 2);

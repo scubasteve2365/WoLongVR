@@ -201,3 +201,10 @@ Steve (build 6): no change felt; main menu still flickers; rubber banding still 
 - RigB at his eye size (3628x3154), Balanced, 72 Hz: 72 pairs, GPU 7.4 + 6.2 ms, CPU per eye draw 2.5 and 2.1 ms, pair to pair 13.9 ms. So RigB keeps up and RigA does not: his game settings (resolution option 3440x1440, quality rows) are likely heavier than RigB's NORMAL ones. Not verified: his graphics_option.json is not in the logs.
 - Flicker hunt on RigB: 12 consecutive shown pairs at the main menu (`eyesn`) are steady (0.1 mean change frame to frame); HUD drawn with both pictures in every XR frame (HUDPATH). The "A/B flicker" first measured was the flat game window (it shows the last eye drawn, left and right in turn), not the headset. Headset flicker not reproduced on RigB.
 - Build 7 = build 6 plus CPU timing lines, HUDPATH counts and `eyesn`, to tell whether RigA is CPU- or GPU-bound.
+
+## 2026-11-24 night (RigB): build 9, the rubber band found, GPU culling off
+Steve (build 6/7): rubber band is not frame rate; main menu scenery objects blink on and off. Seventh pass (HOOK_MAP "Seventh pass", sigcheck 141/141).
+- **Rubber band, cause found and fixed.** Lab `yawlog`: game camera yaw per drawn pair while the right stick is held went -0.27, -0.33, +0.60, -0.27, -0.33, +0.60 (a step back every third pair). The eye draw looked up its record's game camera and head views in a ring of 8 by record pointer, first match in array order; the records are reused, so on some ticks a stale entry was taken. Now newest first: steps -0.03, -0.08, ... -0.73, smooth and one way. The head views came from the same lookup, so head motion was affected too.
+- **GPU occlusion culling off in VR** (seventh pass off path: `GPUCULL_UPDATE.call` exe+7e4353 called with r8b = 1; ini `GpuCull` 0, lab `gpucull`). At the main menu the enable byte exe+2f609c0 was 1 with the game's setting (culling live), 0 with the switch. Pair time on RigB unchanged (13.9 ms, GPU 7.5 + 6.1). Blinking itself not reproduced on RigB (static head, GPU keeping up).
+- Packet byte +0x256: 0 in every draw seen (720 of 720).
+- Stereo vertical -0.003 px. 3 launches, no crash.
