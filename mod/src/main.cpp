@@ -35,7 +35,7 @@
 #include <d3d12.h>
 #include <dxgi1_4.h>
 
-static const char* kVersion = "build 6";
+static const char* kVersion = "build 7";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -901,6 +901,13 @@ static uint64_t __fastcall H_after(void* a, void* b, void* c, void* d) {
 
 using ExecFn = uint64_t(__fastcall*)(void*, void*, void*, uint32_t, uint8_t*);
 static ExecFn o_exec;
+// CPU timing (build 7 probe): wall time of each eye's RENDER_EXEC on the window thread, of the game's present function
+// and of IDXGISwapChain::Present, to tell a CPU-bound pair from a GPU-bound one (Steve's 60 pairs did not move with DLSS).
+static std::atomic<uint64_t> t_pairGap{0}, n_pairGap{0}, t_outside{0};
+static int64_t g_pairStart = 0, g_pairEnd = 0;
+static std::atomic<uint64_t> t_exec[2], t_present{0}, t_dxgi{0}, n_exec[2], n_present{0}, n_dxgi{0}, t_execMax[2];
+static double QpcMs(int64_t d) { static LARGE_INTEGER f{}; if (!f.QuadPart) QueryPerformanceFrequency(&f); return d * 1000.0 / f.QuadPart; }
+static int64_t Qpc() { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
 static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint32_t frameId, uint8_t* vd) {
     c_exec++;
     uint8_t* rec = (g_vrOn && g_mode == 1 && vd) ? *(uint8_t**)(vd + 0x150) : nullptr;
@@ -953,6 +960,7 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
     }
     HistHookStreamline();
     c_histPairs++;
+    { int64_t now = Qpc(); if (g_pairStart) { t_pairGap += (uint64_t)(now - g_pairStart); n_pairGap++; t_outside += (uint64_t)(now - g_pairEnd); } g_pairStart = now; }
     for (int eye = 0; eye < 2; eye++) {
         memcpy(rec, save, sizeof save);
         if (g_fromGame) memcpy(rec + 0x10, gameCam, sizeof gameCam);
@@ -968,7 +976,9 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
         g_drawEye = eye; g_drawViews = v; g_uiPhase = uiDraw ? 1 : 0;
         g_nodeIdx = 0;
         g_tracing = split && eye == 1; g_traceN = 0;  // the right eye draw is traced (its layout run is skipped once a list exists)
+        int64_t q0 = Qpc();
         ret = (gpu::Begin(GameQueue()), o_exec(renderer, engine, list, frameId, vd));
+        { uint64_t d = (uint64_t)(Qpc() - q0); t_exec[eye] += d; n_exec[eye]++; if (d > t_execMax[eye]) t_execMax[eye] = d; }
         HistAfter(eye, clean);
         if (g_tracing) {
             g_tracing = false;
@@ -978,6 +988,7 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
         }
     }
     memcpy(rec, save, sizeof save);
+    g_pairEnd = Qpc();
     if (g_device && g_cbTableOk) WriteCallback(g_device, 0x2ff);  // after the pair: draws that follow are not an eye's
     g_drawEye = -1; g_uiPhase = 0;
     return ret;
@@ -1188,7 +1199,10 @@ static HRESULT STDMETHODCALLTYPE H_dxgiPresent(IDXGISwapChain* sc, UINT sync, UI
         sync = 0;
         if (tearing == 1) flags |= DXGI_PRESENT_ALLOW_TEARING;
     }
-    return o_dxgiPresent(sc, sync, flags);
+    int64_t q0 = Qpc();
+    HRESULT hr = o_dxgiPresent(sc, sync, flags);
+    if (ours) { t_dxgi += (uint64_t)(Qpc() - q0); n_dxgi++; }
+    return hr;
 }
 static void HookDxgiPresent(IDXGISwapChain* sc) {
     if (!sc || g_dxgiPresentHooked.exchange(true)) return;
@@ -1204,7 +1218,9 @@ static void* __fastcall H_present(uint8_t* dev, void* a2, void* a3, void* a4) {
         auto* sc0 = *(IDXGISwapChain3**)(dev + 0x28f8);
         if (sc0) HookDxgiPresent(sc0);
     }
+    int64_t q0 = Qpc();
     void* r = o_present(dev, a2, a3, a4);
+    t_present += (uint64_t)(Qpc() - q0); n_present++;
     c_present++;
     g_presentsTotal++;
     g_tidPresent = GetCurrentThreadId();
@@ -1257,6 +1273,13 @@ static void __fastcall StatsMaybe() {
         (unsigned long long)c_uiCallbacks.exchange(0), (unsigned long long)c_uiCallbackFail.exchange(0));
     { uint64_t n = c_lagN.exchange(0), sum = c_lagSum.exchange(0), mx = c_lagMax.exchange(0);
       HistLog();
+      { uint64_t two, one; wxr::TakeHudCounts(&two, &one); Log("HUDPATH XR frames with the HUD from both pictures %llu, from one (fallback) %llu", (unsigned long long)two, (unsigned long long)one); }
+      { auto avg = [](std::atomic<uint64_t>& t, std::atomic<uint64_t>& n) { uint64_t nn = n.exchange(0), tt = t.exchange(0); return nn ? QpcMs((int64_t)(tt / nn)) : 0.0; };
+        double mx0 = QpcMs((int64_t)t_execMax[0].exchange(0)), mx1 = QpcMs((int64_t)t_execMax[1].exchange(0));
+        double e0 = avg(t_exec[0], n_exec[0]), e1 = avg(t_exec[1], n_exec[1]), pr = avg(t_present, n_present), dx = avg(t_dxgi, n_dxgi);
+        { uint64_t n = n_pairGap.exchange(0), g = t_pairGap.exchange(0), o = t_outside.exchange(0);
+          if (n) Log("CPU pair to pair %.2f ms, of it outside the two eye draws %.2f ms", QpcMs((int64_t)(g / n)), QpcMs((int64_t)(o / n))); }
+        Log("CPU window thread per draw: left exec %.2f ms (max %.2f), right exec %.2f ms (max %.2f) | game present %.2f ms, of it DXGI Present %.2f ms", e0, mx0, e1, mx1, pr, dx); }
       { uint64_t cf = c_cursorFix.exchange(0); if (cf) Log("CURSOR %llu reads corrected (cursor held at the screen edge)", (unsigned long long)cf); }
       Log("PATHS eye pictures from the saved copy %llu, one picture for both eyes %llu, straight from the back buffer %llu | pairs with HUD %llu without %llu",
           (unsigned long long)c_pSaved.exchange(0), (unsigned long long)c_pMono.exchange(0), (unsigned long long)c_pDirect.exchange(0),
@@ -1364,6 +1387,7 @@ static void Command(const std::string& line) {
     else if (c == "hudwhite") g_hudWhite = (int)a;
     else if (c == "hudpanel" && g_cbTableOk) g_hudPanel = (int)a;
     else if (c == "uipair" && g_resIdRender && n >= 3) { *(int*)(g_resIdRender - 8) = (int)a; *(int*)(g_resIdRender - 4) = (int)b; }
+    else if (c == "eyesn") { char b[300]; int nn = 8; sscanf_s(line.c_str(), "%*s %d %299s", &nn, b, (unsigned)sizeof b); wxr::DumpSeq(b, nn); }
     else if (c == "eyes") { char b[300]; sscanf_s(line.c_str(), "%*s %299s", b, (unsigned)sizeof b); wxr::DumpPair(b); }
     else if (c == "twice") g_twiceFlat = n >= 2 ? a : -2.f;
     else if (c == "restable") {  // lab: the resolution table (exe 1.0.26.0, address from the hook map) and the per-id availability bytes

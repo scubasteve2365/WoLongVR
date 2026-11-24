@@ -470,10 +470,12 @@ static void DrawRect(ID3D11ShaderResourceView* srv, const float* corners, ID3D11
     ID3D11ShaderResourceView* no[2] = {}; g_ctx->PSSetShaderResources(0, 2, no);
 }
 static ID3D11ShaderResourceView* g_menuSrv;  // this frame's menu, null when hidden
+static uint64_t c_hud2 = 0, c_hud1 = 0;
 static void HudDraw(const float* corners) {
-    if (g_shown->hasHudW && g_psHud2 && g_shown->hudRaw[0] && g_shown->hudRaw[1]) DrawRect(g_shown->hudRaw[0], corners, g_psHud2, g_shown->hudRaw[1]);
-    else DrawRect(g_shown->hudSrv, corners, g_psHud);
+    if (g_shown->hasHudW && g_psHud2 && g_shown->hudRaw[0] && g_shown->hudRaw[1]) { c_hud2++; DrawRect(g_shown->hudRaw[0], corners, g_psHud2, g_shown->hudRaw[1]); }
+    else { c_hud1++; DrawRect(g_shown->hudSrv, corners, g_psHud); }
 }
+void TakeHudCounts(uint64_t* two, uint64_t* one) { *two = c_hud2; *one = c_hud1; c_hud2 = c_hud1 = 0; }
 static Swap g_hudSwap;
 static bool HudQuad(XrCompositionLayerQuad& q, const XrView* views) {
     if (!g_shown || !g_shown->hasHud || !g_shown->hudSrv || !g_eyeFormat || g_ringW <= 0) return false;
@@ -697,6 +699,50 @@ static void DumpNow() {
     }
 }
 
+// Lab: the next N shown pairs, consecutive, copied to staging first and written after (quarter size), to catch pictures
+// that alternate frame to frame.
+static std::string g_seqPath; static int g_seqWant = 0, g_seqHave = 0;
+static ID3D11Texture2D* g_seqTex[16][2];
+static uint64_t g_seqNo[16];
+void DumpSeq(const char* basePath, int n) { std::lock_guard<std::mutex> lk(g_dumpMx); g_seqPath = basePath; g_seqWant = n > 16 ? 16 : n; g_seqHave = 0; }
+static void SeqNow() {
+    std::lock_guard<std::mutex> lk(g_dumpMx);
+    if (!g_seqWant || !g_shown) return;
+    int i = g_seqHave;
+    for (int e = 0; e < 2; e++) {
+        D3D11_TEXTURE2D_DESC d; g_shown->xrTex[e]->GetDesc(&d);
+        d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ; d.MiscFlags = 0;
+        if (!g_seqTex[i][e] && FAILED(g_dev->CreateTexture2D(&d, nullptr, &g_seqTex[i][e]))) { g_seqWant = 0; return; }
+        g_ctx->CopyResource(g_seqTex[i][e], g_shown->xrTex[e]);
+    }
+    g_seqNo[i] = g_shown->seq;
+    if (++g_seqHave < g_seqWant) return;
+    for (int k = 0; k < g_seqWant; k++) for (int e = 0; e < 2; e++) {
+        D3D11_TEXTURE2D_DESC d; g_seqTex[k][e]->GetDesc(&d);
+        D3D11_MAPPED_SUBRESOURCE m;
+        if (FAILED(g_ctx->Map(g_seqTex[k][e], 0, D3D11_MAP_READ, 0, &m))) continue;
+        char path[400]; sprintf_s(path, "%s_%02d_%c.bmp", g_seqPath.c_str(), k, e ? 'R' : 'L');
+        FILE* f = nullptr;
+        if (fopen_s(&f, path, "wb") == 0 && f) {
+            int w = (int)d.Width / 4, h = (int)d.Height / 4, row = w * 4;
+            BITMAPFILEHEADER fh{}; BITMAPINFOHEADER ih{};
+            fh.bfType = 0x4d42; fh.bfOffBits = sizeof fh + sizeof ih; fh.bfSize = fh.bfOffBits + row * h;
+            ih.biSize = sizeof ih; ih.biWidth = w; ih.biHeight = -h; ih.biPlanes = 1; ih.biBitCount = 32;
+            fwrite(&fh, sizeof fh, 1, f); fwrite(&ih, sizeof ih, 1, f);
+            std::vector<uint8_t> line(row);
+            for (int y = 0; y < h; y++) {
+                const uint8_t* src = (const uint8_t*)m.pData + (size_t)(y * 4) * m.RowPitch;
+                for (int x = 0; x < w; x++) { memcpy(&line[x * 4], src + x * 16, 4); if (!g_bgra) std::swap(line[x * 4], line[x * 4 + 2]); }
+                fwrite(line.data(), row, 1, f);
+            }
+            fclose(f);
+        }
+        g_ctx->Unmap(g_seqTex[k][e], 0);
+    }
+    Log("DUMPSEQ %d pairs to %s_NN_L/R.bmp, slot seq %llu..%llu", g_seqWant, g_seqPath.c_str(), (unsigned long long)g_seqNo[0], (unsigned long long)g_seqNo[g_seqWant - 1]);
+    g_seqWant = 0;
+}
+
 static bool CopyEye(int e, XrCompositionLayerProjectionView& out) {
     Swap& s = g_proj[e];
     uint32_t idx = 0;
@@ -810,7 +856,7 @@ static void XrThread() {
             }
         }
         bool fresh = g_ringReady && TakeNewest() != nullptr;
-        if (fresh) DumpNow();
+        if (fresh) { DumpNow(); SeqNow(); }
         MenuSnapshot place;
         g_menuSrv = valid ? DrawMenu(g_dev, g_ctx, g_format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, Log, &place) : nullptr;
         if (g_menuSrv && (!g_menuWasShown || place.size != g_lastPlace.size || place.across != g_lastPlace.across || place.height != g_lastPlace.height || place.distance != g_lastPlace.distance)) {

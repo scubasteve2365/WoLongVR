@@ -52,6 +52,8 @@ struct Stats {
     int eyeW, eyeH, format;
 };
 void TakeStats(Stats* out);
-void DumpPair(const char* basePath);  // lab: next shown pair to <base>_L.bmp and <base>_R.bmp
+void TakeHudCounts(uint64_t* two, uint64_t* one);  // lab: HUD drawn with both pictures / with one
+void DumpPair(const char* basePath);
+void DumpSeq(const char* basePath, int n);  // lab: next n shown pairs, quarter size  // lab: next shown pair to <base>_L.bmp and <base>_R.bmp
 
 }  // namespace wxr
