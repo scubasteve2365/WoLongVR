@@ -24,7 +24,7 @@ The analysis copy is for reading only: never run it, never ship it, never put it
 
 ## How to read the signatures
 
-- Every pattern matches exactly once in the executable sections of the analysis copy (`tools\sigcheck.py`, 106 of 106 rows after the fifth pass). `??` is a wildcard: every 4-byte displacement, 4-byte immediate and call or jump distance is wildcarded.
+- Every pattern matches exactly once in the executable sections of the analysis copy (`tools\sigcheck.py`, 123 of 123 rows after the sixth pass). `??` is a wildcard: every 4-byte displacement, 4-byte immediate and call or jump distance is wildcarded.
 - No pattern starts on a function's first bytes. A function is found either from a **call site** (take the call's target and check it) or from a pattern **inside the body** (function start = match minus the delta given). Where both exist they must agree.
 - "disp32 resolves to" means: read the 4-byte displacement at that offset; the address is the end of that instruction plus the displacement.
 - Classes named with RTTI can also be found by their type name (`.?AV...@@`): sigcheck prints 7 vtable slots found that way. The engine's own objects (camera object, 3D view, post effect parameters) have **no RTTI**.
@@ -208,7 +208,7 @@ If any of its findings are used in the mod, credit Lyall.
 
 ## Not found, or left open
 
-Second pass additions: the function that steps the banner cloth, the source of the previous view-projection for the game's own velocity pass, which render nodes read the packet's time step, and per-eye DLSS history.
+Second pass additions: the function that steps the banner cloth, the source of the previous view-projection for the game's own velocity pass, which render nodes read the packet's time step, and per-eye DLSS history. The sixth pass answers the previous camera and per-eye DLSS, and corrects the jitter step.
 
 1. The function behind the camera object's vtable +0x420, and the game-side class that owns the gameplay camera (hook the call site instead).
 2. A global time scale.
@@ -608,6 +608,195 @@ Textures the mod could pass, both **not checked for size or format** (read +0x40
 
 New RTTI row in sigcheck: `CDX12KatanaRenderer` slot 58 (exe+18a9fb0, scene colour texture getter).
 
+## Sixth pass (2026-11-23): temporal history per eye
+
+Static reading only, same analysis copy, game not launched (written 2026-11-24). "Proven" means read in the code. Nothing in this section has run.
+
+**Short answer.** Three things mix the eyes today, and all three can be fixed from the mod without touching engine code:
+
+1. **DLSS sees one camera history and one viewport.** The Streamline wrapper keeps "current" and "previous" view and projection in four globals that are shifted on every draw, and it always uses Streamline viewport 0. The game also tells DLSS that its motion vectors do **not** include camera motion (`cameraMotionIncluded` = false), so DLSS works out all camera motion itself from `clipToPrevClip`. With left, right, left that matrix says "the camera jumped one eye distance" on every draw. This alone explains the rubber banding and most of the flicker.
+2. **The engine's own previous cameras travel in the packet.** `VIEW_BEGIN` puts the cameras of the last two ticks into the view data (two camera blocks at view data +0x860 and +0x9b0). They are made once per tick from the game's one camera, so both eyes get the same mono "previous camera".
+3. **The jitter is advanced per draw, not per tick**, and it is added in place to the frame camera record and to the two view data cameras. Two draws of one packet give the eyes different jitter, each eye sees only every second sample, and the second draw's view data cameras carry both jitters.
+
+The second pass said the jitter step is exe+1bbbc40 on the update side, once per packet. **That was wrong.** exe+1bbbc40 walks a list of sub cameras at frame camera +0x29e8. The jitter of the main view is made in the engine view setup (exe+198e740) on every draw.
+
+### Question 1: where the previous camera comes from
+
+**The 3D view keeps the last two cameras and hands them to every packet.** In `VIEW_BEGIN` (exe+19f8f60, update side, once per packet), right after the game camera is read (`CAMOBJ_FILL.site`, source camera on the stack at `[rbp+0x120]`):
+
+| Step (code order) | What | Address |
+|---|---|---|
+| 1 | If bit 1 of 3D view +0x4ed4 is set (history valid): view data camera B body (+0x9c0, 0x148 bytes) = 3D view +0x5060 | exe+19fa6ca (`PREVCAM_SHIFT.site`) |
+| 2 | 3D view +0x5060 = 3D view +0x4f10 | exe+19fa768 |
+| 3 | view data camera A body (+0x870, 0x148 bytes) = 3D view +0x4f10 | exe+19fa7f8 |
+| 4 | If the bit is clear (first frame): B, +0x5060 and A are all set to this tick's camera and the bit is set | exe+19fa88d to exe+19faa38 |
+| 5 | 3D view +0x4f10 = this tick's source camera body (`[rbp+0x130]`, 0x148 bytes) | exe+19faa3f (`PREVCAM_STORE.site`) |
+
+So, proven statically:
+- **3D view +0x4f10** (0x148 bytes) = camera of the last tick. **3D view +0x5060** = camera of the tick before. Bit 1 of 3D view +0x4ed4 = history valid. Only `VIEW_BEGIN` and the 3D view's constructor (exe+19f70e0) write them.
+- **View data camera A at +0x860, camera B at +0x9b0.** Each is a `ktgl::CCamera` (0x150 bytes, same layout as "The camera record": +0x10 eye, +0x20 target, +0x30 up, +0x80 view, +0xc0 projection, +0x100 world to clip, +0x140 near, far, FOV, aspect). The "body" that is copied is +0x10 to +0x158 of the camera. So view data +0x8e0 and +0xa30 are the view matrices, +0x920 and +0xa70 the projections, +0x960 and +0xab0 world to clip.
+- As read, A holds tick N-1 and B holds tick N-2 (A is filled from +0x4f10 before +0x4f10 gets this tick's camera). The current camera is the frame camera record, as before.
+- The shift is on the **update side, once per packet**. A second `RENDER_EXEC` of the same packet does not shift anything. So the engine's previous camera does not flip between the eyes. Its fault is another one: it is the game's one camera, not the eye's.
+- The cameras stored are the **source** camera at this point of `VIEW_BEGIN`, before `FRAMECAM_CTOR.call` (code order; that the per-slot loop keeps this order is assumed). Whatever the mod has done to the source by then is in the history, whatever it does later is not.
+
+Not proven (the consumer side was not traced): that these two cameras are what the velocity pass and the engine's reprojection read. The shader constant names exist (`mPrevW2P`, `mPrevW2V`, `mCurW2V`, `mPrevL2W` in one table at exe+2762610, `vmPrevW2P` and `vmVelocityParams` for `ktgl::CVelocityAccessory`, vtable exe+2916798, `g_mtPrevW2P`), and no other previous camera was found in the frame camera record, the renderer or the 3D view. Run-time check: log view data +0x960 and +0xab0 next to the record's +0x100 for a few ticks with a moving camera.
+
+**Per-object previous world matrices** (`mPrevL2W`, `mL2WPrev`): not traced. `CVelocityAccessory` keeps one 4x4 at accessory +0x30 that its begin function (exe+178de70) resets to identity; who fills it was not found. If objects shift their own "previous" when they are drawn, the second eye would see zero object motion. Run-time check: with DLSS off, compare the velocity target of a moving character in the left and right draw of one tick.
+
+**What the mod must do (question 1):** the packet is new every tick and nobody reads A and B back, so nothing needs saving from them. Before each eye's `RENDER_EXEC`, overwrite view data +0x870 (A body) with that eye's camera body from the previous tick and view data +0x9c0 (B body) with that eye's body from the tick before, 0x148 bytes each, **without jitter** (the view setup adds this draw's jitter to both, see question 2c). The body is the eye record's +0x10 to +0x158 as the mod wrote it for that eye before the draw. On the first tick, after a camera cut or a recenter, write the current eye body into both (that is what the engine does when its valid bit is clear).
+
+### Question 2: DLSS through Streamline
+
+**The wrapper is one static object at exe+417c5e0** (`SL_WRAPPER.glob`, getter exe+1410e50). All "wrapper +x" below are that address plus x.
+
+| Wrapper field | What |
+|---|---|
+| +0x00, +0x10 | bytes: wrapper ready, DLSS supported |
+| +0x18 | DLSS options block passed to `slDLSSSetOptions` (+0x38 = mode, 0 = off) |
+| +0xb8 | sl::Constants, 0x1c8 bytes (the working copy) |
+| +0x280 | sl::Constants as last sent |
+| +0x4c0 | frame token pointer |
+| **+0x4c8** | **sl::ViewportHandle, 0x28 bytes. The viewport number is the dword at +0x4e8 (exe+417cac8). Set to 0 by the static constructor (exe+140cad0) and never written again** |
+| +0x4f0 to +0x570 | function pointers, in `SL_LOAD` order: +0x4f0 slInit, +0x4f8 slShutdown, +0x500 slIsFeatureSupported, +0x508 slIsFeatureLoaded, +0x510 slSetFeatureLoaded, **+0x518 slEvaluateFeature**, +0x520 slAllocateResources (never called), **+0x528 slFreeResources**, **+0x530 slSetTag**, +0x538 slGetFeatureRequirements, +0x540 slGetFeatureVersion, +0x548 slUpgradeInterface, **+0x550 slSetConstants**, +0x558 slGetNativeInterface, +0x560 slGetFeatureFunction, +0x568 slGetNewFrameToken, +0x570 slSetD3DDevice |
+| **+0x588** | **slDLSSSetOptions** (from slGetFeatureFunction). +0x5b8 = Reflex set options |
+
+The second pass listed some of these pointers one slot off (it gave +0x550 as slSetConstants, which is right, but +0x548 and +0x570 in `SL_SET_D3D_DEVICE.site` are slUpgradeInterface and slSetD3DDevice). The table above is read from the store order in `SL_LOAD`.
+
+**(a) When the constants block is read.** Per draw, on the window thread (record side), two renderer slots run from the engine's upscale node:
+- Slot 66 (exe+dc0e0 to `SL_CAMERA`, exe+140d2f0): shifts the four camera globals and writes the matrix part of wrapper +0xb8.
+- Slot 67 (exe+dc150, a jump to exe+140e2d0, `SL_DLSS_STEP`): writes jitter, motion vector scale and flags into wrapper +0xb8, then writes **one** opcode 0x71 command (`SL_DLSS_STEP.queue`). The function pointer depends on a state counter at exe+4148c3c (`SL_DLSS_STATE.glob`): 0 = setup (exe+140e7b0), 1 = **tag the resources** (`SL_SET_TAG`, exe+140e9c0), 2 and up = **evaluate** (`SL_EVALUATE_DLSS`, exe+140ed60). The counter goes up by one per draw and stops at 5. The command's argument is a pointer to a global snapshot of the step's arguments at exe+4146370 (0x48 bytes, copied from exe+4146320).
+- So **nothing of the constants is copied into the command stream.** `SL_EVALUATE_DLSS` runs later on the command thread, copies wrapper +0xb8 to its stack, sets the reset byte, and calls `SL_SET_CONSTANTS` (which copies the block back to +0xb8, calls `slSetConstants(block, [wrapper+0x4c0], wrapper+0x4c8)` and keeps a copy at +0x280), then `slEvaluateFeature(0, [wrapper+0x4c0], {copy of wrapper+0x4c8}, 1, command list)`.
+- Can the second eye overwrite the first eye's block before the first evaluate runs? Only if the first draw's command stream is not finished when the second `RENDER_EXEC` reaches slot 66. Each `RENDER_EXEC` ends with the renderer's end and present, which wait for the command thread (fifth pass, assumed from the shape). So: **no, as long as that wait is real.** Check once at run time: count evaluates per eye in the hooks below. The functions also take a lock (critical section at `[exe+30ea928]+0x108`) when device +0x2899 is set.
+- **Tags are set once, not per frame** (state 1), and again after every reset of the state counter (render size or DLSS mode change). A second viewport that was never tagged has no inputs.
+
+**(b) The viewport handle and the frame token.**
+- Every Streamline call takes the same handle, wrapper +0x4c8: `slSetConstants` (exe+141173a), `slEvaluateFeature` (a stack copy made at exe+140ef4b and exe+140ef8b), `slSetTag` (exe+140ec80), `slDLSSSetOptions` (exe+140f6d7, called from the options function exe+140f040 on the **update side**, from the app update exe+e7060), `slFreeResources` (exe+14118e3, on size or mode change). `slAllocateResources` is never called. All proven statically.
+- **Do not flip the number at wrapper +0x4e8 per eye.** The options and free calls come from another thread at other times and would land on whichever eye is current. Do what Rift Apart VR does (`mod\src\main.cpp`, "DLSS for each eye"): replace the function pointers in the wrapper (plain data, written once by `SL_LOAD`; replace them after they are filled) with the mod's own functions that pass a copy of the handle with the number changed (the number is at handle +0x20):
+  - `slSetConstants` (+0x550) and `slEvaluateFeature` (+0x518): viewport of the eye being drawn (1 left, 2 right).
+  - `slSetTag` (+0x530), `slDLSSSetOptions` (+0x588), `slFreeResources` (+0x528): call the original **twice**, once for viewport 1 and once for 2. Both eyes use the same engine textures in turn, so the same tags are right for both.
+  - "Eye being drawn" must be known on the command thread. Safest: at the start of each eye's `RENDER_EXEC` the mod writes its own opcode 0x71 command (fifth pass) whose function sets the eye number, so it changes in stream order.
+- **Frame token:** taken **once**, in the wrapper's init (exe+140ce00, `SL_FRAME_TOKEN.site`: `slGetNewFrameToken(&wrapper+0x4c0, 0)`), and used for every frame after that. It does not advance per draw or per tick. Proven for the wrapper code (one reader of wrapper +0x568). Nothing to do for the mod.
+- **Reset:** exe+2f7ba1c (`SL_RESET.glob`) = "reset history at the next evaluate". Set by size and mode changes, cleared by the first evaluate that sent it. With two viewports only the first eye would get the reset: in the `slSetConstants` hook, when the reset byte (block +0x1bf) is 1, remember it and set it for the other eye's next call too.
+- **Countdown:** exe+41462b4 (`SL_COUNTDOWN.glob`) = draws left before DLSS runs again. Size and mode changes set it to 1000, exe+140fa00 cuts it to 1, slot 67 counts it down once per draw (and resets the state counter to 0 while it runs). While it is above 0 no evaluate happens and a plain scaler (exe+140dee0) is used. With two draws per tick it runs out twice as fast. No action needed, but it explains a few frames without DLSS after a size change.
+
+**(c) Jitter.** Made in the engine view setup, exe+198e740 `(node, engine, frame id, view data)`, called from `VIEWSETTING_RN` (`VIEW_SETUP.call`). Record side, **once per draw**. `cam` below is the function's own copy of the frame camera record.
+
+| Upscaler case | Index, advanced once per draw | Jitter kept at |
+|---|---|---|
+| cam +0x1f64 not 0 | none: no jitter, no counters | |
+| cam +0x1ee4 = 4 (FSR2) | renderer +0xd78 (and +0xd74) | renderer +0xd7c, +0xd80 |
+| cam +0x1f50 not 0 (XeSS) | renderer +0xd88 | renderer +0xd8c, +0xd90 |
+| **cam +0x1f58 not 0 (DLSS)** | **renderer +0xd98**, back to 0 when above the phase count (exe+1c7bce0: 8 x (output width / render width) squared) | **renderer +0xd9c (x), +0xda0 (y)** = (Halton(index + 1, base 2 or 3) - 0.5) x cam +0x1f60 |
+| else, cam +0x17e4 not 0 (engine TAA) | global exe+414c2b8 | not kept |
+
+- All cases then call `JITTER_RECORD` (exe+19a1e60) on the **frame camera record itself** (view data +0x150[slot]): record +0x17ec, +0x17f0 = jitter in clip units, **record +0xc0 gets the jitter added in place** (exe+e20800: column 0 += column 3 x jx, column 1 += column 3 x jy) and record +0x100 is rebuilt as view x projection. Then `JITTER_VIEWDATA` (exe+19a1da0) does the same to **view data camera A and B** (+0x920 and +0xa70, world to clip at +0x960 and +0xab0).
+- Then, in every case but the first: `[[renderer+0x20]+0x88]+0x9d8` = float(exe+414c2b8 and 7) (a noise or dither index for shaders), and **exe+414c2b8 += 1** (0 to 15, `VIEW_SETUP.counter`).
+- **sl::Constants jitterOffset = renderer +0xd9c, +0xda0** (`SL_DLSS_STEP.jitter`), so it always matches the draw it was made in.
+
+What this means for two draws of one packet:
+- The eyes get different jitter, and each eye only ever sees every second sample of the sequence (with an even phase count: half of the pattern, for ever). Fix: before the right eye's draw write renderer +0xd98 back to the value it had before the left eye's draw. Both eyes then use the same sample and the sequence advances once per tick. Same for exe+414c2b8 (and renderer +0xd78 or +0xd88 if FSR2 or XeSS is ever used).
+- The jitter is **added**, never replaced. The mod must write a clean projection into record +0xc0 before each draw and never reuse one read back after a draw. The view data cameras A and B would carry left jitter plus right jitter in the second draw; the question 1 rewrite before each draw cures that too.
+
+**What fills sl::Constants** (block offsets; layout is Streamline's: header 0x20, then the fields). All proven statically unless noted.
+
+| Field | Offset | Filled from | Where |
+|---|---|---|---|
+| cameraViewToClip | +0x20 | the record's projection +0xc0 (with this draw's jitter in it), through exe+140c9a0 (a matrix conversion, not read) | `SL_CAMERA` |
+| clipToCameraView | +0x60 | inverse of the same (exe+1412e90) | `SL_CAMERA` |
+| clipToLensClip | +0xa0 | not written here | |
+| clipToPrevClip | +0xe0 | inverse(current projection global) x inverse(current view global) x previous view global x previous projection global | `SL_CAMERA` |
+| prevClipToClip | +0x120 | inverse of clipToPrevClip | `SL_CAMERA` |
+| jitterOffset | +0x160 | renderer +0xd9c, +0xda0 | slot 67 |
+| mvecScale | +0x168 | 1.0, 1.0 | slot 67 |
+| cameraPinholeOffset | +0x170 | 0, 0 | `SL_CAMERA` |
+| cameraPos, Up, Right, Fwd | +0x178, +0x184, +0x190, +0x19c | record +0x10, +0x30, cross product, normalised (target - eye) | `SL_CAMERA` |
+| near, far, FOV, aspect | +0x1a8 to +0x1b4 | record +0x140 to +0x14c | `SL_CAMERA` |
+| motionVectorsInvalidValue | +0x1b8 | constant exe+29816a8 (FLT_MIN) | slot 67 |
+| depthInverted | +0x1bc | 1 (true) | slot 67 |
+| **cameraMotionIncluded** | +0x1bd | **0 (false)** | `SL_CAMERA` |
+| motionVectors3D | +0x1be | 0 | slot 67 |
+| reset | +0x1bf | slot 67: 1 when exe+2f7ba1c is set and the countdown is at most 1; `SL_EVALUATE_DLSS` sets it again from exe+2f7ba1c | both |
+
+- The four camera globals (unchanged from the second pass): current view exe+41394b0, previous view exe+41394f0, current projection exe+4139530, previous projection exe+4139570, 0x40 bytes each, **shifted on every draw** by `SL_CAMERA` on the record side. The current projection is rebuilt symmetric from the record's FOV, aspect and near, so `cameraViewToClip` carries the real (off-centre) eye lens while `clipToPrevClip` is made with a symmetric one. The same symmetric lens is used for "current" and "previous", so a still camera gives identity; the error only shows with camera turns, towards the edges.
+- `SL_CAMERA` also sets exe+4139498, +413949c = size of the input texture and raises the reset when it changes.
+
+### Question 3: other temporal state
+
+Only the per-draw counters and the camera histories could be pinned down statically at a fair cost. The post effect history (exposure and the rest) lives in engine textures picked by name at run time, and was not traced to an address. Honest table:
+
+| State | Where | What moves it, when | Per eye by the mod | Proven or assumed |
+|---|---|---|---|---|
+| DLSS history | inside Streamline, per viewport | every evaluate | two viewports (question 2b) | Proven that the game uses one viewport |
+| DLSS camera history | exe+41394b0, +41394f0, +4139530, +4139570 | `SL_CAMERA`, every draw | save and restore, or overwrite `clipToPrevClip` in the `slSetConstants` hook | Proven |
+| Engine previous cameras | 3D view +0x4f10, +0x5060; view data +0x860, +0x9b0 | `VIEW_BEGIN`, once per tick | overwrite view data A and B before each draw | Shift proven. Readers assumed |
+| DLSS jitter index | renderer +0xd98 | view setup, every draw | counter rewrite | Proven |
+| Draw counter (TAA jitter, noise index) | exe+414c2b8 | view setup, every draw | counter rewrite | Proven. Which shaders use the noise index: not traced |
+| Render frame counter | renderer +0x680 | every draw (second pass) | counter rewrite if needed | Users not found: a search for parity tests on it found none in the render code. Assumed harmless |
+| Jitter inside the record and view data cameras | record +0xc0, +0x100, +0x17ec; view data +0x920, +0xa70 | view setup, every draw, added in place | write clean values before each draw | Proven |
+| Auto exposure (eye adaptation) | `ktgl::CPostEffect3FunctorEyeAdaptation2` (vtable exe+29115c0; setup slot 8 exe+1752500, draw slots 9 and 10 exe+1751ce0, exe+17520e0). It works on luminance textures it looks up by name each draw (exe+17426f0) and keeps pointers at work block +0x10, +0x18, +0x20. Parameter names: `AdaptedTime`, `AdaptedRate`, `AdaptedScaleLight`, `AdaptedScaleDark` | adapts once per draw, so twice per tick, with one history for both eyes | **Not solved statically.** No CPU-side "previous luminance" was found: the history is a texture. Per eye needs either the texture swapped by name between draws or a copy out and back with opcode 0x71 callbacks. Find the texture at run time first | Class and functions proven. Where the history sits: assumed |
+| Engine TAA | `CPostEffect3FunctorTemporalAA`, `TemporalAA2`, `TemporalAA3` (vtables exe+2910170, exe+2912618, exe+29136f8). Inputs by name: `TAAInputVelocity`, `TAAInputPrevVelocity`, `InputPrevDepth` | once per draw | with DLSS on, the view setup takes the DLSS jitter branch, so the engine TAA is expected to be off. If it runs: same texture problem as exposure | Assumed off with DLSS. Check that exe+414c2b8 branch is not taken (cam +0x17e4) |
+| Volumetric cloud reprojection | named targets `VCReprojection...`, parameter `VolumetricCloudReprojectionBlendWeightCurrentFrame` | once per draw | not traced. Likely the visible "sky differs per eye": the cloud history of one eye is blended into the other | Assumed |
+| Volumetric fog | `ktgl::CVolumetricFogScatterShader` | not traced | not traced | Assumed to keep a history |
+| SSR (RLR) | named targets `PrevRLRTexture`, `FullSizePrevRLRTexture`; nodes `CMergeRLRPassRenderNode`, `CMergeRLR2PassRenderNode` | once per draw | not traced. Phase 1 can switch SSR off (`screen_space_reflection`) | Assumed |
+| Previous depth | named target `PrevDepthTexture` (used by TAA and reprojection) | once per draw | not traced | Assumed |
+| AO | `CHorizonBasedAmbientOcclusionShader`, node `CApplySSAOPassRenderNode` | no history buffer name found | none needed if it has no history. Uses the noise index if any | Assumed |
+| Depth of field | named targets `DOF2CocHistory0`, `DOF2CocHistory1` (a ping-pong pair) | once per draw | Phase 1 has DOF off | Assumed |
+| Shadow or GI accumulation | nothing temporal found by name | | | Not found |
+
+**Why lighting differs between the eyes (best reading, assumed):** not the jitter or the counters, but (1) auto exposure adapting twice per tick on a history shared by both eyes: each eye's exposure is pulled toward the other eye's picture, and the left draw always starts from the right eye's result, and (2) cloud and fog reprojection blending the other eye's history. Cheap test before any work: freeze adaptation (set the adaptation rate parameters so exposure does not move, or skip the eye adaptation functor's draw in one launch) and see whether the difference goes away.
+
+**How to find the history textures at run time (for the build thread):** hook exe+17426f0 (texture lookup by name hash, used by the functors' setup) or log the target stack pushes (`RT_PUSH`) during the post effect node for one draw, note which textures are written in draw N and read in draw N+1 without being cleared. Those are the histories. Each can then be saved and restored per eye with two 0x71 callbacks around the post effect node (copy out after the eye's draw, copy in before that eye's next draw), using the texture fields from the fifth pass (+0x10 resource, +0x18 state pointer).
+
+### Recipe for the mod
+
+Per tick, in order. L and R are the mod's own per-eye stores.
+
+1. **Once at start** (after `SL_LOAD` has run): replace wrapper +0x518, +0x528, +0x530, +0x550, +0x588 with the mod's functions (question 2b). Check each pointer is not null first.
+2. **Before the left `RENDER_EXEC`:**
+   - write the left eye into the frame camera record as today, with a clean projection (no jitter);
+   - view data +0x870 = L.body[N-1], view data +0x9c0 = L.body[N-2] (0x148 bytes each; current body on the first tick or after a cut);
+   - exe+41394b0 = L.view, exe+4139530 = L.proj (the left eye's "current" from its last draw: `SL_CAMERA` shifts them to "previous");
+   - remember J = renderer +0xd98 and C = exe+414c2b8;
+   - set the eye number for the command thread to 1 (own 0x71 command at the start of the draw).
+3. **After the left `RENDER_EXEC`:** L.view = exe+41394b0, L.proj = exe+4139530 (0x40 bytes each). Shift L.body[N-1] to L.body[N-2] and store the left body the mod wrote in step 2 as L.body[N-1].
+4. **Before the right `RENDER_EXEC`:** the same with R, eye number 2, and **renderer +0xd98 = J, exe+414c2b8 = C** so the right eye gets the left eye's jitter and noise index.
+5. **After the right `RENDER_EXEC`:** the same saves into R. Leave the counters as they are (advanced once for the tick).
+6. In the `slSetConstants` hook: pass the eye's viewport, and carry a reset to both eyes. Optional and better than step 2's globals once it works: overwrite `clipToPrevClip` and `prevClipToClip` there with matrices the mod builds from that eye's true current and previous view and projection (this also removes the symmetric lens error). The matrix convention of exe+140c9a0 must be read or measured first.
+7. On a camera cut, recenter, pause menu or any tick the mod draws only one eye: reset both eyes' stores to "no history" and let DLSS reset (set exe+2f7ba1c = 1).
+
+Order of proof at run time: zero-difference control first (hooks in, viewport left at 0, nothing rewritten: picture identical), then viewports, then the camera globals, then the view data cameras, then the counters. Measure each on and off.
+
+### Still open, needs the game
+
+- Whether the velocity pass reads view data A or B (or something else), and per-object previous matrices.
+- Where the exposure, cloud, fog and SSR histories sit (textures by name).
+- That the command thread is idle between the two `RENDER_EXEC` calls.
+- The conversion in exe+140c9a0 (needed only for step 6's optional part).
+- Whether the engine TAA branch (exe+414c2b8 jitter) is ever taken with DLSS on.
+
+### New signatures (sixth pass)
+
+| Name | What it is | Address | Signature | Proven or assumed |
+|---|---|---|---|---|
+| `SL_WRAPPER.glob` | The static Streamline wrapper object, in its getter exe+1410e50 | match exe+1410e7b; disp32 at match+0x3 resolves to exe+417c5e0 | `48 8D 05 ?? ?? ?? ?? 48 83 C4 30 5B C3 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 83 3D ?? ?? ?? ?? FF 75 DE 33 D2 41 B8 ?? ?? ?? ?? 48 8D 1D ?? ?? ?? ?? 48 8B CB E8 ?? ?? ?? ?? E8` | Proven statically |
+| `SL_DLSS_STEP.jitter` | Renderer slot 67 (exe+140e2d0): `movss xmm0, [renderer+0xd9c]`, the jitter that goes into sl::Constants | match exe+140e3f3; function start exe+140e2d0 (match minus 0x123) | `F3 0F 10 86 ?? ?? ?? ?? 0F 11 49 30 48 8B 40 40` | Proven statically |
+| `SL_DLSS_STEP.queue` | Same function: writes opcode 0x71 with the setup, tag or evaluate function | match exe+140e689 | `48 8B 83 ?? ?? ?? ?? 49 C1 E8 20 C7 00 ?? ?? ?? ?? 48 8B 93` | Proven statically |
+| `SL_DLSS_STATE.glob` | State counter: 0 setup, 1 tag, 2 to 5 evaluate | match exe+140e6ac; disp32 at match+0x2 resolves to exe+4148c3c | `8B 0D ?? ?? ?? ?? 85 C9 74 17 83 F9 01 74 09 48 8D 0D` | Proven statically |
+| `SL_COUNTDOWN.glob` | Draws left before DLSS runs again, as tested in `SL_EVALUATE_DLSS` | match exe+140ee09; disp32 at match+0x2 resolves to exe+41462b4 | `83 3D ?? ?? ?? ?? 00 0F 8F ?? ?? ?? ?? 48 89 B4 24 ?? ?? ?? ?? E8 ?? ?? ?? ?? 0F B6 58 10` | Proven statically |
+| `SL_RESET.glob` | "Reset history at the next evaluate" byte, where the evaluate clears it | match exe+140efaf; disp32 at match+0x2 resolves to exe+2f7ba1c | `80 3D ?? ?? ?? ?? 00 74 11 C6 05 ?? ?? ?? ?? 00 C7 05 ?? ?? ?? ?? ?? ?? ?? ?? C6 05 ?? ?? ?? ?? 00` | Proven statically |
+| `SL_SET_OPTIONS.site` | Options function exe+140f040: `mov r8, [wrapper+0x588]` then `slDLSSSetOptions(&wrapper+0x4c8, wrapper+0x18)` | match exe+140f6c5; function start exe+140f040 (match minus 0x685) | `4C 8B 80 ?? ?? ?? ?? 48 8D 58 18 48 8B D3 44 89 78 38` | Proven statically. Update side |
+| `SL_FREE_RESOURCES.site` | exe+14118b0: `slFreeResources(feature, &wrapper+0x4c8)` | match exe+14118dc; function start exe+14118b0 (match minus 0x2c) | `48 8B 83 ?? ?? ?? ?? 48 8D 93 ?? ?? ?? ?? 33 C9 FF D0 8B C8` | Proven statically |
+| `SL_FRAME_TOKEN.site` | Wrapper init exe+140ce00: the only `slGetNewFrameToken` call | match exe+140cfd7; function start exe+140ce00 (match minus 0x1d7) | `48 8B 98 ?? ?? ?? ?? E8 ?? ?? ?? ?? 33 D2 48 8D 88 ?? ?? ?? ?? FF D3 8B C8 48 8D 15 ?? ?? ?? ?? E8 ?? ?? ?? ?? E8` | Proven for the wrapper code |
+| `VIEW_SETUP.call` | `VIEWSETTING_RN` calls the engine view setup exe+198e740 `(node, engine, frame id, view data)` | match exe+b4b68; call at match+0xc goes to exe+198e740 | `4C 8B CD 45 8B C4 49 8B D6 49 8B CF E8` | Proven statically: one caller |
+| `VIEW_SETUP.dlss_jitter` | View setup, DLSS branch: `mov ecx, [renderer+0xd98]`, the jitter index | match exe+19901e9; function start exe+198e740 (match minus 0x1aa9) | `8B 8E ?? ?? ?? ?? 3B C8 76 08 89 9E ?? ?? ?? ?? 8B CB FF C1` | Proven statically. That cam +0x1f58 means DLSS is taken from the phase count function and the reader in slot 67 |
+| `VIEW_SETUP.counter` | View setup: the per-draw counter, read for the noise index and then increased | match exe+19903df; disp32 at match+0x2 resolves to exe+414c2b8 | `8B 15 ?? ?? ?? ?? 83 E2 07 48 8B C8 E8 ?? ?? ?? ?? FF 05 ?? ?? ?? ?? 49 8B CC` | Proven statically |
+| `JITTER_RECORD.body` | exe+19a1e60 `(frame camera record, jitter)`: adds the jitter to record +0xc0 in place | match exe+19a1e66; function start exe+19a1e60 (match minus 0x6) | `8B 02 4C 8B C2 89 81 ?? ?? ?? ?? 48 8B D9 8B 42 04` | Proven statically |
+| `JITTER_VIEWDATA.body` | exe+19a1da0 `(view data, jitter)`: adds the jitter to view data +0x920 and +0xa70 in place | match exe+19a1daa; function start exe+19a1da0 (match minus 0xa) | `4C 8B C2 48 8B F9 48 81 C1 ?? ?? ?? ?? 48 8B DA` | Proven statically |
+| `PREVCAM_SHIFT.site` | `VIEW_BEGIN`: `lea rax, [viewdata+0x9c0]`, test of the valid bit, then the history copies | match exe+19fa6ca; function start exe+19f8f60 (match minus 0x176a) | `48 8D 87 ?? ?? ?? ?? F6 86 ?? ?? ?? ?? 02 0F 84 ?? ?? ?? ?? 48 8D 8E ?? ?? ?? ?? 48 8B D1` | Shift proven statically. Readers assumed |
+| `PREVCAM_STORE.site` | `VIEW_BEGIN`: sets the valid bit, then 3D view +0x4f10 = this tick's camera body (at match+0x7) | match exe+19faa38; function start exe+19f8f60 (match minus 0x1ad8) | `83 8E ?? ?? ?? ?? 02 48 8D 86 ?? ?? ?? ?? 48 8D 8D ?? ?? ?? ?? BA ?? ?? ?? ?? 0F 10 01` | Proven statically |
+
+New RTTI row in sigcheck: `CDX12KatanaRenderer` slot 67 (exe+dc150, a jump to the DLSS step exe+140e2d0).
+
 ## Checking the signatures
 
 On RigB:
@@ -616,4 +805,4 @@ On RigB:
 py -3.12 C:\VRLab\games\WoLongVR\tools\sigcheck.py
 ```
 
-It scans the analysis copy in `re\` by default (pass another path as the first argument), every executable section by its flags, and prints the match count per signature. Expected last line: `RESULT: 106 of 106 rows pass (every signature matches exactly once)`. Pointing it at the Steam exe gives 0 matches, because `.text` is encrypted there. After a game patch: make a new analysis copy with Steamless, run the check, and send any row that is not 1 back to Fable.
+It scans the analysis copy in `re\` by default (pass another path as the first argument), every executable section by its flags, and prints the match count per signature. Expected last line: `RESULT: 123 of 123 rows pass (every signature matches exactly once)`. Pointing it at the Steam exe gives 0 matches, because `.text` is encrypted there. After a game patch: make a new analysis copy with Steamless, run the check, and send any row that is not 1 back to Fable.
