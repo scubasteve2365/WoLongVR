@@ -24,7 +24,7 @@ The analysis copy is for reading only: never run it, never ship it, never put it
 
 ## How to read the signatures
 
-- Every pattern matches exactly once in the executable sections of the analysis copy (`tools\sigcheck.py`, 123 of 123 rows after the sixth pass). `??` is a wildcard: every 4-byte displacement, 4-byte immediate and call or jump distance is wildcarded.
+- Every pattern matches exactly once in the executable sections of the analysis copy (`tools\sigcheck.py`, 141 of 141 rows after the seventh pass). `??` is a wildcard: every 4-byte displacement, 4-byte immediate and call or jump distance is wildcarded.
 - No pattern starts on a function's first bytes. A function is found either from a **call site** (take the call's target and check it) or from a pattern **inside the body** (function start = match minus the delta given). Where both exist they must agree.
 - "disp32 resolves to" means: read the 4-byte displacement at that offset; the address is the end of that instruction plus the displacement.
 - Classes named with RTTI can also be found by their type name (`.?AV...@@`): sigcheck prints 7 vtable slots found that way. The engine's own objects (camera object, 3D view, post effect parameters) have **no RTTI**.
@@ -208,7 +208,7 @@ If any of its findings are used in the mod, credit Lyall.
 
 ## Not found, or left open
 
-Second pass additions: the function that steps the banner cloth, the source of the previous view-projection for the game's own velocity pass, which render nodes read the packet's time step, and per-eye DLSS history. The sixth pass answers the previous camera and per-eye DLSS, and corrects the jitter step.
+Second pass additions: the function that steps the banner cloth, the source of the previous view-projection for the game's own velocity pass, which render nodes read the packet's time step, and per-eye DLSS history. The sixth pass answers the previous camera and per-eye DLSS, and corrects the jitter step. The seventh pass covers the GPU occlusion culling and confirms the velocity pass reads the view data cameras.
 
 1. The function behind the camera object's vtable +0x420, and the game-side class that owns the gameplay camera (hook the call site instead).
 2. A global time scale.
@@ -797,6 +797,125 @@ Order of proof at run time: zero-difference control first (hooks in, viewport le
 
 New RTTI row in sigcheck: `CDX12KatanaRenderer` slot 67 (exe+dc150, a jump to the DLSS step exe+140e2d0).
 
+## Seventh pass (2026-11-24): GPU occlusion culling, and what else looks back a frame
+
+Static reading only, same analysis copy, game not launched. "Proven" means read in the code. Nothing in this section has run.
+
+**Short answer.** The game has a GPU occlusion and frustum test that runs **in every draw, with that draw's camera and that draw's depth**, and whose results are read back two draws later and used by the **next tick's culling for both eyes**. With two draws per tick the result the update side picks up is from the left eye on some ticks and from the right eye on others. Whatever one eye can't see (behind something from its position, or outside its own frustum) is then dropped from both eyes for that tick. That fits scenery blinking on and off. It can be switched off with one call-site hook, using the game's own off path. It does not explain the rubber band feel by itself: nothing found here moves the camera.
+
+Correction to earlier passes: `OOccOccluderBuffer%d`, `CObjectOcclusionSystem` and `CObjectOcclusionShader` are a lighting effect (object occlusion, like capsule shadows: parameters `OOCCDiffuseMaxRayLength`, `OOCCSpecularOccScale`), not visibility culling. `MeshletGenerateHiZMap` is only the name of the shader the Hi-Z build uses.
+
+### Question 1: how an object is culled
+
+One function decides for every scene object, on the update side, once per tick: **`CULL_OBJECT` exe+194c400** `(rcx = frame camera record, rdx = bounds, r8d = test type, r9 = pointer to the object's GPU culling handle, [rsp+0x20] = out reason)`. It returns 1 when the object is dropped. Callers: exe+194a720 (model registration, the main one), exe+1a00c10, exe+1a00e90, exe+1a02840.
+
+| Step | Test | Camera it uses | Out reason |
+|---|---|---|---|
+| 1 | Frustum: bounds against the 6 planes at **frame camera +0x25d0** (exe+1651fc0 for type 0, exe+1650940 for types 1 and 2, skipped for type 3) | The record's culling frustum, built once per tick by `FRUSTUM_BUILD.call` from the source camera's world to clip (+0x100). Not the FOV fields. The mod already widens this one | 0 |
+| 2 | CPU occluders: the occluder set at **frame camera +0x2970** (set by `FRAMECAM_CTOR`; the level's `OcclusionCullingManager` and `OccluderUnit` objects), each occluder as 5 planes tested with exe+1683f60 | Built once per tick from the game's one camera | 1 |
+| 3 | **GPU result**: only when the enable byte exe+2f609c0 is not 0 and the object has a handle. `GPUCULL_TEST.call` looks the handle up in the update side's copy of the last results (exe+194c6d0): culled when the result byte is not 0 | **The camera of whichever draw produced that result** (see below) | 2 |
+
+After the test, exe+194a720 adds the object to this tick's GPU test list (`GPUCULL_REGISTER` exe+1cd10b0 with its box when it passed or was only GPU-culled, exe+1cd1170 with a flag when the frustum or an occluder dropped it), so a GPU-culled object is tested again every tick and can come back.
+
+LOD and small-object culling in the same function use frame camera +0x26b0, +0x26d4, +0x26d8 (distance scale), once per tick: the same for both eyes, no history.
+
+**The GPU culling object.** Game class `graphics::gpu_culling::GpuCulling`, one instance: pointer at **exe+30f00d0** (`GPUCULL_INST.glob`), storage exe+30ef7d0. The engine reaches the same object through exe+30ea9e0 and exe+30eab38. Fields:
+
+| Offset | What |
+|---|---|
+| +0x08, +0x0c | capacities (0x4000 objects) |
+| +0x130 | **ring of 3 result entries, 0x230 bytes each** |
+| +0x7c0 | pointer to the entry being filled by the current draw |
+| +0x7c8 | pointer to the entry last read back (what the update side copies). Guarded by the critical section at `[inst+0x18]+0x10` |
+| +0x7d0 | ring index (0 to 2), plus 1 at every renderer begin |
+| +0x7e0 | this tick's test list being built (vector: count +0x7e8, data +0x7f8, 0x30 bytes an entry: handle, flag at +0xc, box min, box max). Next free index is the counter exe+413e534 |
+| +0x800 | mutex for the lists |
+| +0x850 | the committed test list the render side reads (count +0x858, data +0x868) |
+| +0x870, +0x878 | Hi-Z texture, 512 x 512 with mips (also exe+30eab28), and its 9 mip views (also exe+30eaae0) |
+| **+0x8fa** | **the game's own on/off byte** (1 at start; game code clears it at exe+78fd96 and sets it at exe+786cf1) |
+
+Ring entry: +0x10 camera body of the draw (0x148 bytes, same layout as the record's +0x10 to +0x158), +0x160 that draw's frustum (6 planes), **+0x1e0 draw number** (from the counter exe+41814a8), +0x1e8 flags (bit 0 dispatched, bit 1 invalid), +0x1ec size of the handle table, +0x1f0 number of boxes sent, +0x200 handle table (0x18 bytes a handle: generation, flags, result slot, draw number), **+0x208 result bytes** (one per box, not 0 = culled), +0x218 box upload buffer, +0x220 result read-back buffer.
+
+**What runs when.** All proven statically.
+
+| When | Where | What |
+|---|---|---|
+| Start of tick, update side | frame sync exe+1956a70 | empties the test list at +0x7e0 |
+| Once per tick, update side | `GPUCULL_UPDATE.call` (app update exe+e64e0 through exe+7e42d0 calls exe+7e1ee0) | works out the **enable byte exe+2f609c0** = (off request in `r8b` is 0) and inst +0x8fa and the level's flag (level +0x63899); copies the entry at +0x7c8 into the update side's snapshot at **exe+41415f0** (camera +0x10, draw number +0x1e0, flags +0x1e8, counts, handle table at exe+41417f0, result bytes at exe+41417f8) |
+| Culling tasks, update side | `CULL_OBJECT`, `GPUCULL_REGISTER` | read the snapshot, add boxes to the test list |
+| Commit to next render | exe+ae350 (the node that calls `COMMIT_NEXT`; exe+1928f40 is an identical engine copy) | copies the test list to the committed list at +0x850 |
+| **Every draw**, renderer begin | `GPUCULL_BEGIN.call` to exe+1cd0af0 | ring index plus 1; the new current entry is cleared; the entry filled **two draws ago** is read back (a plain `Map` of +0x220 and a copy to +0x208, no wait for the GPU) and becomes +0x7c8 |
+| **Every draw**, render side | **`CSSAORenderNode::Execute`** exe+1c6c5d0 (node vtable exe+29652c0, `SSAO_RN.body`) | copies the frame camera record of its slot, builds a frustum from that copy's world to clip (`GPUCULL_FRUSTUM.call`), writes camera, frustum and draw number into the current entry, uploads the boxes of the committed list, then `GPUCULL_DISPATCH.call` (exe+1c6bd90): builds the Hi-Z mips **from the scene depth texture the SSAO node was given** and dispatches the culling shader (exe+1cd1370) with the camera matrices, near and far, the 6 planes, the Hi-Z and the boxes. Sets flag bit 0. Then the draw counter exe+41814a8 plus 1 |
+
+So the test itself is consistent inside one draw: this eye's depth, this eye's camera, this eye's frustum. Nothing in it reads the other eye's depth. The fault is one step later: **one result set per tick is applied to both eyes, and it comes from one eye's draw.** Which eye depends on when the update thread takes its copy relative to the two renderer begins of the tick before, so it can flip from tick to tick, most of all when the render side is not keeping a steady rhythm (RigA at 60 pairs against 72 ticks).
+
+What that does to the picture (assumed from the code, the shader was not read):
+- The 6 planes sent to the shader are **the eye's own frustum**, not the widened one. If the shader culls against them (that is what they are sent for), everything in the outer part of the other eye's view is marked culled, and disappears from both eyes on the ticks that use this eye's result.
+- Objects hidden from one eye and visible to the other (edges of near things) blink the same way.
+- Not checked: when the GPU is more than two draws behind the window thread, the read back at the renderer begin copies a buffer the GPU has not written yet, so the bytes are from that entry's use three draws earlier (the other eye, an older test list, other slots). The draw number check does not catch it, because the number is written by the CPU. Nothing was found that waits for the GPU here. This would give much heavier blinking only when the GPU can't keep up, which is RigA's case and not RigB's.
+
+### Question 2: switch it off, or keep it per eye
+
+**Off (recommended first, one launch to prove the cause).** Hook `GPUCULL_UPDATE.call` (the call at match+7, exe+7e4353, to exe+7e1ee0 `(rcx = GpuCulling, rdx = app context, r8b = off request)`) and call the original with **`r8b = 1`** while VR is on. This is the game's own path (the game passes 1 itself in some states), and it does everything needed each tick: the enable byte exe+2f609c0 goes to 0, the snapshot is marked stale, `CULL_OBJECT` skips step 3, new objects get no handle, the renderer begin skips the read back, and the SSAO node skips the Hi-Z build and the dispatch and marks the ring entries invalid (exe+1c6cd5b). SSAO itself is not touched.
+- Do not just write inst +0x8fa = 0 once: game code sets it back to 1 (exe+786cf1). Do not write exe+2f609c0: it is rewritten every tick.
+- Check at run time before and after: byte exe+2f609c0 (1 = the GPU culling is live in this scene, 0 = the game already has it off here; if it reads 0 at the main menu while the scenery blinks, this is not the cause, send that back).
+- Cost: more objects drawn. Measure the pair time on and off.
+- The frustum test and the CPU occluders stay. The occluder set is built from the game's one camera, so a small error at occluder edges remains (half the eye distance). If something still pops at edges after the switch: `CULL_OBJECT` skips step 2 when frame camera +0x2970 is 0. Other readers of +0x2970 (exe+1a00350, exe+19f84c0, exe+1a07be0, exe+1a2cfe0, exe+1c10fe0, exe+1c1b380) were not checked for a null test, so that is a lead, not a recipe.
+
+**Keeping it, right for stereo (only if the cost of off is too high; not proven).** There is no single buffer to swap: each draw already has its own entry, and the mixing happens when the update side uses one entry for both eyes. The rule that is right for stereo is "drop an object only when **both** eyes' results say culled":
+1. Hook `GPUCULL_BEGIN.call` (call at match+0x19, exe+dbc06). After the original returns, on the window thread, copy the entry at inst +0x7c8 into the mod's own store for the eye that entry belongs to: draw number (+0x1e0), flags (+0x1e8), table size (+0x1ec), box count (+0x1f0), the handle table (+0x200, size x 0x18 bytes) and the result bytes (+0x208, box count bytes). The entry read back at the begin of draw k is the one filled in draw k-2, so at a left eye's begin it is the left eye's result of the tick before. The engine clears the entry at the next begin, so it has to be copied here.
+2. Hook `GPUCULL_TEST.call` (call at match+0xa, exe+194c666, to exe+194c6d0 `(rcx = snapshot, rdx = pointer to handle)`, returns the result byte in `al`). Do the same lookup in both of the mod's stores and return "culled" only when both say so: handle = index (low 32 bits) and generation (high 32 bits); culled when the store's flags have bit 1 clear, index is below the table size, table[index] generation matches, table[index] draw number equals the store's draw number, table[index] slot is below the box count, and result[slot] is not 0. If either store is missing or stale, return 0.
+3. The lookups run on update worker threads while the window thread copies: swap whole stores under a lock or by pointer.
+4. Also give the shader the widened frustum, or it will cull each eye's outer strip for nothing: at `GPUCULL_FRUSTUM.call` (call at match+0x20, exe+1c6c8a9) pass the same widened world to clip matrix the mod passes at `FRUSTUM_BUILD.call`. That the shader uses only the planes for its frustum test, and not the camera matrix as well, is not known.
+
+Skipping the SSAO node in one eye is not a way out: it would also remove SSAO from that eye.
+
+### Question 3: other state keyed off the last draw or the last tick
+
+| State | Where | Moves | Stereo risk | Proven or assumed |
+|---|---|---|---|---|
+| GPU culling results | above | per draw, used per tick | objects blink | Proven statically |
+| GPU culling handle clean-up | exe+1cd0840, from the SSAO node: freed handles are held back for two calls (two lists at inst +0xd8, index at inst +0x128) | per draw, so freed after one tick instead of two | none expected: results carry a generation number | Proven |
+| Draw counter for results | exe+41814a8 | per draw | none: only an id | Proven |
+| **Camera velocity pass** (the full-screen "velocity_matrix" pass, exe+1be3700): previous world to clip = **view data +0x960 (camera A) when packet byte +0x256 is 0, view data +0xab0 (camera B) when it is not** (packet vtable exe+293d7e0, slot 9 exe+1bd2be0 returns the byte, slot 8 exe+1bd2bd0 sets it) | `VELOCITY_CAM.prev` | reads the packet per draw | This settles the sixth pass's open point: the velocity pass does read view data A and B, which the mod already writes per eye. **Not traced: who sets packet +0x256.** If it is ever 1, the pass uses the camera of two ticks ago and the camera's motion vectors double for that draw. Log the byte for a few hundred draws while turning the camera | Reader proven. Meaning of the byte assumed ("the tick before was not drawn") |
+| `CVelocityAccessory` +0x30 (`vmPrevW2P`) | slot 3 exe+178dce0 uploads the 4x4 at accessory +0x30 as the shader constant at index accessory +0x20; slot 9 exe+178de70 sets it to identity when the shader starts | per shader use | It is a previous **world to clip** (a camera matrix), not a per-object matrix. Who writes a real matrix into +0x30 was not found (no direct writer through the class; most likely written through the generic constant setter). Other render-side users of view data A and B: exe+1994120, exe+1be65b0, exe+1c4f340, exe+1c52f70, exe+1c53cd0 (not read) | Upload proven, writer not found |
+| Per-object previous transforms (`mPrevL2W`, an array constant in one group with `mPrevW2P`, `mCurW2V`, `mPrevW2V`, table exe+2762610) | not traced to the function that fills it | | If objects keep their own previous matrix and shift it when drawn, the right eye would see no object motion. Run-time check from the sixth pass still stands: compare the velocity target of a moving character in the two draws of one tick | Not found |
+| LOD choice, distance fade | `CULL_OBJECT`'s caller exe+194a720, from frame camera fields | per tick | none: both eyes get the same list | Proven for the model path |
+| Meshlet LOD (`MeshletResolveLOD`, `MeshletInstanceCulling` shaders) | names only; no node of the game's graph was found using them | | not traced | Not found |
+
+**About the rubber band feel.** Nothing in this pass moves the camera between the two draws or between ticks. The only camera-related find is packet byte +0x256 above. Two cheap run-time checks split the remaining causes: (1) Bilinear or FSR1 instead of DLSS for one run: if the feel stays, it is not temporal history at all; (2) log, per shown pair, the yaw of the game camera in the record and the tick number: a real rubber band shows as yaw steps that are not even (0, 2, 0, 2 or back steps) while the stick is held.
+
+### New signatures (seventh pass)
+
+| Name | What it is | Address | Signature | Proven or assumed |
+|---|---|---|---|---|
+| `GPUCULL_UPDATE.call` | **The off switch.** App update calls the GpuCulling update exe+7e1ee0 `(rcx = object, rdx = app context, r8b = off request)`. Pass `r8b` = 1 to turn the GPU culling off for the tick | match exe+7e434c; call at match+0x7 goes to exe+7e1ee0 | `44 0F B6 C3 48 8B D6 E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 85 C9` | Proven statically: one caller. That off costs little enough is not known |
+| `GPUCULL_INST.glob` | Pointer to the game's GpuCulling object | match exe+7e4340; disp32 at match+0x3 resolves to exe+30f00d0 | `48 8B 0D ?? ?? ?? ?? 48 85 C9 74 0C 44 0F B6 C3` | Proven statically |
+| `GPUCULL_ENABLE.glob` | The enable byte, where the update writes it (`setne` at match+0xc) | match exe+7e1f70; disp32 at match+0xf resolves to exe+2f609c0 | `41 0F B6 C2 45 84 C0 0F 45 C8 84 C9 0F 95 05` | Proven statically. Read it, don't write it |
+| `GPUCULL_SNAPSHOT.glob` | The update side's copy of the last results (init function exe+7e19c0) | match exe+7e1c33; disp32 at match+0x3 resolves to exe+41415f0 | `48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 15 ?? ?? ?? ?? 48 89 15 ?? ?? ?? ?? 48 85 D2` | Proven statically |
+| `GPUCULL_BEGIN.call` | Renderer begin (slot 28) calls the ring advance and read back exe+1cd0af0 `(rcx = object)` | match exe+dbbed; call at match+0x19 goes to exe+1cd0af0 | `4C 39 3D ?? ?? ?? ?? 74 15 44 38 3D ?? ?? ?? ?? 74 0C 48 8B 0D ?? ?? ?? ?? E8` | Proven statically |
+| `GPUCULL_READBACK.body` | Second signature inside exe+1cd0af0 | match exe+1cd0b15; function start exe+1cd0af0 (match minus 0x25) | `44 8B 81 ?? ?? ?? ?? 49 BA AB AA AA AA AA AA AA AA` | Proven |
+| `CULL_OBJECT.body` | The per-object culling function exe+194c400 | match exe+194c42d; function start exe+194c400 (match minus 0x2d) | `48 89 AC 24 ?? ?? ?? ?? 48 81 C1 ?? ?? ?? ?? 48 89 74 24 70` | Proven statically (read in full) |
+| `GPUCULL_TEST.call` | Inside it: the result lookup exe+194c6d0 `(rcx = snapshot, rdx = pointer to handle)`, `al` = culled | match exe+194c65c; call at match+0xa goes to exe+194c6d0 | `48 8B D7 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 84 C0 74 33 4D 85 E4` | Proven statically: one caller |
+| `GPUCULL_REGISTER.body` | Update side: add an object's box to the tick's test list (exe+1cd10b0) | match exe+1cd10d5; function start exe+1cd10b0 (match minus 0x25) | `48 8D 54 24 20 C7 44 24 2C ?? ?? ?? ?? 48 8B C8` | Proven statically |
+| `GPUCULL_CTX.glob` | SSAO node: the engine's pointer to the same object | match exe+1c6c7a4; disp32 at match+0x3 resolves to exe+30ea9e0 | `48 8B 35 ?? ?? ?? ?? F3 44 0F 10 1D ?? ?? ?? ?? F3 44 0F 10 15` | Proven statically |
+| `SSAO_RN.body` | `CSSAORenderNode::Execute` exe+1c6c5d0 (node vtable exe+29652c0, slot 1), which carries the GPU culling pass | match exe+1c6c693; function start exe+1c6c5d0 (match minus 0xc3) | `48 89 BD ?? ?? ?? ?? C6 44 24 20 01 44 8B CB 4D 8B C7` | Class from its type info creator (exe+382ea0, `CTemplateSSAORenderNodeTypeInfo` slot 19) |
+| `GPUCULL_FRUSTUM.call` | SSAO node: frustum for the GPU test, built from this draw's camera copy | match exe+1c6c889; call at match+0x20 goes to exe+1656770 | `44 8B 85 ?? ?? ?? ?? 41 D1 E8 41 80 E0 01 44 8D 4A 02 48 8D 95 ?? ?? ?? ?? 48 8D 8D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B BE` | Proven statically. That the shader culls against these planes is assumed |
+| `GPUCULL_DISPATCH.call` | SSAO node calls the Hi-Z build and culling dispatch exe+1c6bd90 `(rcx = engine, rdx = scene depth texture)` | match exe+1c6cc83; call at match+0x6 goes to exe+1c6bd90 | `48 8B D0 49 8B CD E8 ?? ?? ?? ?? 48 8B CB E8 ?? ?? ?? ?? 85 C0` | Proven statically: one caller |
+| `GPUCULL_DRAWCOUNT.glob` | The per-draw counter stamped on results (`inc` here) | match exe+1c6cca5; disp32 at match+0x3 resolves to exe+41814a8 | `48 FF 05 ?? ?? ?? ?? 49 8B 04 24 B2 01 49 8B CC` | Proven statically |
+| `VELOCITY_CAM.prev` | Camera velocity pass exe+1be3700: `mov edx, 0xab0; mov ecx, 0x960`, then picks by the packet's slot 9 | match exe+1be3940; function start exe+1be3700 (match minus 0x240) | `BA ?? ?? ?? ?? B9 ?? ?? ?? ?? 85 C0 41 0F 28 D9 0F 45 CA 48 8D 54 24 60` | Proven statically |
+| `VELOCITY_ACC.upload` | `CVelocityAccessory` slot 3: uploads accessory +0x30 | match exe+178dcf4; function start exe+178dce0 (match minus 0x14) | `48 8B 7A 30 4C 8D 41 30 8B 59 70 48 8B F2` | Proven statically |
+
+New RTTI rows in sigcheck: `ktgl::CVelocityAccessory` slot 3 (exe+178dce0) and slot 9 (exe+178de70).
+
+### Still open, needs the game
+
+- Whether exe+2f609c0 reads 1 at the main menu and in the first level, and whether the blinking stops with the switch.
+- The cost of the switch in pair time.
+- Who sets packet byte +0x256, and whether it is ever 1.
+- Who fills `CVelocityAccessory` +0x30 and `mPrevL2W`.
+- Whether the read back can run ahead of the GPU.
+
 ## Checking the signatures
 
 On RigB:
@@ -805,4 +924,4 @@ On RigB:
 py -3.12 C:\VRLab\games\WoLongVR\tools\sigcheck.py
 ```
 
-It scans the analysis copy in `re\` by default (pass another path as the first argument), every executable section by its flags, and prints the match count per signature. Expected last line: `RESULT: 123 of 123 rows pass (every signature matches exactly once)`. Pointing it at the Steam exe gives 0 matches, because `.text` is encrypted there. After a game patch: make a new analysis copy with Steamless, run the check, and send any row that is not 1 back to Fable.
+It scans the analysis copy in `re\` by default (pass another path as the first argument), every executable section by its flags, and prints the match count per signature. Expected last line: `RESULT: 141 of 141 rows pass (every signature matches exactly once)`. Pointing it at the Steam exe gives 0 matches, because `.text` is encrypted there. After a game patch: make a new analysis copy with Steamless, run the check, and send any row that is not 1 back to Fable.

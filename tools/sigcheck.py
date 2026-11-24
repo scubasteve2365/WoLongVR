@@ -137,6 +137,22 @@ SIGS = [
     ('JITTER_VIEWDATA.body', '4C 8B C2 48 8B F9 48 81 C1 ?? ?? ?? ?? 48 8B DA', 26877354, ('func', 10, 26877344)),
     ('PREVCAM_SHIFT.site', '48 8D 87 ?? ?? ?? ?? F6 86 ?? ?? ?? ?? 02 0F 84 ?? ?? ?? ?? 48 8D 8E ?? ?? ?? ?? 48 8B D1', 27240138, ('func', 5994, 27234144)),
     ('PREVCAM_STORE.site', '83 8E ?? ?? ?? ?? 02 48 8D 86 ?? ?? ?? ?? 48 8D 8D ?? ?? ?? ?? BA ?? ?? ?? ?? 0F 10 01', 27241016, ('func', 6872, 27234144)),
+    ('GPUCULL_UPDATE.call', '44 0F B6 C3 48 8B D6 E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 85 C9', 8274764, ('call', 7, 8265440)),
+    ('GPUCULL_INST.glob', '48 8B 0D ?? ?? ?? ?? 48 85 C9 74 0C 44 0F B6 C3', 8274752, ('glob', 3, 7, 51314896)),
+    ('GPUCULL_ENABLE.glob', '41 0F B6 C2 45 84 C0 0F 45 C8 84 C9 0F 95 05', 8265584, ('glob', 15, 19, 49678784)),
+    ('GPUCULL_SNAPSHOT.glob', '48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 15 ?? ?? ?? ?? 48 89 15 ?? ?? ?? ?? 48 85 D2', 8264755, ('glob', 3, 7, 68425200)),
+    ('GPUCULL_BEGIN.call', '4C 39 3D ?? ?? ?? ?? 74 15 44 38 3D ?? ?? ?? ?? 74 0C 48 8B 0D ?? ?? ?? ?? E8', 900077, ('call', 25, 30214896)),
+    ('GPUCULL_READBACK.body', '44 8B 81 ?? ?? ?? ?? 49 BA AB AA AA AA AA AA AA AA', 30214933, ('func', 37, 30214896)),
+    ('CULL_OBJECT.body', '48 89 AC 24 ?? ?? ?? ?? 48 81 C1 ?? ?? ?? ?? 48 89 74 24 70', 26526765, ('func', 45, 26526720)),
+    ('GPUCULL_TEST.call', '48 8B D7 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 84 C0 74 33 4D 85 E4', 26527324, ('call', 10, 26527440)),
+    ('GPUCULL_REGISTER.body', '48 8D 54 24 20 C7 44 24 2C ?? ?? ?? ?? 48 8B C8', 30216405, ('func', 37, 30216368)),
+    ('GPUCULL_CTX.glob', '48 8B 35 ?? ?? ?? ?? F3 44 0F 10 1D ?? ?? ?? ?? F3 44 0F 10 15', 29804452, ('glob', 3, 7, 51292640)),
+    ('SSAO_RN.body', '48 89 BD ?? ?? ?? ?? C6 44 24 20 01 44 8B CB 4D 8B C7', 29804179, ('func', 195, 29803984)),
+    ('GPUCULL_FRUSTUM.call', '44 8B 85 ?? ?? ?? ?? 41 D1 E8 41 80 E0 01 44 8D 4A 02 48 8D 95 ?? ?? ?? ?? 48 8D 8D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B BE', 29804681, ('call', 32, 23422832)),
+    ('GPUCULL_DISPATCH.call', '48 8B D0 49 8B CD E8 ?? ?? ?? ?? 48 8B CB E8 ?? ?? ?? ?? 85 C0', 29805699, ('call', 6, 29801872)),
+    ('GPUCULL_DRAWCOUNT.glob', '48 FF 05 ?? ?? ?? ?? 49 8B 04 24 B2 01 49 8B CC', 29805733, ('glob', 3, 7, 68687016)),
+    ('VELOCITY_CAM.prev', 'BA ?? ?? ?? ?? B9 ?? ?? ?? ?? 85 C0 41 0F 28 D9 0F 45 CA 48 8D 54 24 60', 29243712, ('func', 576, 29243136)),
+    ('VELOCITY_ACC.upload', '48 8B 7A 30 4C 8D 41 30 8B 59 70 48 8B F2', 24698100, ('func', 20, 24698080)),
 ]
 
 # name, RTTI type name, vtable slot, expected function rva
@@ -153,6 +169,8 @@ RTTI = [
     ('RTTI.Renderer.slot58', '.?AVCDX12KatanaRenderer@kids_katana@@', 58, 25862064),
     ('RTTI.PreUpdateWorker.slot2', '.?AVPreUpdateTaskWorker@CApplication@@', 2, 954432),
     ('RTTI.DX12App.slot6', '.?AVCDX12Application@@', 6, 20982816),
+    ('RTTI.VelocityAccessory.slot3', '.?AVCVelocityAccessory@ktgl@@', 3, 24698080),
+    ('RTTI.VelocityAccessory.slot9', '.?AVCVelocityAccessory@ktgl@@', 9, 24698480),
 ]
 
 # reference patterns from Lyall's WoLongFix (MIT), confirmed on this build; not hooks of this mod
