@@ -33,9 +33,9 @@
 #define DIRECTINPUT_VERSION 0x0800
 #include <dinput.h>
 #include <d3d12.h>
-#include <dxgi1_4.h>
+#include <dxgi1_6.h>
 
-static const char* kVersion = "build 10";
+static const char* kVersion = "build 11";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -309,7 +309,9 @@ static int g_eye169 = 1;               // ini Eye169       // lab: also point th
 using ResizeBuffersFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT, UINT, DXGI_FORMAT, UINT);
 static ResizeBuffersFn o_resizeBuffers;
 static std::atomic<bool> g_resizeHooked{false};
+static std::atomic<bool> g_tearing{false};  // the game's swap chain was made with tearing allowed (build 11)
 static HRESULT STDMETHODCALLTYPE H_resizeBuffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT fl) {
+    if (g_tearing) fl |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;  // must match the creation flags
     if (g_vrOn && g_eyeSizeMode && g_eyeTargetW > 0 && (w != (UINT)g_eyeTargetW || h != (UINT)g_eyeTargetH)) {
         Log("RENDERSIZE swap chain ResizeBuffers %ux%u -> %dx%d (eye size)", w, h, g_eyeTargetW, g_eyeTargetH);
         w = g_eyeTargetW; h = g_eyeTargetH;
@@ -369,6 +371,58 @@ static void HookResize(IDXGISwapChain* sc) {
     MH_STATUS t = MH_CreateHook(vt[14], (void*)H_resizeTarget, (void**)&o_resizeTarget);
     if (t == MH_OK) t = MH_EnableHook(vt[14]);
     Log("HOOKED IDXGISwapChain::ResizeTarget %s (ignored while VR runs)", MH_StatusToString(t));
+}
+// Build 11: Steve's 60 pairs a second were the desktop window: two Presents a tick on a 120 Hz monitor, and DXGI Present
+// blocked about 6.7 ms each time (RigA log 2026-11-25, pair to pair exactly 16.67 ms). Skipping the left eye's Present
+// crashed in Streamline (RigB). Instead the swap chain is made with tearing allowed and Present gets ALLOW_TEARING with
+// sync 0, so the desktop window never waits for the monitor. Ini TearingWindow.
+using CreateSCHwndFn = HRESULT(STDMETHODCALLTYPE*)(IDXGIFactory2*, IUnknown*, HWND, const DXGI_SWAP_CHAIN_DESC1*, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC*, IDXGIOutput*, IDXGISwapChain1**);
+static CreateSCHwndFn o_createSCHwnd;
+static HRESULT STDMETHODCALLTYPE H_createSCHwnd(IDXGIFactory2* f, IUnknown* dev, HWND w, const DXGI_SWAP_CHAIN_DESC1* d, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fs, IDXGIOutput* o, IDXGISwapChain1** out) {
+    if (d && (d->SwapEffect == DXGI_SWAP_EFFECT_FLIP_DISCARD || d->SwapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL)) {
+        DXGI_SWAP_CHAIN_DESC1 t = *d; t.Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+        HRESULT r = o_createSCHwnd(f, dev, w, &t, fs, o, out);
+        if (SUCCEEDED(r)) {
+            g_tearing = true;
+            Log("PRESENT swap chain made with tearing allowed (%ux%u, flags %x -> %x)", t.Width, t.Height, d->Flags, t.Flags);
+            if (out && *out) HookResize(*out);
+            return r;
+        }
+        Log("PRESENT swap chain with tearing refused (%08lx): made as the game asked", (unsigned long)r);
+    }
+    return o_createSCHwnd(f, dev, w, d, fs, o, out);
+}
+using CreateSCFn = HRESULT(STDMETHODCALLTYPE*)(IDXGIFactory*, IUnknown*, DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain**);
+static CreateSCFn o_createSC;
+static HRESULT STDMETHODCALLTYPE H_createSC(IDXGIFactory* f, IUnknown* dev, DXGI_SWAP_CHAIN_DESC* d, IDXGISwapChain** out) {
+    if (d && (d->SwapEffect == DXGI_SWAP_EFFECT_FLIP_DISCARD || d->SwapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL)) {
+        DXGI_SWAP_CHAIN_DESC t = *d; t.Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+        HRESULT r = o_createSC(f, dev, &t, out);
+        if (SUCCEEDED(r)) {
+            g_tearing = true;
+            Log("PRESENT swap chain made with tearing allowed (CreateSwapChain, %ux%u, flags %x -> %x)", t.BufferDesc.Width, t.BufferDesc.Height, d->Flags, t.Flags);
+            if (out && *out) HookResize(*out);
+            return r;
+        }
+        Log("PRESENT swap chain with tearing refused (%08lx): made as the game asked", (unsigned long)r);
+    }
+    Log("PRESENT CreateSwapChain called (swap effect %d)", d ? (int)d->SwapEffect : -1);
+    return o_createSC(f, dev, d, out);
+}
+static void HookTearing() {
+    IDXGIFactory5* f5 = nullptr;
+    if (FAILED(CreateDXGIFactory2(0, __uuidof(IDXGIFactory5), (void**)&f5)) || !f5) { Log("PRESENT no DXGI 1.5 factory: no tearing"); return; }
+    BOOL ok = FALSE; f5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &ok, sizeof ok);
+    if (ok) {
+        void** vt = *(void***)f5;
+        MH_STATUS st = MH_CreateHook(vt[15], (void*)H_createSCHwnd, (void**)&o_createSCHwnd);
+        if (st == MH_OK) st = MH_EnableHook(vt[15]);
+        Log("HOOKED IDXGIFactory2::CreateSwapChainForHwnd %s (tearing supported)", MH_StatusToString(st));
+        MH_STATUS s2 = MH_CreateHook(vt[10], (void*)H_createSC, (void**)&o_createSC);
+        if (s2 == MH_OK) s2 = MH_EnableHook(vt[10]);
+        Log("HOOKED IDXGIFactory::CreateSwapChain %s", MH_StatusToString(s2));
+    } else Log("PRESENT tearing not supported here");
+    f5->Release();
 }
 static std::atomic<bool> g_askReset{false};
 // The game fits its final picture into the window's client area (app +0x920, from GetClientRect): with the window left
@@ -1213,6 +1267,7 @@ static std::atomic<bool> g_dxgiPresentHooked{false};
 // 360 headset frames with no new picture), and RigB's flat monitor capped it at 144 presents a second. Render twice makes
 // two Presents per tick, and the desktop window's Present waits for the monitor. The headset is the only clock that
 // matters: the desktop window is shown with sync interval 0 (and tearing allowed when the swap chain supports it).
+static std::atomic<uint64_t> c_presentSkipped{0};
 static int g_freePresent = 1;  // ini FreePresent, lab `freepresent`
 static HRESULT STDMETHODCALLTYPE H_dxgiPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
     uint8_t* dev = g_presentDev;
@@ -1230,6 +1285,11 @@ static HRESULT STDMETHODCALLTYPE H_dxgiPresent(IDXGISwapChain* sc, UINT sync, UI
         sync = 0;
         if (tearing == 1) flags |= DXGI_PRESENT_ALLOW_TEARING;
     }
+    // Build 11: Steve's 60 pairs a second were the desktop window. Two Presents per tick on his 120 Hz monitor: DXGI Present
+    // blocked 6.7 ms waiting for the monitor and the pair took exactly 16.67 ms (RigA log 2026-11-25). RigB's 144 Hz
+    // monitor never showed it. The left eye's Present is not shown on the desktop (the eye pictures are already copied
+    // above); only the right eye's goes to the window, one Present per tick. FreePresent 2 (default), 1 sync 0 only.
+    if (ours && g_freePresent >= 3 && g_vrOn && g_drawEye == 0 && g_hudPanel >= 2 && g_saveTex[0]) { c_presentSkipped++; return S_OK; }  // lab only: crashed in Streamline
     int64_t q0 = Qpc();
     HRESULT hr = o_dxgiPresent(sc, sync, flags);
     if (ours) { t_dxgi += (uint64_t)(Qpc() - q0); n_dxgi++; }
@@ -1313,7 +1373,7 @@ static void __fastcall StatsMaybe() {
         double e0 = avg(t_exec[0], n_exec[0]), e1 = avg(t_exec[1], n_exec[1]), pr = avg(t_present, n_present), dx = avg(t_dxgi, n_dxgi);
         { uint64_t n = n_pairGap.exchange(0), g = t_pairGap.exchange(0), o = t_outside.exchange(0);
           if (n) Log("CPU pair to pair %.2f ms, of it outside the two eye draws %.2f ms", QpcMs((int64_t)(g / n)), QpcMs((int64_t)(o / n))); }
-        Log("CPU window thread per draw: left exec %.2f ms (max %.2f), right exec %.2f ms (max %.2f) | game present %.2f ms, of it DXGI Present %.2f ms", e0, mx0, e1, mx1, pr, dx); }
+        Log("CPU window thread per draw: left exec %.2f ms (max %.2f), right exec %.2f ms (max %.2f) | game present %.2f ms, of it DXGI Present %.2f ms | left eye Presents kept off the desktop %llu", e0, mx0, e1, mx1, pr, dx, (unsigned long long)c_presentSkipped.exchange(0)); }
       { uint64_t cf = c_cursorFix.exchange(0); if (cf) Log("CURSOR %llu reads corrected (cursor held at the screen edge)", (unsigned long long)cf); }
       Log("PATHS eye pictures from the saved copy %llu, one picture for both eyes %llu, straight from the back buffer %llu | pairs with HUD %llu without %llu",
           (unsigned long long)c_pSaved.exchange(0), (unsigned long long)c_pMono.exchange(0), (unsigned long long)c_pDirect.exchange(0),
@@ -1687,6 +1747,7 @@ static void InitThread() {
         wxr::Configure(Ini(L"Picture", 0));
         wxr::Start();
         Log("VR starting (ini VR=1)");
+        if (Ini(L"TearingWindow", 1)) HookTearing();
     } else Log("VR off (ini VR=0)");
 }
 
