@@ -19,6 +19,7 @@
 #define XR_NO_PROTOTYPES
 #define XR_USE_PLATFORM_WIN32
 #define XR_USE_GRAPHICS_API_D3D11
+#include <wincodec.h>
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 
@@ -704,6 +705,62 @@ static void DumpNow() {
 static std::string g_seqPath; static int g_seqWant = 0, g_seqHave = 0;
 static ID3D11Texture2D* g_seqTex[16][2];
 static uint64_t g_seqNo[16];
+// Snapshot for Steve (mod menu): the shown pair side by side at half size, as a JPEG, written by a worker thread so the
+// headset loop never waits on the encoder. The folder's index.txt lists the pictures for lab.py riga_snaps.
+static std::wstring g_snapPath;
+void Snapshot(const wchar_t* jpgPath) { std::lock_guard<std::mutex> lk(g_dumpMx); g_snapPath = jpgPath; }
+static void WriteJpg(std::wstring path, std::vector<uint8_t> bgr, int w, int h) {
+    HRESULT ci = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    IWICImagingFactory* f = nullptr; IWICStream* st = nullptr; IWICBitmapEncoder* enc = nullptr; IWICBitmapFrameEncode* fr = nullptr; IPropertyBag2* props = nullptr;
+    bool ok = false;
+    if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&f))) &&
+        SUCCEEDED(f->CreateStream(&st)) && SUCCEEDED(st->InitializeFromFilename(path.c_str(), GENERIC_WRITE)) &&
+        SUCCEEDED(f->CreateEncoder(GUID_ContainerFormatJpeg, nullptr, &enc)) && SUCCEEDED(enc->Initialize(st, WICBitmapEncoderNoCache)) &&
+        SUCCEEDED(enc->CreateNewFrame(&fr, &props))) {
+        PROPBAG2 opt{}; opt.pstrName = (LPOLESTR)L"ImageQuality"; VARIANT v; VariantInit(&v); v.vt = VT_R4; v.fltVal = 0.92f;
+        props->Write(1, &opt, &v);
+        WICPixelFormatGUID pf = GUID_WICPixelFormat24bppBGR;
+        ok = SUCCEEDED(fr->Initialize(props)) && SUCCEEDED(fr->SetSize(w, h)) && SUCCEEDED(fr->SetPixelFormat(&pf)) &&
+             SUCCEEDED(fr->WritePixels(h, w * 3, (UINT)bgr.size(), bgr.data())) && SUCCEEDED(fr->Commit()) && SUCCEEDED(enc->Commit());
+    }
+    if (props) props->Release(); if (fr) fr->Release(); if (enc) enc->Release(); if (st) st->Release(); if (f) f->Release();
+    if (ok) {
+        std::wstring dir = path.substr(0, path.find_last_of(L'\\')), name = path.substr(path.find_last_of(L'\\') + 1);
+        FILE* ix = nullptr;
+        if (_wfopen_s(&ix, (dir + L"\\index.txt").c_str(), L"a") == 0 && ix) { fprintf(ix, "%ls\n", name.c_str()); fclose(ix); }
+    }
+    Log("SNAPSHOT %ls %s (%dx%d)", path.c_str(), ok ? "written" : "FAILED", w, h);
+    if (SUCCEEDED(ci)) CoUninitialize();
+}
+static void SnapNow() {
+    std::wstring path;
+    { std::lock_guard<std::mutex> lk(g_dumpMx); path.swap(g_snapPath); }
+    if (path.empty() || !g_shown) return;
+    D3D11_TEXTURE2D_DESC d; g_shown->xrTex[0]->GetDesc(&d);
+    int ew = (int)d.Width / 2, eh = (int)d.Height / 2, W = ew * 2;
+    std::vector<uint8_t> out((size_t)W * eh * 3);
+    for (int e = 0; e < 2; e++) {
+        D3D11_TEXTURE2D_DESC sd = d; sd.Usage = D3D11_USAGE_STAGING; sd.BindFlags = 0; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ; sd.MiscFlags = 0;
+        ID3D11Texture2D* st = nullptr;
+        if (FAILED(g_dev->CreateTexture2D(&sd, nullptr, &st))) return;
+        g_ctx->CopyResource(st, g_shown->xrTex[e]);
+        D3D11_MAPPED_SUBRESOURCE m;
+        if (SUCCEEDED(g_ctx->Map(st, 0, D3D11_MAP_READ, 0, &m))) {
+            for (int y = 0; y < eh; y++) {
+                const uint8_t* src = (const uint8_t*)m.pData + (size_t)(y * 2) * m.RowPitch;
+                uint8_t* dst = out.data() + ((size_t)y * W + (size_t)e * ew) * 3;
+                for (int x = 0; x < ew; x++) {
+                    const uint8_t* px = src + x * 8;
+                    if (g_bgra) { dst[x * 3] = px[0]; dst[x * 3 + 1] = px[1]; dst[x * 3 + 2] = px[2]; }
+                    else { dst[x * 3] = px[2]; dst[x * 3 + 1] = px[1]; dst[x * 3 + 2] = px[0]; }
+                }
+            }
+            g_ctx->Unmap(st, 0);
+        }
+        st->Release();
+    }
+    std::thread(WriteJpg, path, std::move(out), W, eh).detach();
+}
 void DumpSeq(const char* basePath, int n) { std::lock_guard<std::mutex> lk(g_dumpMx); g_seqPath = basePath; g_seqWant = n > 16 ? 16 : n; g_seqHave = 0; }
 static void SeqNow() {
     std::lock_guard<std::mutex> lk(g_dumpMx);
@@ -743,13 +800,63 @@ static void SeqNow() {
     g_seqWant = 0;
 }
 
+// Void behind full-screen cards (build 10, Steve): when the game's UI covers most of the picture (the region and story
+// cards after Continue, loading), the eyes show black instead of the frozen or half-loaded world behind the card, which
+// flickered in the headset. Coverage is measured from the HUD pictures on a 64x64 copy, read back a frame later.
+static int g_voidMode = 1;                 // ini VoidBehindCards
+static bool g_void = false;
+static float g_coverage = 0;
+static ID3D11Texture2D* g_covTex = nullptr; static ID3D11RenderTargetView* g_covRtv = nullptr; static ID3D11Texture2D* g_covStage[2] = {};
+static int g_covAt = 0, g_covHigh = 0;
+float HudCoverage() { return g_coverage; }
+void SetVoidMode(int m) { g_voidMode = m; if (!m) g_void = false; }
+static void CoverageTick() {
+    if (!g_voidMode || !g_shown || !g_shown->hasHud || !g_psHud2 || !g_vs) { if (g_void) { g_void = false; Log("VOID off (no HUD picture)"); } return; }
+    if (!g_covTex) {
+        D3D11_TEXTURE2D_DESC d{}; d.Width = d.Height = 64; d.MipLevels = d.ArraySize = 1; d.Format = DXGI_FORMAT_R8G8B8A8_UNORM; d.SampleDesc.Count = 1;
+        d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_RENDER_TARGET;
+        if (FAILED(g_dev->CreateTexture2D(&d, nullptr, &g_covTex)) || FAILED(g_dev->CreateRenderTargetView(g_covTex, nullptr, &g_covRtv))) { g_voidMode = 0; return; }
+        d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        for (auto& t : g_covStage) g_dev->CreateTexture2D(&d, nullptr, &t);
+    }
+    // read last frame's copy
+    D3D11_MAPPED_SUBRESOURCE m;
+    ID3D11Texture2D* prev = g_covStage[g_covAt ^ 1];
+    if (prev && SUCCEEDED(g_ctx->Map(prev, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m))) {
+        int n = 0;
+        for (int y = 0; y < 64; y++) { const uint8_t* r = (const uint8_t*)m.pData + (size_t)y * m.RowPitch; for (int x = 0; x < 64; x++) if (r[x * 4 + 3] > 230) n++; }
+        g_ctx->Unmap(prev, 0);
+        g_coverage = n / 4096.f;
+        bool want = g_void ? g_coverage > 0.45f : g_coverage > 0.65f;
+        g_covHigh = want ? g_covHigh + 1 : 0;
+        if (want != g_void && (want ? g_covHigh >= 3 : true)) { g_void = want; Log("VOID %s (UI covers %.0f%% of the picture)", g_void ? "on: black behind the card" : "off", g_coverage * 100); }
+    }
+    // draw this frame's HUD alpha into the small target and copy it out
+    const float zero[4] = {0, 0, 0, 0};
+    g_ctx->ClearRenderTargetView(g_covRtv, zero);
+    D3D11_VIEWPORT vp{0, 0, 64, 64, 0, 1};
+    g_ctx->RSSetViewports(1, &vp); g_ctx->RSSetState(g_noCull); g_ctx->OMSetRenderTargets(1, &g_covRtv, nullptr);
+    g_ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff); g_ctx->OMSetDepthStencilState(nullptr, 0);
+    const float full[16] = {-1, 1, 0.5f, 1, 1, 1, 0.5f, 1, -1, -1, 0.5f, 1, 1, -1, 0.5f, 1};
+    HudDraw(full);
+    ID3D11RenderTargetView* none = nullptr; g_ctx->OMSetRenderTargets(1, &none, nullptr);
+    g_ctx->CopyResource(g_covStage[g_covAt], g_covTex);
+    g_covAt ^= 1;
+}
 static bool CopyEye(int e, XrCompositionLayerProjectionView& out) {
     Swap& s = g_proj[e];
     uint32_t idx = 0;
     if (XR_FAILED(p_acquire(s.handle, nullptr, &idx))) return false;
     XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO}; wi.timeout = 100000000;
     if (XR_FAILED(p_waitImage(s.handle, &wi))) { p_release(s.handle, nullptr); return false; }
-    g_ctx->CopyResource(s.images[idx].texture, g_shown->xrTex[e]);
+    if (g_void && idx < 8) {
+        if (!g_projRtv[e][idx]) {
+            D3D11_RENDER_TARGET_VIEW_DESC rv{}; rv.Format = (DXGI_FORMAT)g_eyeFormat; rv.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+            g_dev->CreateRenderTargetView(s.images[idx].texture, &rv, &g_projRtv[e][idx]);
+        }
+        const float black[4] = {0, 0, 0, 1};
+        if (g_projRtv[e][idx]) g_ctx->ClearRenderTargetView(g_projRtv[e][idx], black);
+    } else g_ctx->CopyResource(s.images[idx].texture, g_shown->xrTex[e]);
     const Views& v = g_shown->views;
     bool hud = g_shown->hasHud && g_shown->hudSrv;
     if (g_layerInUse == 1 && (g_menuSrv || hud) && idx < 8) {
@@ -856,7 +963,7 @@ static void XrThread() {
             }
         }
         bool fresh = g_ringReady && TakeNewest() != nullptr;
-        if (fresh) { DumpNow(); SeqNow(); }
+        if (fresh) { DumpNow(); SeqNow(); SnapNow(); CoverageTick(); }
         MenuSnapshot place;
         g_menuSrv = valid ? DrawMenu(g_dev, g_ctx, g_format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, Log, &place) : nullptr;
         if (g_menuSrv && (!g_menuWasShown || place.size != g_lastPlace.size || place.across != g_lastPlace.across || place.height != g_lastPlace.height || place.distance != g_lastPlace.distance)) {

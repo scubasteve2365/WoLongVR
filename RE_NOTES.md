@@ -208,3 +208,9 @@ Steve (build 6/7): rubber band is not frame rate; main menu scenery objects blin
 - **GPU occlusion culling off in VR** (seventh pass off path: `GPUCULL_UPDATE.call` exe+7e4353 called with r8b = 1; ini `GpuCull` 0, lab `gpucull`). At the main menu the enable byte exe+2f609c0 was 1 with the game's setting (culling live), 0 with the switch. Pair time on RigB unchanged (13.9 ms, GPU 7.5 + 6.1). Blinking itself not reproduced on RigB (static head, GPU keeping up).
 - Packet byte +0x256: 0 in every draw seen (720 of 720).
 - Stereo vertical -0.003 px. 3 launches, no crash.
+
+## 2026-11-25 (RigB): build 10, black void behind cards, snapshot button
+Steve (build 9): main menu flicker and rubber band gone. Next: the world behind the region/story card after Continue flickers (wants a black void); light sources (fires, torches) and some shading differ per eye: wants a snapshot button.
+- Behind the card after Continue, RigB dumps show first a near-empty staging scene (a character in a void), then the loaded world, while the card is up (`evidence\WoLongVR\2026-11-25\ld_grid.jpg`).
+- Void: the HUD pictures are drawn into a 64x64 target each fresh pair and read back a frame later; coverage = share of texels with alpha over 0.9. Over 65% (three checks in a row) the eye images are cleared to black, back under 45%. Log `VOID on/off`, coverage in the HUDPATH line. RigB: title logos 100% (on), main menu 35-37% (off), card after Continue 100% (on), gameplay 0%. Ini `VoidBehindCards`, lab `void`.
+- Snapshot: mod menu General, Snapshot, 3 s delay; the shown pair side by side at half size (3628x1577 from 3628x3154 eyes), JPEG by WIC on a worker thread, `vrlab_snaps\WoLongVR_<date>_<time>.jpg` in the game folder plus `index.txt` for `lab.py WoLongVR riga_snaps`. Verified on RigB. Lab `snap`.

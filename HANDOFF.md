@@ -1,6 +1,6 @@
 # Wo Long VR: handoff
 
-Updated 2026-11-24 night. Phase 1. Build 9 on RigA: rubber band fixed (stale camera lookup), GPU occlusion culling off in VR, per-eye DLSS history, DLSS row with Off (test).
+Updated 2026-11-25. Phase 1. Build 10 on RigA: black void behind full-screen cards, snapshot button (riga_snaps). Rubber band and culling blink fixed in 9. Next: per-eye light and shading mismatches from Steve's snapshots.
 
 ## Where things stand
 - Render twice (one tick drawn once per eye) runs at the headset rate, speed 1.000, stereo by script OK. Eye size written at start from WoLongVR.ini (EyeW/EyeH).

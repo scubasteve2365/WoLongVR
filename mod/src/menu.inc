@@ -65,6 +65,7 @@ enum { PadUp = 0x0001, PadDown = 0x0002, PadLeft = 0x0004, PadRight = 0x0008, Pa
 static void Build() {
     g_tabs = {
         {"General", {
+            {"Snapshot", Button, "Takes a picture of both eyes, side by side, 3 seconds after you press it (time to close this menu and look at the spot). Saved in the game folder, vrlab_snaps, for Claude to fetch."},
             {"Recenter", Button, "Places the view, the HUD and this menu in front of you again, at your current height and facing. The headset's own recenter does the same."},
             {"Resolution", Value, nullptr},
             {"DLSS", Value, "DLSS quality for VR, used from the next launch. Balanced is the default: the two eyes cost about twice a flat frame, and the game must keep up with the headset. Quality is sharper but slower; Performance is faster. Game's setting leaves the game's own choice alone. Off (test) turns DLSS off (plain scaling, slower): only to compare."},
@@ -118,13 +119,26 @@ static void Change(const std::string& l, int dir) {
     Log("MENU %s -> %s (saved)", l.c_str(), v);
 }
 
+static ULONGLONG g_snapAt = 0;
+static void SnapTick() {
+    if (!g_snapAt || GetTickCount64() < g_snapAt) return;
+    g_snapAt = 0;
+    std::wstring dir = g_dir + L"\\vrlab_snaps";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    SYSTEMTIME t; GetLocalTime(&t);
+    wchar_t name[96]; swprintf_s(name, L"WoLongVR_%04d%02d%02d_%02d%02d%02d.jpg", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    wxr::Snapshot((dir + L"\\" + name).c_str());
+    Log("MENU snapshot asked: %ls", name);
+}
 static void Press(const std::string& l) {
     Log("MENU pressed %s", l.c_str());
+    if (l == "Snapshot") { g_snapAt = GetTickCount64() + 3000; return; }
     if (l == "Recenter") wxr::Recenter();
     else if (l == "Close menu") { g_open = false; Log("MENU closed"); }
 }
 
 static void Snapshot() {
+    SnapTick();
     wxr::MenuSnapshot s;
     s.visible = g_open;
     s.tabCount = (int)g_tabs.size(); s.tab = g_tab;

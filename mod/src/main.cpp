@@ -35,7 +35,7 @@
 #include <d3d12.h>
 #include <dxgi1_4.h>
 
-static const char* kVersion = "build 9";
+static const char* kVersion = "build 10";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -1307,7 +1307,7 @@ static void __fastcall StatsMaybe() {
       Log("GPUCULL game's GPU occlusion culling %s (enable byte %d), ticks switched off by the mod %llu | packet +0x256: 0 x%llu, not 0 x%llu",
           g_gpuCull ? "left to the game" : "off while VR runs", g_gpuCullEnable ? *g_gpuCullEnable : -1, (unsigned long long)c_gpuCullOff.exchange(0),
           (unsigned long long)c_pkt256[0].exchange(0), (unsigned long long)c_pkt256[1].exchange(0));
-      { uint64_t two, one; wxr::TakeHudCounts(&two, &one); Log("HUDPATH XR frames with the HUD from both pictures %llu, from one (fallback) %llu", (unsigned long long)two, (unsigned long long)one); }
+      { uint64_t two, one; wxr::TakeHudCounts(&two, &one); Log("HUDPATH XR frames with the HUD from both pictures %llu, from one (fallback) %llu | UI covers %.0f%%", (unsigned long long)two, (unsigned long long)one, wxr::HudCoverage() * 100); }
       { auto avg = [](std::atomic<uint64_t>& t, std::atomic<uint64_t>& n) { uint64_t nn = n.exchange(0), tt = t.exchange(0); return nn ? QpcMs((int64_t)(tt / nn)) : 0.0; };
         double mx0 = QpcMs((int64_t)t_execMax[0].exchange(0)), mx1 = QpcMs((int64_t)t_execMax[1].exchange(0));
         double e0 = avg(t_exec[0], n_exec[0]), e1 = avg(t_exec[1], n_exec[1]), pr = avg(t_present, n_present), dx = avg(t_dxgi, n_dxgi);
@@ -1417,6 +1417,8 @@ static void Command(const std::string& line) {
     else if (c == "fromgame") g_fromGame = (int)a;
     else if (c == "freepresent") g_freePresent = (int)a;
     else if (c == "gpucull") g_gpuCull = (int)a;
+    else if (c == "snap") menu::g_snapAt = GetTickCount64();
+    else if (c == "void") wxr::SetVoidMode((int)a);
     else if (c == "yawlog") g_yawLog = (int)a;
     else if (c == "hist") { g_hist = (int)a; HistReset(); if (g_slReset) *g_slReset = 1; }
     else if (c == "lensfields") g_lensFields = (int)a;
@@ -1642,6 +1644,7 @@ static void InitThread() {
     g_freePresent = Ini(L"FreePresent", 1);
     g_hist = Ini(L"Hist", 15);
     g_gpuCull = Ini(L"GpuCull", 0);
+    wxr::SetVoidMode(Ini(L"VoidBehindCards", 1));
     g_gpuCullEnable = Need("GPUCULL_ENABLE.glob", "41 0F B6 C2 45 84 C0 0F 45 C8 84 C9 0F 95 05", 2, 15);
     { uint8_t* site = Need("GPUCULL_UPDATE.call", "44 0F B6 C3 48 8B D6 E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 85 C9", 0, 7);
       if (site) HookCall("GPUCULL_UPDATE", site, (void*)H_gpuCullUpd, (void**)&o_gpuCullUpd); }
