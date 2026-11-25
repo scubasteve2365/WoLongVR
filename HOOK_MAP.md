@@ -24,7 +24,7 @@ The analysis copy is for reading only: never run it, never ship it, never put it
 
 ## How to read the signatures
 
-- Every pattern matches exactly once in the executable sections of the analysis copy (`tools\sigcheck.py`, 141 of 141 rows after the seventh pass). `??` is a wildcard: every 4-byte displacement, 4-byte immediate and call or jump distance is wildcarded.
+- Every pattern matches exactly once in the executable sections of the analysis copy (`tools\sigcheck.py`, 160 of 160 rows after the eighth pass). `??` is a wildcard: every 4-byte displacement, 4-byte immediate and call or jump distance is wildcarded.
 - No pattern starts on a function's first bytes. A function is found either from a **call site** (take the call's target and check it) or from a pattern **inside the body** (function start = match minus the delta given). Where both exist they must agree.
 - "disp32 resolves to" means: read the 4-byte displacement at that offset; the address is the end of that instruction plus the displacement.
 - Classes named with RTTI can also be found by their type name (`.?AV...@@`): sigcheck prints 7 vtable slots found that way. The engine's own objects (camera object, 3D view, post effect parameters) have **no RTTI**.
@@ -208,7 +208,7 @@ If any of its findings are used in the mod, credit Lyall.
 
 ## Not found, or left open
 
-Second pass additions: the function that steps the banner cloth, the source of the previous view-projection for the game's own velocity pass, which render nodes read the packet's time step, and per-eye DLSS history. The sixth pass answers the previous camera and per-eye DLSS, and corrects the jitter step. The seventh pass covers the GPU occlusion culling and confirms the velocity pass reads the view data cameras.
+Second pass additions: the function that steps the banner cloth, the source of the previous view-projection for the game's own velocity pass, which render nodes read the packet's time step, and per-eye DLSS history. The sixth pass answers the previous camera and per-eye DLSS, and corrects the jitter step. The seventh pass covers the GPU occlusion culling and confirms the velocity pass reads the view data cameras. The eighth pass covers the effect display list, the exposure history, the fog history and the hair step, and corrects the sixth pass on where the exposure history is.
 
 1. The function behind the camera object's vtable +0x420, and the game-side class that owns the gameplay camera (hook the call site instead).
 2. A global time scale.
@@ -733,7 +733,7 @@ Only the per-draw counters and the camera histories could be pinned down statica
 | Draw counter (TAA jitter, noise index) | exe+414c2b8 | view setup, every draw | counter rewrite | Proven. Which shaders use the noise index: not traced |
 | Render frame counter | renderer +0x680 | every draw (second pass) | counter rewrite if needed | Users not found: a search for parity tests on it found none in the render code. Assumed harmless |
 | Jitter inside the record and view data cameras | record +0xc0, +0x100, +0x17ec; view data +0x920, +0xa70 | view setup, every draw, added in place | write clean values before each draw | Proven |
-| Auto exposure (eye adaptation) | `ktgl::CPostEffect3FunctorEyeAdaptation2` (vtable exe+29115c0; setup slot 8 exe+1752500, draw slots 9 and 10 exe+1751ce0, exe+17520e0). It works on luminance textures it looks up by name each draw (exe+17426f0) and keeps pointers at work block +0x10, +0x18, +0x20. Parameter names: `AdaptedTime`, `AdaptedRate`, `AdaptedScaleLight`, `AdaptedScaleDark` | adapts once per draw, so twice per tick, with one history for both eyes | **Not solved statically.** No CPU-side "previous luminance" was found: the history is a texture. Per eye needs either the texture swapped by name between draws or a copy out and back with opcode 0x71 callbacks. Find the texture at run time first | Class and functions proven. Where the history sits: assumed |
+| Auto exposure (eye adaptation). **Corrected in the eighth pass: the history is the 1 x 1 texture at `[exe+30ea6f8]`+0x50, and this class holds none** | `ktgl::CPostEffect3FunctorEyeAdaptation2` (vtable exe+29115c0; setup slot 8 exe+1752500, draw slots 9 and 10 exe+1751ce0, exe+17520e0). It works on luminance textures it looks up by name each draw (exe+17426f0) and keeps pointers at work block +0x10, +0x18, +0x20. Parameter names: `AdaptedTime`, `AdaptedRate`, `AdaptedScaleLight`, `AdaptedScaleDark` | adapts once per draw, so twice per tick, with one history for both eyes | **Not solved statically.** No CPU-side "previous luminance" was found: the history is a texture. Per eye needs either the texture swapped by name between draws or a copy out and back with opcode 0x71 callbacks. Find the texture at run time first | Class and functions proven. Where the history sits: assumed |
 | Engine TAA | `CPostEffect3FunctorTemporalAA`, `TemporalAA2`, `TemporalAA3` (vtables exe+2910170, exe+2912618, exe+29136f8). Inputs by name: `TAAInputVelocity`, `TAAInputPrevVelocity`, `InputPrevDepth` | once per draw | with DLSS on, the view setup takes the DLSS jitter branch, so the engine TAA is expected to be off. If it runs: same texture problem as exposure | Assumed off with DLSS. Check that exe+414c2b8 branch is not taken (cam +0x17e4) |
 | Volumetric cloud reprojection | named targets `VCReprojection...`, parameter `VolumetricCloudReprojectionBlendWeightCurrentFrame` | once per draw | not traced. Likely the visible "sky differs per eye": the cloud history of one eye is blended into the other | Assumed |
 | Volumetric fog | `ktgl::CVolumetricFogScatterShader` | not traced | not traced | Assumed to keep a history |
@@ -916,6 +916,148 @@ New RTTI rows in sigcheck: `ktgl::CVelocityAccessory` slot 3 (exe+178dce0) and s
 - Who fills `CVelocityAccessory` +0x30 and `mPrevL2W`.
 - Whether the read back can run ahead of the GPU.
 
+## Eighth pass (2026-11-25): fires, exposure and other state that moves between the two eye draws
+
+Static reading only, same analysis copy, game not launched. "Proven" means read in the code. Nothing in this section has run. Steve's build 10 snapshots were looked at (`C:\VRLab\evidence\WoLongVR\2026-11-25\riga_20261125_085537_vrlab_snaps_*.jpg` on RigB).
+
+**Short answer.**
+
+1. **Fires and embers are simulated on the CPU, once per tick, on the update side. The draw does not step them.** What goes wrong is one step later: the picture of all effects (the "effect display list") is not tied to the packet. Each eye draw takes **the newest list there is at that moment**, and the update side is free to build the next tick's list between the left and the right draw. So one eye can show the fires of a newer tick than the other. On a PC where the GPU sets the pace (RigA) the update side's list build lands inside the pair almost every time. On RigB it mostly does not, which fits "not reproduced on RigB". Fix: a lock around the list build, held by the mod for the length of a pair.
+2. **Auto exposure keeps one 1 x 1 history texture and steps it once per draw.** Each draw reads it at the start of the post effects and writes its own result back at the end. So the right eye starts from the left eye's result, the next left eye from the right eye's, and adaptation runs at twice the speed. Fix: one call-site hook that skips the write-back in the left eye. Both eyes then start from the same history and it steps once per tick.
+3. Two more things step once per draw: **the volumetric fog history** (a pair of volumes swapped at the end of every draw) and **the hair simulation** (stepped from the view setup with the packet's time step). Both have a one-line fix.
+
+About the snapshots: the eye with the bigger fire is not always the same one (081816: right eye bigger; 082145: left eye bigger; 082046: mixed). That fits "the two eyes show different ticks", not "one eye is drawn wrong". Whole-picture brightness differs by up to 9 of 255 in the centre (082000: left 103.3, right 93.6), which fits item 2.
+
+Correction to the sixth pass: `CPostEffect3FunctorEyeAdaptation2` (vtable exe+29115c0) is the bloom chain plus exposure parameters (`BL2Bloom` textures). It holds no adaptation history. The history is the texture below.
+
+### Question 1: particles and flames
+
+**Where the simulation runs (proven).**
+- `EffectUpdateWorker@CApplication` (vtable exe+27e3a88) runs the effect system on the update side, once per tick.
+- The view commit (exe+19fc910, called from `FRAME_KICK`) calls exe+1bc5330 once per camera slot (`EFFLIST_BUILD.call`). It builds two `ktgl::CDX12EffectDisplayList` objects: begin (exe+15c2830), register every effect (exe+1cde350), end (exe+15c2ef0). The vertices are made here, with the game's one camera (begin copies it into the entry at +0xf0), so billboards face the game camera in both eyes. That is harmless.
+- The draw is `COldEffectRenderNode::Execute` (exe+1c4c390, node vtable exe+2964df8, no RTTI on the node). It calls the effect draw exe+1bf5b00 for the full-size effects and, for the three low-resolution levels (`EffReduction`, half size and smaller), exe+1ba7200, exe+1ba3850 and exe+1ba7380, which call exe+1bf5b00 again. The effect draw ends in the list draw exe+15c31b0 (`EFFLIST_DRAW.call`).
+- No time step is read on the draw side for effects. The only clock is the packet's shader time (view data +0x29c), the same for both draws. No per-draw random seed was found. So **a second draw of the same list does not advance anything.**
+
+**The display list (proven).** One object per camera slot and kind, reused every tick, with a ring of entries.
+
+| List offset | What |
+|---|---|
+| +0x40 | number of entries in the ring (from data, not read statically) |
+| +0x44 | entry index of the last begin |
+| +0x4c | entry index the draw uses. Written at begin when list +0x2dc is 0 (the game creates it with 0), else at end |
+| +0x50 | entry array, 0x2a0 bytes an entry |
+| +0x2f0, +0x2f8, +0x310 | per entry: container count, container pointers, flags |
+
+| Entry offset | What |
+|---|---|
+| +0x00 | GPU vertex buffer |
+| +0x08, +0x44 | CPU vertex data and count |
+| **+0x18** | **state: 0 free, 1 being built, 2 built, 3 being drawn** |
+| +0x1c bit 0 | vertex data not yet uploaded |
+| +0xf0 | camera the list was built with |
+
+| Step | Where | What |
+|---|---|---|
+| Begin, update side | exe+15c2830 | waits while the current entry is 1; next = (list +0x44 + 1) mod list +0x40; waits until that entry is **0 or 2** (so a built list that was never drawn is simply overwritten); state 1; list +0x44 = list +0x4c = next |
+| End, update side | exe+15c2ef0 | state 2 |
+| Draw, window thread | exe+15c31b0 | **entry = list +0x4c, read at draw time**; spins (yield loop) while it is 1; uploads the vertices once (bit 0); state 3 while drawing; **state 0 when done** |
+
+Other draw-side readers use list +0x44 the same way (exe+1c4c390, exe+1bf5b00, exe+15c3500). The frame camera record only carries a pointer to the list (record +0x26f8, +0x2728 and up), not an entry number.
+
+**What that does with two draws per packet.** The first draw leaves the entry free (0). The update side, which runs one to two ticks ahead of the render (second pass), can begin the next list at any time except while a list is in state 3, and state 3 only lasts for the list draw itself. If that begin falls between the left eye's effect draw and the right eye's, the right eye waits for the build and then draws the newer tick's effects. Assumed, not measured: that this is what Steve sees. It fits the snapshots (either eye can be "ahead") and it fits RigA only: there the update side starts its next tick the moment the render takes a packet, so its view commit lands a few milliseconds into the pair, every pair.
+
+Also consumed by the first draw only, harmless as read: the vertex upload flag, and a lighting parameter block on each effect container (container +0xa0, applied with parameter id 0xffff9113 and then released at exe+1bf6dbc). The second draw keeps what the first applied.
+
+**Check first (one launch, no change to the picture).** Hook the two begin call sites and count, per 5 seconds, how many begins happen between the start of the left `RENDER_EXEC` and the end of the right one. On RigB at Steve's settings this may be near 0. To make RigB behave like RigA, make it GPU bound (his eye size, DLSS off or a higher resolution). If the count is 0 on a GPU bound run and the fires still differ, this is not the cause: send it back.
+
+**Fix (recommended): one lock around the list build.**
+1. Hook `EFFLIST_BEGIN.call1` and `.call2` (both call exe+15c2830, `al` = 1 when the list was begun) and `EFFLIST_END.call1` and `.call2` (both call exe+15c2ef0). In the begin hook take the lock, call the original, and release it at once if it returned 0. In the end hook call the original, then release. Begin and end of one list are on the same thread, one after the other, in exe+1bc5330.
+2. The window thread takes the same lock before the left `RENDER_EXEC` and releases it when the right eye's nodes are done (at the right eye's `RENDER_END`, before the end and present waits, or simply after the right `RENDER_EXEC` if that is easier to prove first).
+3. Be fair to the update side: if a build is waiting for the lock when a pair is about to start, let it go first (a "waiting" counter the window thread checks before it takes the lock). Otherwise the build can starve, the update side stops, and the render runs out of packets.
+4. The begin hook must block **before** it calls the original. Once the original has set state 1, the draw spins on it.
+
+Both eyes then draw the same list. It may be one tick newer than the rest of the packet, which is what the game does anyway. Cost: the update side waits at the begin for the rest of the pair. When the GPU sets the pace it would wait at the packet queue anyway. At the start of a pair the window thread may wait for one list build. Measure the pair time on and off.
+
+Not needed: zeroing a time step, skipping a node or swapping a buffer. Nothing in the effect draw steps the simulation.
+
+### Question 2: eye adaptation
+
+**The history (proven).** One texture, 1 x 1:
+- The tone map context is the object at `[exe+30ea6f8]` (`TONEMAP_CTX.glob`). **Context +0x50 is the adapted luminance texture.** Getter exe+1592450, setter exe+19a1fc0 (reference counted).
+- The app makes the texture at device reset (exe+19edcb0: a 1 x 1 texture, kept at view settings +0x440; the view settings object is `[view data +0x280]`). The view setup puts it into the context on every draw (`EXPO_SET.call`). For camera slots other than 0 it uses its own 1 x 1 textures at node +0x438 and up.
+- `CPostEffectApplyRenderNode` (Execute exe+1c73dc0, worker exe+1c74ff0, node vtable exe+2965528) does three things with it on every draw, on the window thread:
+
+| Step | Address | What |
+|---|---|---|
+| Read | exe+1c78a4c (`EXPO_INPUT.call`) and exe+1c79d3a | the history is given to the post effect as its adaptation input (texture name `texAdaptedLumKIDS`) |
+| Reset | exe+1c78a66 | when bit 22 of node +0x2fc is set, the history is cleared first (camera cut) |
+| **Write** | **exe+1c7a389 (`EXPO_WRITEBACK.call`)** | after the post effect has run: the post effect's `texAdaptedLumCur` is copied into the history with a full-screen draw. Skipped when the getter returns 0 or the same texture |
+
+- The effect draw (exe+1bf5b00) also samples the same texture, so the brightness of fires follows it too.
+- That the shader treats the input as "last frame's value" is taken from the names. The adaptation maths is in the shader and was not read. The parameters are `AdaptedRate`, `AdaptedTime`, `LightAdaptedScale`, `DarkAdaptedScale`, `MiddleGray`.
+
+So today: left reads what the last right eye wrote, right reads what this left eye wrote. The two eyes are always one adaptation step apart, the step goes toward a different picture each time, and the history moves twice per tick.
+
+**Fix (recommended): skip the write-back in the left eye.** Hook the call at `EXPO_WRITEBACK.call` (match +7, exe+1c7a390, a call to the getter exe+1592450 with `rcx` = context). While the left eye is being drawn return 0. Otherwise call the original. The code that follows tests for 0 and skips the copy.
+- Left: reads history H, shows adapt(H, left picture), writes nothing.
+- Right: reads the same H, shows adapt(H, right picture), writes it back.
+- The eyes then differ only by one step's share of the difference between the two pictures, which is far below 1 of 255. Adaptation runs once per tick, at the game's own speed.
+- It runs on the window thread while the node is recorded, so the mod's "which eye" flag can be read directly. If only one eye is drawn in a tick, let that draw write.
+- If the tone still differs after this, the left eye can be made to use the right eye's exact value by drawing right first. Not needed as read.
+
+**Per eye history, if ever wanted (not recommended).** The texture is 1 x 1, so a copy out and back with two 0x71 callbacks per eye is cheap (the D3D12 texture is behind `exe+d1f10(history, 0)`, then the fifth pass fields). But each eye would then settle on its own exposure, and a lasting brightness difference between the eyes is worse than what the hook above leaves.
+
+### Question 3: other per-draw temporal state
+
+| State | Where | Moves | Effect with two draws | Fix | Proven or assumed |
+|---|---|---|---|---|---|
+| **Volumetric fog history** | `CVolumetricFogScatterRenderNode::Execute` exe+19953f0 (node vtable exe+29353a0). Fog object at node +0xaa8 with three volume textures at +0x60, +0x68, +0x70. Blend amount: parameter `VolumetricFogTemporalFactor` | **+0x60 and +0x68 are swapped at the end of every draw** (`FOG_SWAP.site`, exe+1996dfd) | each eye blends with the other eye's fog of the same tick, and the fog settles twice as fast | After the left `RENDER_EXEC`, swap object +0x60 and +0x68 back on the window thread (find the node in `RENDER_NODE_RUN` by its vtable; node +0xaa8 is null until the first draw). The right eye then reads the same history as the left and writes the same target. One step per tick | Swap proven. Which of the two is read and which is written was not read; the swap back is right either way |
+| **Hair simulation** (`ktgl::CHairManager` code, exe+16a6910) | view setup calls exe+1bd5220 `(view data, engine, xmm2 = view data +0x2a0)` (`HAIR_STEP.call`, exe+198f672) | **every draw**: steps = floor(dt x 60 + 0.5), each 1/60 s | hair and fur are simulated twice per tick (about 2.4 times too fast at 72 Hz) and the right eye is always one step ahead of the left | Hook the call. In the right eye pass `xmm2` = 0: floor(0.5) = 0 steps. Do not skip the call: it does other list work after the steps | Proven (the rounding helper exe+1fc8128 is floor). Which characters use it: not known |
+| Packet time step, other draw-side readers | exe+1c3fec0, exe+1c40dd0 (previous shader time = time minus step, for a shader that wants last frame's animation), exe+1c55620 (light pass, compares the step with 0) | read only | none: same value in both draws | none. This is why the hair fix is at the call site and not "view data +0x2a0 = 0 for the whole right draw": that would also zero these | Proven |
+| Sky ambient cube | `CSkyAmbientRenderNode::Execute` exe+19a4ca0 | renders a few cube faces per draw, counter kept between draws | refreshes twice as fast. Harmless | none | Proven for the counter |
+| Volumetric cloud reprojection | targets named by `VCReprojection...RenderTargetObjectNameHash` (parameters of the sky ambient node's type, exe+381640), blend `VolumetricCloudReprojectionBlendWeightCurrentFrame` | not traced | likely the same kind of fault as the fog | First test: game option `volumetric_cloud` off (exe+4141f88) and compare the sky in a snapshot. If it matters, send it back | Not traced |
+| SSR history, DOF history | sixth pass table | | Phase 1 has both off (Steve's log: SSR 1, DOF 1 = off) | none | |
+| Light flicker | on the update side with the lights (not traced further) | per tick | none found on the draw side | | Not found |
+
+### Recipe for the mod, in order of proof
+
+1. Counter for begins inside a pair (question 1 check). Then the lock. Compare a snapshot of a fire, both eyes.
+2. Exposure hook. Compare the centre brightness of both eyes in a few snapshots (today up to 9 of 255).
+3. Fog swap back, hair step, each behind a switch, each measured.
+
+### Still open, needs the game
+
+- The ring size of the effect list (list +0x40) and how often a begin really falls inside a pair on RigA.
+- The cost of the lock in pair time.
+- Whether the fires match after the lock. If they still differ by more than a tick's worth, the next lead is the low-resolution effect path (exe+1ba7380, exe+1ba3850).
+- Volumetric cloud history.
+
+### New signatures (eighth pass)
+
+| Name | What it is | Address | Signature | Proven or assumed |
+|---|---|---|---|---|
+| `EFFLIST_BUILD.call` | View commit calls the effect list build exe+1bc5330 `(rcx = frame camera record)`, once per camera slot per tick | match exe+19fe8bd; call at match+0x10 goes to exe+1bc5330 | `4D 8B CD 4D 8B C6 33 D2 49 8B 8C CD ?? ?? ?? ?? E8` | Proven statically. Callers: exe+19fc910 and exe+19f6d20 |
+| `EFFLIST_BEGIN.call1` | **Lock here.** First list: call of begin exe+15c2830 `(rcx = list)`, `al` = 1 when begun | match exe+1bc589b; call at match+0x28 goes to exe+15c2830 | `48 8B 4D 80 4C 8B C6 48 8B 44 24 60 48 05 ?? ?? ?? ?? 4C 89 6C 24 20 48 85 C9 4C 8D 89 ?? ?? ?? ?? 48 8B CF 4C 0F 44 C8 E8` | Proven statically: begin has these two callers only |
+| `EFFLIST_BEGIN.call2` | Second list: the same call | match exe+1bc5f3b; call at match+0x17 goes to exe+15c2830 | `4D 8D 8D ?? ?? ?? ?? 49 8B CE 4C 0F 44 C8 48 8B 45 80 48 89 44 24 20 E8` | Proven statically |
+| `EFFLIST_END.call1` | **Unlock here.** First list: call of end exe+15c2ef0 | match exe+1bc5915; call at match+0xd goes to exe+15c2ef0 | `49 8B 4D 18 48 85 C9 74 21 49 8D 55 40 E8 ?? ?? ?? ?? 49 8B 4D 18 83 41 08 FF 75 06 48 8B 01 FF 50 18 49 C7 45 18 ?? ?? ?? ?? 8B 47 44` | Proven statically: end has these two callers only |
+| `EFFLIST_END.call2` | Second list: the same call | match exe+1bc5fad; call at match+0xd goes to exe+15c2ef0 | `49 8B 4D 18 48 85 C9 74 21 49 8D 55 40 E8 ?? ?? ?? ?? 49 8B 4D 18 83 41 08 FF 75 06 48 8B 01 FF 50 18 49 C7 45 18 ?? ?? ?? ?? 41 8B 46 44` | Proven statically |
+| `EFFLIST_BEGIN.body` | Inside begin: next entry = (list +0x44 + 1) mod list +0x40 | match exe+15c2895; function start exe+15c2830 (match minus 0x65) | `8B 47 44 33 D2 FF C0 F7 77 40 8B EA 48 69 DD` | Proven (read in full) |
+| `EFFLIST_END.body` | Inside end: list +0x4c and state 2 | match exe+15c3183; function start exe+15c2ef0 (match minus 0x293) | `83 BE ?? ?? ?? ?? 01 C6 86 ?? ?? ?? ?? 01 44 89 7E 48 75 04` | Proven |
+| `EFFLIST_DRAW.body` | The list draw exe+15c31b0: `mov r12d, [list+0x4c]`, the entry picked at draw time | match exe+15c31c7; function start exe+15c31b0 (match minus 0x17) | `44 8B 61 4C 4D 8B E9 48 8B F9 44 3B 61 40` | Proven (read in full) |
+| `EFFLIST_DRAW.call` | Effect draw exe+1bf5b00 calls the list draw | match exe+1bf6e8e; call at match+0xa goes to exe+15c31b0 | `4C 89 74 24 28 48 89 44 24 20 E8 ?? ?? ?? ?? 48 8B 05` | Proven statically |
+| `OLDEFFECT_RN.body` | `COldEffectRenderNode::Execute` exe+1c4c390 (node vtable exe+2964df8, slot 1) | match exe+1c4c3d6; function start exe+1c4c390 (match minus 0x46) | `4C 8B BA ?? ?? ?? ?? 0F B6 B9 ?? ?? ?? ?? 83 E7 7F 4C 89 7D 88` | Class from its type info creator (exe+371330) |
+| `TONEMAP_CTX.glob` | Pointer to the tone map context. +0x50 = adapted luminance history texture | match exe+1c751e5; disp32 at match+0x3 resolves to exe+30ea6f8 | `48 8B 05 ?? ?? ?? ?? 48 89 85 ?? ?? ?? ?? F3 44 0F 10 48 18` | Proven statically |
+| `EXPO_SET.call` | View setup sets context +0x50 for this draw (setter exe+19a1fc0, `rdx` = texture) | match exe+198f3eb; call at match+0xd goes to exe+19a1fc0 | `48 8B 4C 24 78 48 85 C9 74 08 48 8B D0 E8` | Proven statically |
+| `EXPO_INPUT.call` | Post effect apply: the history read as the adaptation input | match exe+1c78a4c; call at match+0x7 goes to exe+1592450 | `48 8B 8D ?? ?? ?? ?? E8 ?? ?? ?? ?? 4C 8B C0 41 8B D6 49 8B CC` | Proven statically |
+| `EXPO_WRITEBACK.call` | **The exposure hook.** Post effect apply: getter call before `texAdaptedLumCur` is copied into the history. Return 0 to skip the copy | match exe+1c7a389; call at match+0x7 goes to exe+1592450 | `48 8B 8D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 85 C0 0F 84 ?? ?? ?? ?? 48 3B F0` | Proven statically. That it cures the brightness difference is assumed |
+| `POSTAPPLY.body` | Worker of `CPostEffectApplyRenderNode` (exe+1c74ff0), at the search for `texAdaptedLumCur` | match exe+1c7a24b; function start exe+1c74ff0 (match minus 0x525b) | `85 F6 74 2D 90 8B D3 49 8B CE E8 ?? ?? ?? ?? 48 85 C0` | Proven statically |
+| `FOG_RN.body` | `CVolumetricFogScatterRenderNode::Execute` exe+19953f0: `mov r13, [node+0xaa8]`, the fog object | match exe+19960db; function start exe+19953f0 (match minus 0xceb) | `4C 8B AF ?? ?? ?? ?? 4D 85 ED 75 22 48 8B 97 ?? ?? ?? ?? 48 8B CE` | Class from its type info creator (exe+364c90) |
+| `FOG_SWAP.site` | Same function: fog object +0x60 and +0x68 swapped | match exe+1996dfd | `49 8B 4E 60 49 8B 46 68 49 89 46 60 49 89 4E 68` | Proven statically. Do not patch it: swap back from outside |
+| `HAIR_STEP.call` | View setup calls the hair step exe+1bd5220, `xmm2` = packet time step | match exe+198f65b; call at match+0x17 goes to exe+1bd5220 | `4C 8D 8D ?? ?? ?? ?? F3 41 0F 10 94 24 ?? ?? ?? ?? 49 8B D7 49 8B CC E8` | Proven statically: one caller |
+| `HAIR_STEP.body` | Inside it: dt x 60 | match exe+1bd526f; function start exe+1bd5220 (match minus 0x4f) | `F3 44 0F 59 0D ?? ?? ?? ?? 0F 29 74 24 70 0F 29 7C 24 60` | Proven |
+
+Render node Execute functions found on the way (node classes have no RTTI; each was found from its type info's creator, slot 19): old effect exe+1c4c390, post effect apply exe+1c73dc0, volumetric fog exe+19953f0, sky ambient exe+19a4ca0, light pass exe+1c55620, view exe+1c4f340, reflection (RLR) exe+1c63c50, merge RLR exe+1c66020 and exe+1c67740, fluid exe+19a5a90, grass displacement exe+1990d70, tree wind exe+1991140, compute skinning exe+1996fd0, simulation mesh update exe+1997030.
+
 ## Checking the signatures
 
 On RigB:
@@ -924,4 +1066,4 @@ On RigB:
 py -3.12 C:\VRLab\games\WoLongVR\tools\sigcheck.py
 ```
 
-It scans the analysis copy in `re\` by default (pass another path as the first argument), every executable section by its flags, and prints the match count per signature. Expected last line: `RESULT: 141 of 141 rows pass (every signature matches exactly once)`. Pointing it at the Steam exe gives 0 matches, because `.text` is encrypted there. After a game patch: make a new analysis copy with Steamless, run the check, and send any row that is not 1 back to Fable.
+It scans the analysis copy in `re\` by default (pass another path as the first argument), every executable section by its flags, and prints the match count per signature. Expected last line: `RESULT: 160 of 160 rows pass (every signature matches exactly once)`. Pointing it at the Steam exe gives 0 matches, because `.text` is encrypted there. After a game patch: make a new analysis copy with Steamless, run the check, and send any row that is not 1 back to Fable.
