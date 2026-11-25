@@ -1,6 +1,6 @@
 # Wo Long VR: handoff
 
-Updated 2026-11-25. Phase 1. Build 11 on RigA: tearing-allowed desktop window (RigA 60-pair cap was the monitor blocking Present), void behind cards, snapshot button. Next: per-eye fire/exposure mismatch (eighth Fable pass).
+Updated 2026-11-25. Phase 1. Build 12 on RigA: eighth pass fixes (effect list lock, exposure once per tick, fog, hair), tearing window, void behind cards, snapshot button.
 
 ## Where things stand
 - Render twice (one tick drawn once per eye) runs at the headset rate, speed 1.000, stereo by script OK. Eye size written at start from WoLongVR.ini (EyeW/EyeH).

@@ -220,3 +220,11 @@ Steve (build 10): 9 snapshots (`evidence\WoLongVR\2026-11-25\riga_20261125_08553
 - **60 pairs a second explained**: his log `riga_20261125_085549_WoLongVR.log`: CPU pair to pair exactly 16.66 ms, DXGI Present 6.7 ms per call, left exec 14.5 ms (waiting). Two Presents per tick on a 120 Hz monitor: the flip-model window without tearing blocks at the monitor rate (2 x 60 = 120). RigB's monitor never blocked (180 presents a second at 90 Hz with or without tearing), so not reproducible here.
 - Skipping the left eye's Present (FreePresent 3, lab only) crashed in sl.common.dll 3 s after the HUD split armed: Streamline needs every Present.
 - Build 11: the swap chain is made with ALLOW_TEARING (IDXGIFactory CreateSwapChain hook, vtable slot 10; slot 15 also hooked) and ResizeBuffers keeps the flag; Present gets ALLOW_TEARING with sync 0. RigB: swap chain flags 0x802, no errors, 180 frames a second at 90 Hz, stereo vertical 0.066 px. Effect on RigA's block: not verified.
+
+## 2026-11-25 (RigB): build 12, eighth pass fixes
+Eighth pass (HOOK_MAP "Eighth pass", commit f9921cf, sigcheck 160/160). Build 12, ini `Fix8` (lab `fix8`), all on by default:
+- 1 Effect list lock: begin/end call sites (exe+1bc58c3, exe+1bc5f52, exe+1bc5922, exe+1bc5fba) take a timed mutex; the window thread holds it from before the left RENDER_EXEC to after the right one, letting a waiting build go first. RigB: 720 begins per 5 s, 0 to 158 of them arrive during a pair and now wait, 0 timeouts, pair time unchanged (13.9 ms).
+- 2 Exposure: EXPO_WRITEBACK.call (exe+1c7a390) returns 0 in the left eye: history written once per tick, by the right eye.
+- 4 Volumetric fog: fog object (+0xaa8 of the node with vtable exe+29353a0) +0x60/+0x68 swapped back after the left eye.
+- 8 Hair: HAIR_STEP.call (exe+198f672) gets dt 0 in the right eye.
+- RigB A/B (static scene with fire, not GPU-bound): L-R mean brightness -0.2 and bright-pixel share within 0.01% either way: RigB never showed the mismatch, so the effect is not verified here; it needs Steve's snapshots. Stereo vertical 0.052 px, 2 launches, no crash.
