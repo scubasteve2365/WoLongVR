@@ -16,6 +16,7 @@
 #include <psapi.h>
 #include <intrin.h>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdarg>
 #include <cstdint>
@@ -35,7 +36,7 @@
 #include <d3d12.h>
 #include <dxgi1_6.h>
 
-static const char* kVersion = "build 11";
+static const char* kVersion = "build 12";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -860,6 +861,8 @@ static bool InsertUiCopy(uint8_t* device, int eye) {
 // run) the pushers still open bind its target. Kept: containers, check-skip begin/end (always paired), those pushers
 // and the runs after the layout node that pop them, the clear right before it, and the layout node. The scene target's
 // pusher and the output node are a closed pair and are dropped together. Rebuilt whenever the run sequence changes.
+static uint8_t* g_fogNode = nullptr;
+static const size_t kVtFog = 0x29353a0;
 static const size_t kVtLayout = 0x29655b0, kVtHdrOut = 0x2935250, kVtGraph = 0x2935650, kVtCompound = 0x29356f8,
                     kVtSkipBegin = 0x2935618, kVtSkipEnd = 0x2935688, kVtClear = 0x2955cb0;
 struct RunRec { size_t vt; int before, after; };
@@ -916,6 +919,7 @@ static uint64_t __fastcall H_nodeRun(uint8_t* entry, uint8_t* engine, uint32_t f
     uint8_t* node = entry ? *(uint8_t**)(entry + 0x30) : nullptr;
     size_t vt = node ? Rva(*(void**)node) : 0;
     int idx = g_nodeIdx++;
+    if (vt == kVtFog && node) g_fogNode = node;
     static bool sawOutput = false;
     if (idx == 0) sawOutput = false;
     if (vt == kVtHdrOut) sawOutput = true;
@@ -971,6 +975,55 @@ static void __fastcall H_gpuCullUpd(void* obj, void* ctx, uint8_t off) {
 // previous camera (+0x256: 0 = last tick, else two ticks ago). Lab `yawlog <n>` logs the next n pairs.
 static std::atomic<int> g_yawLog{0};
 static std::atomic<uint64_t> c_pkt256[2];
+// Eighth pass fixes (build 12), ini Fix8 / lab `fix8` bits: 1 effect list lock (fires from the same tick in both eyes),
+// 2 exposure written back once per tick (right eye only), 4 volumetric fog history swapped back after the left eye,
+// 8 hair stepped once per tick (left eye only).
+static int g_fix8 = 15;
+static std::timed_mutex g_effLock;
+static std::atomic<int> g_effWaiting{0};
+static std::atomic<bool> g_inPair{false};
+static std::atomic<uint64_t> c_effBeginInPair{0}, c_effBegin{0}, c_effLockTimeout{0}, c_expoSkipped{0}, c_fogSwapped{0}, c_hairZeroed{0};
+static thread_local bool t_effHeld = false;
+using Gen6Fn = uint64_t(__fastcall*)(void*, void*, void*, void*, void*, void*);
+static Gen6Fn o_effBegin, o_effEnd;
+static uint64_t __fastcall H_effBegin(void* a, void* b, void* c, void* d, void* e, void* f) {
+    c_effBegin++;
+    if (g_inPair) c_effBeginInPair++;
+    if (g_fix8 & 1) {
+        g_effWaiting++;
+        bool got = g_effLock.try_lock_for(std::chrono::milliseconds(60));
+        g_effWaiting--;
+        if (!got) c_effLockTimeout++;
+        t_effHeld = got;
+    }
+    uint64_t r = o_effBegin(a, b, c, d, e, f);
+    if (t_effHeld && !(r & 0xff)) { t_effHeld = false; g_effLock.unlock(); }
+    return r;
+}
+static uint64_t __fastcall H_effEnd(void* a, void* b, void* c, void* d, void* e, void* f) {
+    uint64_t r = o_effEnd(a, b, c, d, e, f);
+    if (t_effHeld) { t_effHeld = false; g_effLock.unlock(); }
+    return r;
+}
+using GetterFn = void*(__fastcall*)(void*);
+static GetterFn o_expoGet;
+static void* __fastcall H_expoWriteback(void* ctx) {
+    if ((g_fix8 & 2) && g_vrOn && g_drawEye == 0) { c_expoSkipped++; return nullptr; }
+    return o_expoGet(ctx);
+}
+using HairFn = uint64_t(__fastcall*)(void*, void*, float, void*);
+static HairFn o_hair;
+static uint64_t __fastcall H_hair(void* vd, void* engine, float dt, void* d) {
+    if ((g_fix8 & 8) && g_vrOn && g_drawEye == 1) { c_hairZeroed++; dt = 0.f; }
+    return o_hair(vd, engine, dt, d);
+}
+static void FogSwapBack() {
+    if (!(g_fix8 & 4) || !g_fogNode) return;
+    uint8_t* obj = *(uint8_t**)(g_fogNode + 0xaa8);
+    if (!obj) return;
+    std::swap(*(void**)(obj + 0x60), *(void**)(obj + 0x68));
+    c_fogSwapped++;
+}
 // CPU timing (build 7 probe): wall time of each eye's RENDER_EXEC on the window thread, of the game's present function
 // and of IDXGISwapChain::Present, to tell a CPU-bound pair from a GPU-bound one (Steve's 60 pairs did not move with DLSS).
 static std::atomic<uint64_t> t_pairGap{0}, n_pairGap{0}, t_outside{0};
@@ -1036,6 +1089,13 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
     }
     HistHookStreamline();
     c_histPairs++;
+    bool effHeld = false;
+    if (g_fix8 & 1) {
+        for (int k = 0; k < 20 && g_effWaiting > 0; k++) Sleep(0);  // let a waiting list build go first
+        effHeld = g_effLock.try_lock_for(std::chrono::milliseconds(30));
+        if (!effHeld) c_effLockTimeout++;
+    }
+    g_inPair = true;
     c_pkt256[vd[0x256] ? 1 : 0]++;
     if (g_yawLog > 0) {
         static float lastYaw = 0; static uint32_t lastFrame = 0;
@@ -1065,6 +1125,7 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
         ret = (gpu::Begin(GameQueue()), o_exec(renderer, engine, list, frameId, vd));
         { uint64_t d = (uint64_t)(Qpc() - q0); t_exec[eye] += d; n_exec[eye]++; if (d > t_execMax[eye]) t_execMax[eye] = d; }
         HistAfter(eye, clean);
+        if (eye == 0) FogSwapBack();
         if (g_tracing) {
             g_tracing = false;
             bool same = (int)g_keepShape.size() == g_traceN;
@@ -1074,6 +1135,8 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
     }
     memcpy(rec, save, sizeof save);
     g_pairEnd = Qpc();
+    g_inPair = false;
+    if (effHeld) g_effLock.unlock();
     if (g_device && g_cbTableOk) WriteCallback(g_device, 0x2ff);  // after the pair: draws that follow are not an eye's
     g_drawEye = -1; g_uiPhase = 0;
     return ret;
@@ -1364,6 +1427,9 @@ static void __fastcall StatsMaybe() {
         (unsigned long long)c_uiCallbacks.exchange(0), (unsigned long long)c_uiCallbackFail.exchange(0));
     { uint64_t n = c_lagN.exchange(0), sum = c_lagSum.exchange(0), mx = c_lagMax.exchange(0);
       HistLog();
+      Log("FIX8 bits %d | effect list begins %llu, inside a pair %llu, lock timeouts %llu | exposure write-backs skipped (left eye) %llu | fog swapped back %llu | hair steps zeroed (right eye) %llu",
+          g_fix8, (unsigned long long)c_effBegin.exchange(0), (unsigned long long)c_effBeginInPair.exchange(0), (unsigned long long)c_effLockTimeout.exchange(0),
+          (unsigned long long)c_expoSkipped.exchange(0), (unsigned long long)c_fogSwapped.exchange(0), (unsigned long long)c_hairZeroed.exchange(0));
       Log("GPUCULL game's GPU occlusion culling %s (enable byte %d), ticks switched off by the mod %llu | packet +0x256: 0 x%llu, not 0 x%llu",
           g_gpuCull ? "left to the game" : "off while VR runs", g_gpuCullEnable ? *g_gpuCullEnable : -1, (unsigned long long)c_gpuCullOff.exchange(0),
           (unsigned long long)c_pkt256[0].exchange(0), (unsigned long long)c_pkt256[1].exchange(0));
@@ -1477,6 +1543,7 @@ static void Command(const std::string& line) {
     else if (c == "fromgame") g_fromGame = (int)a;
     else if (c == "freepresent") g_freePresent = (int)a;
     else if (c == "gpucull") g_gpuCull = (int)a;
+    else if (c == "fix8") g_fix8 = (int)a;
     else if (c == "snap") menu::g_snapAt = GetTickCount64();
     else if (c == "void") wxr::SetVoidMode((int)a);
     else if (c == "yawlog") g_yawLog = (int)a;
@@ -1704,6 +1771,19 @@ static void InitThread() {
     g_freePresent = Ini(L"FreePresent", 1);
     g_hist = Ini(L"Hist", 15);
     g_gpuCull = Ini(L"GpuCull", 0);
+    g_fix8 = Ini(L"Fix8", 15);
+    { uint8_t* b1 = Need("EFFLIST_BEGIN.call1", "48 8B 4D 80 4C 8B C6 48 8B 44 24 60 48 05 ?? ?? ?? ?? 4C 89 6C 24 20 48 85 C9 4C 8D 89 ?? ?? ?? ?? 48 8B CF 4C 0F 44 C8 E8", 0, 40);
+      uint8_t* b2 = Need("EFFLIST_BEGIN.call2", "4D 8D 8D ?? ?? ?? ?? 49 8B CE 4C 0F 44 C8 48 8B 45 80 48 89 44 24 20 E8", 0, 23);
+      uint8_t* e1 = Need("EFFLIST_END.call1", "49 8B 4D 18 48 85 C9 74 21 49 8D 55 40 E8 ?? ?? ?? ?? 49 8B 4D 18 83 41 08 FF 75 06 48 8B 01 FF 50 18 49 C7 45 18 ?? ?? ?? ?? 8B 47 44", 0, 13);
+      uint8_t* e2 = Need("EFFLIST_END.call2", "49 8B 4D 18 48 85 C9 74 21 49 8D 55 40 E8 ?? ?? ?? ?? 49 8B 4D 18 83 41 08 FF 75 06 48 8B 01 FF 50 18 49 C7 45 18 ?? ?? ?? ?? 41 8B 46 44", 0, 13);
+      if (b1 && b2 && e1 && e2) {
+          HookCall("EFFLIST_BEGIN1", b1, (void*)H_effBegin, (void**)&o_effBegin); HookCall("EFFLIST_BEGIN2", b2, (void*)H_effBegin, (void**)&o_effBegin);
+          HookCall("EFFLIST_END1", e1, (void*)H_effEnd, (void**)&o_effEnd); HookCall("EFFLIST_END2", e2, (void*)H_effEnd, (void**)&o_effEnd);
+      } else g_fix8 &= ~1;
+      uint8_t* wb = Need("EXPO_WRITEBACK.call", "48 8B 8D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 85 C0 0F 84 ?? ?? ?? ?? 48 3B F0", 0, 7);
+      if (wb) HookCall("EXPO_WRITEBACK", wb, (void*)H_expoWriteback, (void**)&o_expoGet); else g_fix8 &= ~2;
+      uint8_t* hs = Need("HAIR_STEP.call", "4C 8D 8D ?? ?? ?? ?? F3 41 0F 10 94 24 ?? ?? ?? ?? 49 8B D7 49 8B CC E8", 0, 23);
+      if (hs) HookCall("HAIR_STEP", hs, (void*)H_hair, (void**)&o_hair); else g_fix8 &= ~8; }
     wxr::SetVoidMode(Ini(L"VoidBehindCards", 1));
     g_gpuCullEnable = Need("GPUCULL_ENABLE.glob", "41 0F B6 C2 45 84 C0 0F 45 C8 84 C9 0F 95 05", 2, 15);
     { uint8_t* site = Need("GPUCULL_UPDATE.call", "44 0F B6 C3 48 8B D6 E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 85 C9", 0, 7);
