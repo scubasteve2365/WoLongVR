@@ -107,7 +107,7 @@ static void Build() {
             {"Snapshot", Button, "Takes a picture of both eyes, side by side, 3 seconds after you press it (time to close this menu and look at the spot). Saved in the game folder, vrlab_snaps, for Claude to fetch."},
             {"Navigation sound", Value, "Volume of the soft sound this menu makes when you move, change a value, switch tabs, open or close it. All the way down is Off."},
             {"Recenter", Button, "Places the view, the HUD and this menu in front of you again, at your current height and facing. The headset's own recenter does the same."},
-            {"World scale", Value, "How big the world feels around you. 100% is the game's own size; higher makes the world bigger (you smaller), lower makes it a miniature. Takes effect at once."},
+            {"World scale", Value, "How big the world feels around you. 100% is the game's own size; higher makes the world smaller (a miniature, you bigger), lower makes it bigger around you. Takes effect at once."},
             {"Decoupled pitch", Value, "On: tilting the game camera up or down does not tilt your view, the world stays level and you look up and down with your head. Off: the camera's tilt moves your view as in the flat game."},
             {"Picture", Value, "How flat panels (HUD, menus, cards) reach the headset. Auto picks for your headset software: Steady for Virtual Desktop, Panel for SteamVR. Steady draws them into the 3D picture; Panel sends them as a separate sharp layer. Takes effect at once."},
             {"Resolution", Value, nullptr},
@@ -115,7 +115,6 @@ static void Build() {
             {"Close menu", Button, "Closes the mod menu. The menu key or both sticks held also close it."}}},
         {"HUD", {
             {"HUD", Value, "Fixed: the game's HUD stays in place in the room, ahead of where you recentered. Follows head: it stays in front of your eyes wherever you look."},
-            {"HUD follows aim", Value, "On: with Fixed HUD and Decoupled pitch, the HUD tilts up and down with the game camera so the bow reticle stays on the line your arrows fly. In Follows head mode the reticle moves with your head and cannot match the aim; use Fixed for bow aiming."},
             {"HUD size", Value, "Size of the HUD panel."},
             {"HUD left / right", Value, "Moves the HUD panel left or right, in metres."},
             {"HUD up / down", Value, "Moves the HUD panel up or down from eye height, in metres."},

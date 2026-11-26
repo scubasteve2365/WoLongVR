@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 17";
+static const char* kVersion = "build 18";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -279,7 +279,7 @@ static void HeadCamera(uint8_t* c, int e, const wxr::Views& v) {
         o[0] = x + q[3] * tx + (q[1] * tz - q[2] * ty); o[1] = y + q[3] * ty + (q[2] * tx - q[0] * tz); o[2] = z + q[3] * tz + (q[0] * ty - q[1] * tx);
     };
     float off[3], fl[3], ul[3], nf[3], nu[3];
-    float ws = 100.f / g_worldScale;  // metres to the game's centimetres, divided by the world scale
+    float ws = 100.f * g_worldScale;  // metres to the game's centimetres; a larger world scale makes the world smaller (Steve 2026-11-26)
     W(v.local[e][0] * ws, v.local[e][1] * ws, v.local[e][2] * ws, off);
     Rot(v.rot[e], 0, 0, -1, fl); Rot(v.rot[e], 0, 1, 0, ul);
     W(fl[0], fl[1], fl[2], nf); W(ul[0], ul[1], ul[2], nu);
@@ -1001,7 +1001,10 @@ static std::atomic<uint64_t> c_pkt256[2];
 // Eighth pass fixes (build 12), ini Fix8 / lab `fix8` bits: 1 effect list lock (fires from the same tick in both eyes),
 // 2 exposure written back once per tick (right eye only), 4 volumetric fog history swapped back after the left eye,
 // 8 hair stepped once per tick (left eye only).
-static int g_fix8 = 63;
+// Bits 1 and 32 (locks that make the update side wait for the pair) are off by default since build 18: when the pair
+// took longer than a tick (RigA, about 60 pairs a second) every shadow fit waited, the game ticked only once per pair
+// and ran at 0.68 to 0.83 speed (Steve's build 17 log, "slow motion"). Never block the game's update on the render.
+static int g_fix8 = 30;
 static std::timed_mutex g_effLock;
 static std::atomic<int> g_effWaiting{0};
 static std::atomic<bool> g_inPair{false};
@@ -1357,7 +1360,7 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
         g_decoupled = g_set.decoupled != 0; g_worldScale = g_set.worldScale;
         g_headAimOn = g_set.hudMode == 1;
         if ((int)g_frame.load() - g_aimTick.load() > 3) g_aimComp = 0;
-        wxr::SetHudPitch(g_decoupled && g_set.hudAim ? g_camPitch.load() : 0.f);
+        wxr::SetHudPitch(g_decoupled ? g_camPitch.load() : 0.f);  // Fixed HUD: reticle on the aim line (no setting, Steve 2026-11-26)
         { wxr::HudPlacement hp; hp.mode = g_set.hudMode; hp.size = g_set.hudSize; hp.across = g_set.hudAcross; hp.height = g_set.hudHeight; hp.distance = g_set.hudDistance; wxr::SetHud(hp); }
         if (float fy = g_fakeYaw.load()) {  // lab: as if the head turned left by fy degrees about the point between the eyes
             float h = fy * 0.0087266f, q[4] = {0, std::sin(h), 0, std::cos(h)};
@@ -1895,7 +1898,7 @@ static void InitThread() {
     g_freePresent = Ini(L"FreePresent", 1);
     g_hist = Ini(L"Hist", 15);
     g_gpuCull = Ini(L"GpuCull", 0);
-    g_fix8 = Ini(L"Fix8", 63);
+    g_fix8 = Ini(L"Fix8", 30);
     g_aimYawSign = Ini(L"HeadAimYawSign", 1) >= 0 ? 1.f : -1.f; g_aimPitchSign = Ini(L"HeadAimPitchSign", 1) >= 0 ? 1.f : -1.f;
     { uint8_t* ai = Need("AIM_INPUT.call", "48 8B D7 48 8B CB E8 ?? ?? ?? ?? 48 8B CB E8 ?? ?? ?? ?? 4C 8D 43 10", 0, 6);
       if (ai) HookCall("AIM_INPUT", ai, (void*)H_aimInput, (void**)&o_aimInput); }
