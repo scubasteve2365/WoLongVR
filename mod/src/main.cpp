@@ -36,7 +36,7 @@
 #include <d3d12.h>
 #include <dxgi1_6.h>
 
-static const char* kVersion = "build 13";
+static const char* kVersion = "build 14";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -978,7 +978,7 @@ static std::atomic<uint64_t> c_pkt256[2];
 // Eighth pass fixes (build 12), ini Fix8 / lab `fix8` bits: 1 effect list lock (fires from the same tick in both eyes),
 // 2 exposure written back once per tick (right eye only), 4 volumetric fog history swapped back after the left eye,
 // 8 hair stepped once per tick (left eye only).
-static int g_fix8 = 31;
+static int g_fix8 = 63;
 static std::timed_mutex g_effLock;
 static std::atomic<int> g_effWaiting{0};
 static std::atomic<bool> g_inPair{false};
@@ -1028,6 +1028,25 @@ static uint64_t __fastcall H_effBegin(void* a, void* b, void* c, void* d, void* 
 static uint64_t __fastcall H_effEnd(void* a, void* b, void* c, void* d, void* e, void* f) {
     uint64_t r = o_effEnd(a, b, c, d, e, f);
     if (t_effHeld) { t_effHeld = false; g_effLock.unlock(); }
+    return r;
+}
+// Tenth pass: the shadow cascades are fitted once per tick on the update side (exe+1bbc960 per camera slot) into one
+// shared shadow mapper that the draw reads at draw time, so a refit for the next tick between the left and the right
+// draw gives the eyes different shadows. The fit goes under the same pair lock as the effect lists (Fix8 bit 32).
+static Gen6Fn o_shadowFit;
+static std::atomic<uint64_t> c_shadowFit{0}, c_shadowFitInPair{0};
+static uint64_t __fastcall H_shadowFit(void* a, void* b, void* c, void* d, void* e, void* f) {
+    c_shadowFit++;
+    if (g_inPair) c_shadowFitInPair++;
+    bool held = false;
+    if ((g_fix8 & 32) && !t_effHeld) {
+        g_effWaiting++;
+        held = g_effLock.try_lock_for(std::chrono::milliseconds(60));
+        g_effWaiting--;
+        if (!held) c_effLockTimeout++;
+    }
+    uint64_t r = o_shadowFit(a, b, c, d, e, f);
+    if (held) g_effLock.unlock();
     return r;
 }
 using GetterFn = void*(__fastcall*)(void*);
@@ -1470,8 +1489,8 @@ static void __fastcall StatsMaybe() {
         (unsigned long long)c_uiCallbacks.exchange(0), (unsigned long long)c_uiCallbackFail.exchange(0));
     { uint64_t n = c_lagN.exchange(0), sum = c_lagSum.exchange(0), mx = c_lagMax.exchange(0);
       HistLog();
-      Log("FIX8 bits %d | effect camera writes %llu (lists %d) | effect list begins %llu, inside a pair %llu, lock timeouts %llu | exposure write-backs skipped (left eye) %llu | fog swapped back %llu | hair steps zeroed (right eye) %llu",
-          g_fix8, (unsigned long long)c_effCamWrites.exchange(0), g_effListN.load(), (unsigned long long)c_effBegin.exchange(0), (unsigned long long)c_effBeginInPair.exchange(0), (unsigned long long)c_effLockTimeout.exchange(0),
+      Log("FIX8 bits %d | shadow fits %llu, inside a pair %llu | effect camera writes %llu (lists %d) | effect list begins %llu, inside a pair %llu, lock timeouts %llu | exposure write-backs skipped (left eye) %llu | fog swapped back %llu | hair steps zeroed (right eye) %llu",
+          g_fix8, (unsigned long long)c_shadowFit.exchange(0), (unsigned long long)c_shadowFitInPair.exchange(0), (unsigned long long)c_effCamWrites.exchange(0), g_effListN.load(), (unsigned long long)c_effBegin.exchange(0), (unsigned long long)c_effBeginInPair.exchange(0), (unsigned long long)c_effLockTimeout.exchange(0),
           (unsigned long long)c_expoSkipped.exchange(0), (unsigned long long)c_fogSwapped.exchange(0), (unsigned long long)c_hairZeroed.exchange(0));
       Log("GPUCULL game's GPU occlusion culling %s (enable byte %d), ticks switched off by the mod %llu | packet +0x256: 0 x%llu, not 0 x%llu",
           g_gpuCull ? "left to the game" : "off while VR runs", g_gpuCullEnable ? *g_gpuCullEnable : -1, (unsigned long long)c_gpuCullOff.exchange(0),
@@ -1815,7 +1834,9 @@ static void InitThread() {
     g_freePresent = Ini(L"FreePresent", 1);
     g_hist = Ini(L"Hist", 15);
     g_gpuCull = Ini(L"GpuCull", 0);
-    g_fix8 = Ini(L"Fix8", 31);
+    g_fix8 = Ini(L"Fix8", 63);
+    { uint8_t* sf = Need("SHADOW_FIT.call", "48 8B 8C C1 ?? ?? ?? ?? 89 54 24 20 48 8B D6 E8", 0, 15);
+      if (sf) HookCall("SHADOW_FIT", sf, (void*)H_shadowFit, (void**)&o_shadowFit); else g_fix8 &= ~32; }
     { uint8_t* b1 = Need("EFFLIST_BEGIN.call1", "48 8B 4D 80 4C 8B C6 48 8B 44 24 60 48 05 ?? ?? ?? ?? 4C 89 6C 24 20 48 85 C9 4C 8D 89 ?? ?? ?? ?? 48 8B CF 4C 0F 44 C8 E8", 0, 40);
       uint8_t* b2 = Need("EFFLIST_BEGIN.call2", "4D 8D 8D ?? ?? ?? ?? 49 8B CE 4C 0F 44 C8 48 8B 45 80 48 89 44 24 20 E8", 0, 23);
       uint8_t* e1 = Need("EFFLIST_END.call1", "49 8B 4D 18 48 85 C9 74 21 49 8D 55 40 E8 ?? ?? ?? ?? 49 8B 4D 18 83 41 08 FF 75 06 48 8B 01 FF 50 18 49 C7 45 18 ?? ?? ?? ?? 8B 47 44", 0, 13);
@@ -1944,6 +1965,9 @@ static void VrBaseline() {
     static const char* kModes[5] = {nullptr, "QUALITY", "BALANCED", "PERFORMANCE", "ULTRA_PERFORMANCE"};
     if (dlss >= 1 && dlss <= 4) { set("dlss_parameters_mode", kModes[dlss]); set("resolution_scaling_type", "DLSS"); }
     if (dlss == 5) set("resolution_scaling_type", "BILINEAR");  // test: no DLSS, to tell DLSS effects from others
+    // Build 14: volumetric clouds keep one reprojection history for both eyes (tenth pass): Steve's left eye had a flat
+    // sky where the right had clouds. Off by default in VR (the painted sky stays, RigB 2026-11-26 cl_cmp.jpg). Ini CloudsOff.
+    { wchar_t cb[8]; GetPrivateProfileStringW(L"Settings", L"CloudsOff", L"1", cb, 8, (g_dir + L"\\WoLongVR.ini").c_str()); if (_wtoi(cb)) set("volumetric_cloud", "OFF"); }
     if (t == orig) { if (baseline) WritePrivateProfileStringW(L"Settings", L"BaselineDone", L"1", (g_dir + L"\\WoLongVR.ini").c_str()); Log("BASELINE graphics_option.json already as wanted (DLSS %s)", dlss >= 1 && dlss <= 4 ? kModes[dlss] : dlss == 5 ? "off" : "game's own"); return; }
     std::wstring bak = path + L".wolongvr_backup";
     if (GetFileAttributesW(bak.c_str()) == INVALID_FILE_ATTRIBUTES) CopyFileW(path.c_str(), bak.c_str(), TRUE);
