@@ -40,14 +40,15 @@ One feature per build, each behind a setting, measured on and off on RigB at the
 |---|---|---|
 | DLSS in both eyes | Done (build 6) | Viewports 1/2, per-eye camera history; DLSS row in the menu |
 | Remaining eye mismatches: shadows, sky/clouds | Applies, first | Steve's build 13 snapshots; tenth Fable pass asked. Then the rest of the hunt (screen-space effects on spirit attacks, DOF in cutscenes) |
-| Game speed at 90, 120, 144 Hz and with the game's own defaults | Applies | Parry timing |
+| Game speed at 90 and 120 Hz and with the game's own defaults | Applies | Steve 2026-11-26: up to 120 Hz, no 144. Parry timing |
 | OpenXR start failures beyond logging | Applies | 64-bit: retry without add-ons on -32, VR DID NOT START in the menu |
 | Picture row (Auto / Steady / Panel) | Applies | |
-| DualSense, Controller row (default Xbox) | Applies | Game's own DualSense support on PC not verified |
+| DualSense, Controller row (default Xbox) | **Skipped (Steve 2026-11-26)** | README note: with a DualSense, turn Steam Input on |
 | Navigation sound, down to Off | Applies | |
 | World scale | Applies | Third person |
-| Decoupled pitch | Applies, default **needs Steve** | Recommend On (lock-on swings the camera fast) |
-| HUD per element | **Needs Steve** | Recommend world markers (enemy bars, lock-on) stay in the world, gauges and the rest one panel per element |
+| Decoupled pitch | Applies, default **On** (Steve 2026-11-26) | |
+| HUD per element | **Skipped for now (Steve 2026-11-26)** | HUD fine as is |
+| Bow aiming with HUD Follows head | Bug (Steve 2026-11-26) | Arrows do not follow the reticle in Follows-head mode: the reticle moves with the head, arrows follow the game camera |
 | Camera shake off | Applies | Game option, if it has one |
 | Video cutscenes on a panel | Applies | |
 | Works next to WoLongFix and ReShade | Applies | Proxy chain-loading |
