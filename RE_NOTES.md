@@ -294,3 +294,11 @@ Steve (build 19): fpsVR showed 72 but the world twitched, a subtle pulsing even 
 Steve: no fallback to a lower rate; fpsVR shows 72 for other games; the GPU did not look fully loaded. Build 21: FollowGpu off by default (back to build 18 behaviour: full tick rate, frames the GPU can't draw are dropped).
 - Wait probe (ini WaitProbe, lab only): hooks WaitForSingleObject(Ex), WaitForMultipleObjects, SleepEx and SleepConditionVariable on the window thread, per caller. RigB GPU-bound (120 Hz null, 4200x3652, pair 18.4 ms): blocked about 7 ms a pair: the game's present waiting for its frame slot (exe+1629211, a call to exe+1630d50 with the device's fence for slot (current+1) mod 3; 3 frame contexts) about 2.5 ms, a spin wait at exe+16314d0 about 1.7 ms, exe+162a87c 0.4 ms. The mod's own code does not wait (its entry was the hook calling the original).
 - Flat comparison at the same size (VR=0, 4200x3652, DLSS Balanced): GPU 9.4 ms a frame. VR: left 9.7 + right 8.4 = 18.1 ms a pair. So each eye costs what a flat frame costs; the mod adds no measurable GPU time. Steve's 4056x3528 at about 17 ms a pair is GPU-bound against 13.9 ms; GPU busy about 86% of his pair time (16.9 of 19.6 ms).
+
+## 2026-11-26 (RigB, flat): the game's own Camera and Game settings pages
+Recorded from System on the title (`evidence\WoLongVR\2026-11-26\cam2.jpg`, `cam34.jpg`, `gs123.jpg`, `gs45.jpg`):
+- Camera Settings (3 pages): Normal Camera (horizontal/vertical controls, rotation speed 3/3, Automatic Aim Assist, Automatic Obstacle Avoidance, Inertia while Rotating Camera), Aim Mode Camera (speed 2/2), Lock-on Camera (speed 5/5). No shake option there.
+- Game Settings page 4: **Camera: Player Action Animation, Camera: Damage Taken Animation, Camera: Divine Beast Animation** (Enabled). These are the game's camera shake and animation options: off for VR.
+- Game Settings page 2: Show HUD "Hide when appropriate" (the idle hide; "Always show" for VR, Steve OK'd 2026-11-20).
+- Control Settings: Aim Ranged Weapon = L2/LT.
+- These live in the game's binary save, not graphics_option.json, so the mod does not write them; they go in the README as settings to change in the game (Phase 2 "Camera shake off: through the game's own option").
