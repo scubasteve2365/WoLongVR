@@ -1,6 +1,6 @@
 # Wo Long VR: handoff
 
-Updated 2026-11-25. Phase 1. Build 12 on RigA: eighth pass fixes (effect list lock, exposure once per tick, fog, hair), tearing window, void behind cards, snapshot button.
+Updated 2026-11-26. Phase 1. Build 13 on RigA: effects drawn with each eye's camera (ninth pass), HUD at 16:9, eighth pass fixes, tearing window, void behind cards, snapshot button.
 
 ## Where things stand
 - Render twice (one tick drawn once per eye) runs at the headset rate, speed 1.000, stereo by script OK. Eye size written at start from WoLongVR.ini (EyeW/EyeH).

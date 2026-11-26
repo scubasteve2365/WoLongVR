@@ -36,7 +36,7 @@
 #include <d3d12.h>
 #include <dxgi1_6.h>
 
-static const char* kVersion = "build 12";
+static const char* kVersion = "build 13";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -182,7 +182,7 @@ static wxr::Views g_drawViews;
 static int g_lensFields = 1;                 // ini LensFields
 static std::atomic<int> g_fromGame{1};       // ini EyeFromGame (lab `fromgame`): eye cameras start from the game's camera
 static std::atomic<float> g_fakeYaw{0.f};    // lab: head turned by this many degrees (camera only)
-static std::atomic<bool> g_eyeDump{false};
+static std::atomic<bool> g_eyeDump{false}, g_effDump{false};
 // game[]: the game's own eye, target and up (record +0x10..+0x3c) before the culling camera was put in. The eye cameras
 // start from these: starting from the record (which holds the culling camera, already turned and moved by the head)
 // applied the head pose twice: double turn, double move (Steve's "orbit" in build 3; RigB 2026-11-23: 30 degree head
@@ -978,7 +978,7 @@ static std::atomic<uint64_t> c_pkt256[2];
 // Eighth pass fixes (build 12), ini Fix8 / lab `fix8` bits: 1 effect list lock (fires from the same tick in both eyes),
 // 2 exposure written back once per tick (right eye only), 4 volumetric fog history swapped back after the left eye,
 // 8 hair stepped once per tick (left eye only).
-static int g_fix8 = 15;
+static int g_fix8 = 31;
 static std::timed_mutex g_effLock;
 static std::atomic<int> g_effWaiting{0};
 static std::atomic<bool> g_inPair{false};
@@ -986,8 +986,33 @@ static std::atomic<uint64_t> c_effBeginInPair{0}, c_effBegin{0}, c_effLockTimeou
 static thread_local bool t_effHeld = false;
 using Gen6Fn = uint64_t(__fastcall*)(void*, void*, void*, void*, void*, void*);
 static Gen6Fn o_effBegin, o_effEnd;
+// Ninth pass: effects are drawn with the camera stored in their display list entry (+0xf0, a 0x150-byte camera body like
+// record +0x10), made once per tick from the culling camera: no parallax, fires in the wrong place in both eyes (RigB
+// 2026-11-26: flame fixed on screen while the pole beside it moved 25 px). The lists are remembered at begin and each
+// eye's camera is written into the entry before that eye's draw (Fix8 bit 16).
+static uint8_t* g_effLists[32]; static std::atomic<int> g_effListN{0};
+static std::atomic<uint64_t> c_effCamWrites{0};
+static void EffRemember(uint8_t* list) {
+    int n = g_effListN.load();
+    for (int i = 0; i < n; i++) if (g_effLists[i] == list) return;
+    if (n < 32) { g_effLists[n] = list; g_effListN = n + 1; }
+}
+static void EffEyeCamera(const uint8_t* rec) {
+    int n = g_effListN.load();
+    for (int i = 0; i < n; i++) {
+        uint8_t* list = g_effLists[i];
+        __try {
+            uint8_t* arr = *(uint8_t**)(list + 0x50);
+            int idx = *(int*)(list + 0x4c), ring = *(int*)(list + 0x40);
+            if (!arr || idx < 0 || idx >= ring || ring > 64) continue;
+            memcpy(arr + (size_t)idx * 0x2a0 + 0xf0, rec + 0x10, 0x150);
+            c_effCamWrites++;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
+}
 static uint64_t __fastcall H_effBegin(void* a, void* b, void* c, void* d, void* e, void* f) {
     c_effBegin++;
+    if (a) EffRemember((uint8_t*)a);
     if (g_inPair) c_effBeginInPair++;
     if (g_fix8 & 1) {
         g_effWaiting++;
@@ -1112,6 +1137,24 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
         HeadCamera(rec, eye, v);
         alignas(16) uint8_t clean[0x148]; memcpy(clean, rec + 0x10, sizeof clean);
         HistBefore(eye, (uint8_t*)renderer, vd, rec, g_device);
+        if (g_fix8 & 16) EffEyeCamera(rec);
+        if (g_effDump && eye == 0) {  // lab: the effect display lists' entry camera next to the record's camera
+            g_effDump = false;
+            for (int k = 0; k < 4; k++) {
+                uint8_t* list = *(uint8_t**)(rec + 0x26f8 + k * 0x30);
+                if (!list || !Readable(list, 0x60)) { Log("EFFDUMP list %d at rec+%x: none", k, 0x26f8 + k * 0x30); continue; }
+                int n = *(int*)(list + 0x40), idx = *(int*)(list + 0x4c), last = *(int*)(list + 0x44);
+                Log("EFFDUMP list %d %p ring %d draw idx %d last begin %d", k, list, n, idx, last);
+                if (idx < 0 || idx >= n || n > 16) continue;
+                uint8_t* en = list + 0x50 + idx * 0x2a0;
+                float* f = (float*)(en + 0xf0);
+                for (int r = 0; r < 27; r++) Log("  entry+%03x %9.3f %9.3f %9.3f %9.3f", 0xf0 + r * 16, f[r * 4], f[r * 4 + 1], f[r * 4 + 2], f[r * 4 + 3]);
+            }
+            float* c = (float*)save;
+            Log("EFFDUMP record before the eye (culling camera) eye %.3f %.3f %.3f target %.3f %.3f %.3f", c[4], c[5], c[6], c[8], c[9], c[10]);
+            LogMat("record view +80", (const float*)(save + 0x80)); LogMat("record proj +c0", (const float*)(save + 0xc0)); LogMat("record w2c +100", (const float*)(save + 0x100));
+            DumpCamera("left eye", rec);
+        }
         if (g_eyeDump && eye == 0) {
             g_eyeDump = false;
             Log("EYEDUMP left eye lens: tan left %.4f right %.4f up %.4f down %.4f (fov %.1f x %.1f deg)", std::tan(v.fov[0][0]), std::tan(v.fov[0][1]),
@@ -1427,8 +1470,8 @@ static void __fastcall StatsMaybe() {
         (unsigned long long)c_uiCallbacks.exchange(0), (unsigned long long)c_uiCallbackFail.exchange(0));
     { uint64_t n = c_lagN.exchange(0), sum = c_lagSum.exchange(0), mx = c_lagMax.exchange(0);
       HistLog();
-      Log("FIX8 bits %d | effect list begins %llu, inside a pair %llu, lock timeouts %llu | exposure write-backs skipped (left eye) %llu | fog swapped back %llu | hair steps zeroed (right eye) %llu",
-          g_fix8, (unsigned long long)c_effBegin.exchange(0), (unsigned long long)c_effBeginInPair.exchange(0), (unsigned long long)c_effLockTimeout.exchange(0),
+      Log("FIX8 bits %d | effect camera writes %llu (lists %d) | effect list begins %llu, inside a pair %llu, lock timeouts %llu | exposure write-backs skipped (left eye) %llu | fog swapped back %llu | hair steps zeroed (right eye) %llu",
+          g_fix8, (unsigned long long)c_effCamWrites.exchange(0), g_effListN.load(), (unsigned long long)c_effBegin.exchange(0), (unsigned long long)c_effBeginInPair.exchange(0), (unsigned long long)c_effLockTimeout.exchange(0),
           (unsigned long long)c_expoSkipped.exchange(0), (unsigned long long)c_fogSwapped.exchange(0), (unsigned long long)c_hairZeroed.exchange(0));
       Log("GPUCULL game's GPU occlusion culling %s (enable byte %d), ticks switched off by the mod %llu | packet +0x256: 0 x%llu, not 0 x%llu",
           g_gpuCull ? "left to the game" : "off while VR runs", g_gpuCullEnable ? *g_gpuCullEnable : -1, (unsigned long long)c_gpuCullOff.exchange(0),
@@ -1539,6 +1582,7 @@ static void Command(const std::string& line) {
     else if (c == "events") g_eventsProbe = (int)a;
     else if (c == "travel") g_viewsTravel = (int)a;
     else if (c == "eyedump") g_eyeDump = true;
+    else if (c == "effdump") g_effDump = true;
     else if (c == "fakeyaw") g_fakeYaw = a;
     else if (c == "fromgame") g_fromGame = (int)a;
     else if (c == "freepresent") g_freePresent = (int)a;
@@ -1771,7 +1815,7 @@ static void InitThread() {
     g_freePresent = Ini(L"FreePresent", 1);
     g_hist = Ini(L"Hist", 15);
     g_gpuCull = Ini(L"GpuCull", 0);
-    g_fix8 = Ini(L"Fix8", 15);
+    g_fix8 = Ini(L"Fix8", 31);
     { uint8_t* b1 = Need("EFFLIST_BEGIN.call1", "48 8B 4D 80 4C 8B C6 48 8B 44 24 60 48 05 ?? ?? ?? ?? 4C 89 6C 24 20 48 85 C9 4C 8D 89 ?? ?? ?? ?? 48 8B CF 4C 0F 44 C8 E8", 0, 40);
       uint8_t* b2 = Need("EFFLIST_BEGIN.call2", "4D 8D 8D ?? ?? ?? ?? 49 8B CE 4C 0F 44 C8 48 8B 45 80 48 89 44 24 20 E8", 0, 23);
       uint8_t* e1 = Need("EFFLIST_END.call1", "49 8B 4D 18 48 85 C9 74 21 49 8D 55 40 E8 ?? ?? ?? ?? 49 8B 4D 18 83 41 08 FF 75 06 48 8B 01 FF 50 18 49 C7 45 18 ?? ?? ?? ?? 8B 47 44", 0, 13);
