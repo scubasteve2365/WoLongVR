@@ -178,6 +178,11 @@ SIGS = [
     ('CLOUD_TARGETS.call', '4C 8D 4D F0 4C 8D 45 F8 49 8B D5 49 8B CF E8', 26911817, ('call', 14, 26903888)),
     ('CLOUD_DRAW.call', '48 89 44 24 20 44 8B C6 49 8B D5 49 8B CE E8', 26912036, ('call', 14, 29287312)),
     ('CLOUD_CAM.call', '41 B0 01 41 0F B6 D0 48 8D 8D ?? ?? ?? ?? E8 ?? ?? ?? ?? 41 0F 28 45 00', 29288238, ('call', 14, 23704880)),
+    ('CAM_MGR.glob', '48 8B 1D ?? ?? ?? ?? 0F B6 F9 48 8B 83 ?? ?? ?? ?? 48 39 83 ?? ?? ?? ?? 74 21', 14826842, ('glob', 3, 7, 51481424)),
+    ('CAM_MODE_UPDATE.site', '48 8B 03 49 8B D6 48 8B CB FF 50 18 84 C0', 14823579, None),
+    ('AIM_INPUT.call', '48 8B D7 48 8B CB E8 ?? ?? ?? ?? 48 8B CB E8 ?? ?? ?? ?? 4C 8D 43 10', 4937314, ('call', 6, 4941920)),
+    ('AIM_INPUT.pitch', 'F3 0F 58 8F ?? ?? ?? ?? F3 0F 11 8F ?? ?? ?? ?? EB 09 F3 44 0F 10 05', 4944614, ('func', 2694, 4941920)),
+    ('FREE_INPUT.add', 'F3 44 0F 58 8F ?? ?? ?? ?? F3 44 0F 11 8F ?? ?? ?? ?? F3 44 0F 58 87', 5018814, ('func', 2878, 5015936)),
 ]
 
 # name, RTTI type name, vtable slot, expected function rva
@@ -197,6 +202,11 @@ RTTI = [
     ('RTTI.VelocityAccessory.slot3', '.?AVCVelocityAccessory@ktgl@@', 3, 24698080),
     ('RTTI.VelocityAccessory.slot9', '.?AVCVelocityAccessory@ktgl@@', 9, 24698480),
     ('RTTI.ShadowFitNode.slot1', '.?AVCKatanaEndRegisterLightAndBeginRegisterPrimitive3DViewTaskNode@kids_katana@@', 1, 737136),
+    ('RTTI.CameraModeAim.slot3', '.?AVCCameraModeAim@@', 3, 4937056),
+    ('RTTI.CameraModeAim.slot7', '.?AVCCameraModeAim@@', 7, 1528544),
+    ('RTTI.CameraModeFree.slot3', '.?AVCCameraModeFree@@', 3, 5015936),
+    ('RTTI.CameraModeFree.slot7', '.?AVCCameraModeFree@@', 7, 800960),
+    ('RTTI.ReticlePart.slot4', '.?AVLayoutReticlePart@menu@ui@@', 4, 16438320),
 ]
 
 # reference patterns from Lyall's WoLongFix (MIT), confirmed on this build; not hooks of this mod

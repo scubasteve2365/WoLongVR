@@ -24,7 +24,7 @@ The analysis copy is for reading only: never run it, never ship it, never put it
 
 ## How to read the signatures
 
-- Every pattern matches exactly once in the executable sections of the analysis copy (`tools\sigcheck.py`, 167 of 167 rows after the tenth pass). `??` is a wildcard: every 4-byte displacement, 4-byte immediate and call or jump distance is wildcarded.
+- Every pattern matches exactly once in the executable sections of the analysis copy (`tools\sigcheck.py`, 177 of 177 rows after the eleventh pass). `??` is a wildcard: every 4-byte displacement, 4-byte immediate and call or jump distance is wildcarded.
 - No pattern starts on a function's first bytes. A function is found either from a **call site** (take the call's target and check it) or from a pattern **inside the body** (function start = match minus the delta given). Where both exist they must agree.
 - "disp32 resolves to" means: read the 4-byte displacement at that offset; the address is the end of that instruction plus the displacement.
 - Classes named with RTTI can also be found by their type name (`.?AV...@@`): sigcheck prints 7 vtable slots found that way. The engine's own objects (camera object, 3D view, post effect parameters) have **no RTTI**.
@@ -1146,6 +1146,67 @@ If shadows still crawl with head motion after the lock (in both eyes together): 
 
 New RTTI row in sigcheck: `CKatanaEndRegisterLightAndBeginRegisterPrimitive3DViewTaskNode` slot 1 (exe+b3f70). Sigcheck: 167 of 167.
 
+## Eleventh pass (2026-11-26): camera yaw and pitch, aiming
+
+Static reading only, same analysis copy. For head aiming. Kept short. Questions 1 and 2 are answered. Question 3 (where the shot direction comes from) is only a lead.
+
+Two different things carry "camera" in their name. `CCameraDataManager` (exe+31165e8, from WoLongFix, credit Lyall) holds parameter data such as the FOV. The live camera state is in the **game camera manager** below. No WoLongFix finding is used in this pass.
+
+### Question 1: where yaw and pitch live
+
+**The game camera manager** is the object at `[exe+3118b50]` (`CAM_MGR.glob`). It keeps a stack of camera modes: entries of 0x18 bytes, begin at manager +0xf0, end at manager +0xf8. **The current mode object is `[[manager+0xf8] - 8]`** (nothing is active when +0xf0 equals +0xf8). The camera update exe+e22be0 calls the current mode's update, vtable slot 3, once per tick (`CAM_MODE_UPDATE.site`, `rcx` = mode, `rdx` = update context).
+
+Each mode is a class with RTTI. Vtable slot 7 returns the mode id:
+
+| Mode | Class | Vtable | Id (slot 7) | Update (slot 3) |
+|---|---|---|---|---|
+| Lock-on | `CCameraModeLockOn` | exe+2800e50 | 1 | exe+4beae0 |
+| Free (normal play) | `CCameraModeFree` | exe+2800d00 | 2 | exe+4c8980 |
+| **Aim (ranged weapon)** | `CCameraModeAim` | exe+2825e70 | **5** | exe+4b5560 |
+| Action | `CCameraModeAction` | exe+2825f00 | 7 | exe+4b4210 |
+| (others: photo, menu, title, event) | | | 8 seen for one of them | |
+
+All modes share: +0x10 and +0x20, two position vectors of the camera the mode outputs (eye and look-at; which is which was not checked).
+
+**Angles, in radians, kept as state in the mode object (not rebuilt from a matrix each tick):**
+
+| Mode | Yaw | Pitch | Where the stick and mouse are added |
+|---|---|---|---|
+| Free | **mode +0x164** | **mode +0x160** (clamped right after to limits kept in degrees at mode +0x17e and +0x182) | in the update exe+4c8980 at exe+4c94be (`FREE_INPUT.add`): `pitch += delta`, `yaw += delta`. Two more deltas are added to +0x168 and +0x16c (not identified, likely the auto-follow) |
+| Aim | **mode +0x168** | **mode +0x16c** | exe+4b6860 (`AIM_INPUT.call`, called from the aim update). Pitch: `+0x16c += delta` at exe+4b72e6 (`AIM_INPUT.pitch`) |
+
+How the delta is made (both modes, read in the aim one): the right stick through the game's input layer, plus the mouse (two integer counts at input device +0x450 and +0x454, from `exe+141e230([exe+413ab90])`), times the sensitivity settings (settings object `[[exe+412c538]+0xfe1df8]`: +0xe84 speed, +0xd60 and +0xd64 camera sensitivity X and Y, +0xe8c and +0xe90 invert X and Y). The deltas are added straight to the angles. No smoothing of the input was seen in these two functions.
+
+**Two things that do override the angles, in the aim mode:**
+- On entering aim (mode +0x1a0 set, counter +0x1a4 above 0), yaw and pitch are blended toward targets at mode +0x1b0 and +0x1b4 over +0x1a4 ticks (exe+4b55a6).
+- When the aim mode has a target object (a local at `[rbp+0xd0]` in exe+4b6860, likely aim assist or a locked target), the stick does not turn the angles directly. It moves a **world aim point at mode +0x1c0** (x, y, z), and yaw and pitch are then rebuilt from the direction from mode +0x20 to that point (atan2 and asin at exe+4b707a). An offset written into the angles is lost on those ticks.
+
+**Safe place to add a per-tick offset.** Hook the current mode's update (`CAM_MODE_UPDATE.site`, or the two RTTI slots `RTTI.CameraModeAim.slot3` and `RTTI.CameraModeFree.slot3`). **Before** calling the original, add the head's yaw and pitch change since the last tick to the mode's two angle fields (pick the fields by the mode's vtable). The game then treats it exactly like stick input of that tick: it clamps the pitch, moves the camera and keeps the result as its own state, so nothing fights back the next tick. Add changes, not absolute angles, so the stick still works on top.
+- Sign and zero direction of yaw are not verified: add a small constant per tick once and watch which way the camera turns.
+- For the aim mode's target case, the same change has to be applied to the aim point instead: rotate (mode +0x1c0 minus mode +0x20) by the yaw and pitch change and write it back. Check at run time whether that case happens at all with the bow and no lock-on (log whether +0x1c0 changes while the stick moves).
+- On the tick the mode changes (free to aim), skip the offset for that tick: the entry blend above sets the angles.
+
+### Question 2: is the player aiming a ranged weapon
+
+**Current mode is `CCameraModeAim`.** Read `[[ [exe+3118b50] + 0xf8 ] - 8]` and compare its vtable pointer with exe+2825e70 (sigcheck prints it through the RTTI rows), or call slot 7 and test for 5. The game's own reticle code does exactly this test (`LayoutReticlePart` update exe+fad430 at exe+fad5fd: mode id 5). That one mode covers bow, crossbow and thrown items was not checked: there is one aim camera class and one `EcbAimCameraParam`, so it is assumed.
+
+### Question 3: shot direction and the reticle (lead only)
+
+- **Reticle:** the reticle layout (`ui::menu::LayoutReticlePart`, update exe+fad430) switches animations by state (fade, `status_hit`, `status_deadly`) and measures a distance to a target. No code was found in it that moves the reticle on screen. Assumed fixed at the screen centre.
+- **Shot direction:** not traced to the projectile (`magic::CMagicObjectBullet`, vtable exe+2818f80). The aim mode keeps a world aim point (mode +0x1c0) and the camera angles, so the expected source is "from the camera through the screen centre", but that is not proven. Run-time check: with the offset from question 1 in place, turn only the head and shoot at a wall. If the arrow lands on the head-locked reticle, the shot follows the camera. If it lands where the camera pointed before the offset, send it back with that result.
+
+### New signatures (eleventh pass)
+
+| Name | What it is | Address | Signature | Proven or assumed |
+|---|---|---|---|---|
+| `CAM_MGR.glob` | Pointer to the game camera manager. Mode stack at +0xf0 (begin) and +0xf8 (end), current mode = `[[+0xf8]-8]` | match exe+e23d5a; disp32 at match+0x3 resolves to exe+3118b50 | `48 8B 1D ?? ?? ?? ?? 0F B6 F9 48 8B 83 ?? ?? ?? ?? 48 39 83 ?? ?? ?? ?? 74 21` | Proven statically |
+| `CAM_MODE_UPDATE.site` | Camera update exe+e22be0: `call [mode vtable+0x18]` at match+9, `rcx` = current mode, `rdx` = context | match exe+e2309b | `48 8B 03 49 8B D6 48 8B CB FF 50 18 84 C0` | Proven statically |
+| `AIM_INPUT.call` | Aim mode update calls exe+4b6860 `(rcx = mode, rdx = context)`: stick and mouse into yaw +0x168 and pitch +0x16c | match exe+4b5662; call at match+0x6 goes to exe+4b6860 | `48 8B D7 48 8B CB E8 ?? ?? ?? ?? 48 8B CB E8 ?? ?? ?? ?? 4C 8D 43 10` | Proven statically. Which is yaw and which is pitch is from the maths (atan2 of x and z, asin of y) |
+| `AIM_INPUT.pitch` | Inside it: `addss xmm1, [mode+0x16c]`, the pitch add | match exe+4b72e6; function start exe+4b6860 (match minus 0xa86) | `F3 0F 58 8F ?? ?? ?? ?? F3 0F 11 8F ?? ?? ?? ?? EB 09 F3 44 0F 10 05` | Proven statically |
+| `FREE_INPUT.add` | Free mode update exe+4c8980: `pitch (+0x160) += delta`, then yaw (+0x164) | match exe+4c94be; function start exe+4c8980 (match minus 0xb3e) | `F3 44 0F 58 8F ?? ?? ?? ?? F3 44 0F 11 8F ?? ?? ?? ?? F3 44 0F 58 87` | Proven statically. Pitch is the one that is clamped |
+
+New RTTI rows in sigcheck: `CCameraModeAim` slot 3 (exe+4b5560) and slot 7 (exe+1752e0, returns 5), `CCameraModeFree` slot 3 (exe+4c8980) and slot 7 (exe+c38c0, returns 2), `menu::ui::LayoutReticlePart` slot 4 (exe+fad430). Sigcheck: 177 of 177.
+
 ## Checking the signatures
 
 On RigB:
@@ -1154,4 +1215,4 @@ On RigB:
 py -3.12 C:\VRLab\games\WoLongVR\tools\sigcheck.py
 ```
 
-It scans the analysis copy in `re\` by default (pass another path as the first argument), every executable section by its flags, and prints the match count per signature. Expected last line: `RESULT: 167 of 167 rows pass (every signature matches exactly once)`. Pointing it at the Steam exe gives 0 matches, because `.text` is encrypted there. After a game patch: make a new analysis copy with Steamless, run the check, and send any row that is not 1 back to Fable.
+It scans the analysis copy in `re\` by default (pass another path as the first argument), every executable section by its flags, and prints the match count per signature. Expected last line: `RESULT: 177 of 177 rows pass (every signature matches exactly once)`. Pointing it at the Steam exe gives 0 matches, because `.text` is encrypted there. After a game patch: make a new analysis copy with Steamless, run the check, and send any row that is not 1 back to Fable.
