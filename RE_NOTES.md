@@ -276,3 +276,4 @@ Steve (build 17): slow-motion feel while fpsVR looked right; World scale backwar
 - World scale flipped (Steve): a larger value makes the world smaller (eye offsets times the scale).
 - "HUD follows aim" row removed (Steve: no setting): Fixed HUD always keeps the reticle on the aim line; Follows head = head aiming.
 - Stereo vertical check passed on the 120 Hz run, no crash.
+- Steve 2026-11-26 on shadows: not a per-eye mismatch, but a hard shadow cut-off line that moves with his character ("inverse flashlight casting shadows"). RigB A/B at the spawn spot with shadow_distance NORMAL vs HIGH (`evidence\WoLongVR\2026-11-26\sd_cmp.jpg`): no visible line either way. Asked Steve for snapshots of the line. Leads: shadow range or cascade fit sized for the flat 50 degree view (tenth pass: fit source camera not traced).
