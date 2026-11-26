@@ -250,3 +250,11 @@ Steve 2026-11-26: rates up to 120 Hz only. Null driver set with tools\nullhz.py 
 | 120 | game's VSync on, fps 60 at start (fresh launch) | 0.9999 to 1.0000 | 600 (GAMESET: the game's VSync was on: turned off) |
 | 72 | same game defaults | 0.9996 to 1.0004 | 360 |
 72 with the mod's settings passed in Phase 1. All within 0.98 to 1.02.
+
+## 2026-11-26 (RigB): build 15, Phase 2 rows: Picture, World scale, Decoupled pitch
+- OpenXR start failures: already in from the Trine 5 port (runtime manifest and add-on logging, -32 retry without add-ons, VR DID NOT START in the menu). The -32 and no-runtime paths are not verified live on RigB.
+- Picture row (Auto / Steady / Panel), live: applied on the XR thread at the next frame. Ini `Picture` in [Settings] (falls back to [Probe]). RigB: `Picture=1` gave Steady (projection).
+- World scale row (50% to 300%, live): eye offsets and head movement are divided by it. RigB: left eye offset 3.08 game units at 100%, 1.58 at 200%.
+- Decoupled pitch row (default On per Steve), live: the eye cameras use the game camera's yaw only, world up (y). RigB with the camera pitched up: source target 251 units above the eye, left eye camera level (up 0,1,0); with Off the eye follows the pitch.
+- Cost: none of the three adds per-frame work beyond a few multiplies in HeadCamera; pair time unchanged (13.89 ms).
+- Open from Steve: in HUD Follows-head mode, bow arrows do not follow the reticle (the reticle sits at the HUD centre, the arrow follows the game camera). Decoupled pitch adds the same mismatch for pitch when aiming up or down.

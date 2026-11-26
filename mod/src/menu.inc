@@ -11,6 +11,9 @@ struct Settings {
     float hudSize = 1.5f, hudAcross = 0.0f, hudHeight = -0.05f, hudDistance = 1.6f;
     float menuSize = 1.0f, menuAcross = 0.0f, menuHeight = -0.15f, menuDistance = 1.4f;
     int menuKey = VK_INSERT;
+    int picture = 0;                  // 0 Auto, 1 Steady, 2 Panel (Phase 2, live)
+    float worldScale = 1.0f;          // world size: 1 as the game, 2 = the world twice as big around you (live)
+    int decoupled = 1;                // decoupled pitch, Steve 2026-11-26: default On (live)
     int dlss = 2;                     // 0 the game's own, 1 Quality, 2 Balanced, 3 Performance, 4 Ultra Performance (next launch)
 };
 static const char* kDlssNames[6] = {"Game's setting", "Quality", "Balanced", "Performance", "Ultra Performance", "Off (test)"};
@@ -30,6 +33,9 @@ static void LoadSettings() {
     g_set.menuSize = IniF(L"MenuSize", 1.0f); g_set.menuAcross = IniF(L"MenuAcross", 0.0f);
     g_set.menuHeight = IniF(L"MenuHeight", -0.15f); g_set.menuDistance = IniF(L"MenuDistance", 1.4f);
     g_set.menuKey = (int)IniF(L"MenuKey", (float)VK_INSERT);
+    g_set.picture = (int)IniF(L"Picture", (float)GetPrivateProfileIntW(L"Probe", L"Picture", 0, IniPath().c_str())); if (g_set.picture < 0 || g_set.picture > 2) g_set.picture = 0;
+    g_set.worldScale = IniF(L"WorldScale", 1.0f); if (g_set.worldScale < 0.25f || g_set.worldScale > 4.f) g_set.worldScale = 1.f;
+    g_set.decoupled = (int)IniF(L"DecoupledPitch", 1.0f);
     g_set.dlss = (int)IniF(L"Dlss", 2.0f); if (g_set.dlss < 0 || g_set.dlss > 5) g_set.dlss = 2;
     Log("SETTINGS resolution %.2f hud %s size %.2f across %.2f height %.2f distance %.2f menu size %.2f across %.2f height %.2f distance %.2f menu key %d",
         g_set.resolution, g_set.hudMode ? "Follows head" : "Fixed", g_set.hudSize, g_set.hudAcross, g_set.hudHeight, g_set.hudDistance,
@@ -37,6 +43,7 @@ static void LoadSettings() {
 }
 static void SaveSettings() {
     SaveF(L"Resolution", g_set.resolution); SaveF(L"HudMode", (float)g_set.hudMode); SaveF(L"Dlss", (float)g_set.dlss);
+    SaveF(L"Picture", (float)g_set.picture); SaveF(L"WorldScale", g_set.worldScale); SaveF(L"DecoupledPitch", (float)g_set.decoupled);
     SaveF(L"HudSize", g_set.hudSize); SaveF(L"HudAcross", g_set.hudAcross); SaveF(L"HudHeight", g_set.hudHeight); SaveF(L"HudDistance", g_set.hudDistance);
     SaveF(L"MenuSize", g_set.menuSize); SaveF(L"MenuAcross", g_set.menuAcross); SaveF(L"MenuHeight", g_set.menuHeight); SaveF(L"MenuDistance", g_set.menuDistance);
 }
@@ -67,6 +74,9 @@ static void Build() {
         {"General", {
             {"Snapshot", Button, "Takes a picture of both eyes, side by side, 3 seconds after you press it (time to close this menu and look at the spot). Saved in the game folder, vrlab_snaps, for Claude to fetch."},
             {"Recenter", Button, "Places the view, the HUD and this menu in front of you again, at your current height and facing. The headset's own recenter does the same."},
+            {"World scale", Value, "How big the world feels around you. 100% is the game's own size; higher makes the world bigger (you smaller), lower makes it a miniature. Takes effect at once."},
+            {"Decoupled pitch", Value, "On: tilting the game camera up or down does not tilt your view, the world stays level and you look up and down with your head. Off: the camera's tilt moves your view as in the flat game."},
+            {"Picture", Value, "How flat panels (HUD, menus, cards) reach the headset. Auto picks for your headset software: Steady for Virtual Desktop, Panel for SteamVR. Steady draws them into the 3D picture; Panel sends them as a separate sharp layer. Takes effect at once."},
             {"Resolution", Value, nullptr},
             {"DLSS", Value, "DLSS quality for VR, used from the next launch. Balanced is the default: the two eyes cost about twice a flat frame, and the game must keep up with the headset. Quality is sharper but slower; Performance is faster. Game's setting leaves the game's own choice alone. Off (test) turns DLSS off (plain scaling, slower): only to compare."},
             {"Close menu", Button, "Closes the mod menu. The menu key or both sticks held also close it."}}},
@@ -87,6 +97,9 @@ static void Build() {
 static void ValueText(const std::string& l, char* out, size_t n) {
     if (l == "Resolution") sprintf_s(out, n, "%d%%", (int)lroundf(g_set.resolution * 100));
     else if (l == "DLSS") sprintf_s(out, n, "%s (next launch)", kDlssNames[g_set.dlss]);
+    else if (l == "World scale") sprintf_s(out, n, "%d%%", (int)lroundf(g_set.worldScale * 100));
+    else if (l == "Decoupled pitch") sprintf_s(out, n, "%s", g_set.decoupled ? "On" : "Off");
+    else if (l == "Picture") { static const char* k[3] = {"Auto", "Steady", "Panel"}; sprintf_s(out, n, "%s", k[g_set.picture]); }
     else if (l == "HUD") sprintf_s(out, n, "%s", g_set.hudMode ? "Follows head" : "Fixed");
     else if (l == "HUD size") sprintf_s(out, n, "%d%%", (int)lroundf(g_set.hudSize * 100));
     else if (l == "HUD left / right") sprintf_s(out, n, "%+.2f m", g_set.hudAcross);
@@ -104,6 +117,9 @@ static float Step(float v, float st, int dir, float lo, float hi) { return Clamp
 static void Change(const std::string& l, int dir) {
     if (l == "Resolution") g_set.resolution = Step(g_set.resolution, 0.05f, dir, 0.5f, 2.0f);
     else if (l == "DLSS") g_set.dlss = (g_set.dlss + dir + 6) % 6;
+    else if (l == "World scale") g_set.worldScale = Step(g_set.worldScale, 0.05f, dir, 0.5f, 3.0f);
+    else if (l == "Decoupled pitch") g_set.decoupled = g_set.decoupled ? 0 : 1;
+    else if (l == "Picture") { g_set.picture = (g_set.picture + dir + 3) % 3; wxr::SetPicture(g_set.picture); }
     else if (l == "HUD") g_set.hudMode = g_set.hudMode ? 0 : 1;
     else if (l == "HUD size") g_set.hudSize = Step(g_set.hudSize, 0.05f, dir, 0.3f, 3.0f);
     else if (l == "HUD left / right") g_set.hudAcross = Step(g_set.hudAcross, 0.05f, dir, -1.5f, 1.5f);

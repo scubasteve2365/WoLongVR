@@ -36,7 +36,7 @@
 #include <d3d12.h>
 #include <dxgi1_6.h>
 
-static const char* kVersion = "build 14";
+static const char* kVersion = "build 15";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -180,6 +180,8 @@ static int g_mode = 1;
 static int g_drawEye = -1;                        // window thread: the eye RENDER_EXEC is drawing now
 static wxr::Views g_drawViews;
 static int g_lensFields = 1;                 // ini LensFields
+static std::atomic<bool> g_decoupled{true};  // menu: Decoupled pitch (Steve 2026-11-26: default On)
+static std::atomic<float> g_worldScale{1.f}; // menu: World scale
 static std::atomic<int> g_fromGame{1};       // ini EyeFromGame (lab `fromgame`): eye cameras start from the game's camera
 static std::atomic<float> g_fakeYaw{0.f};    // lab: head turned by this many degrees (camera only)
 static std::atomic<bool> g_eyeDump{false}, g_effDump{false};
@@ -246,6 +248,10 @@ static void HeadCamera(uint8_t* c, int e, const wxr::Views& v) {
     float dist = std::sqrt(F[0] * F[0] + F[1] * F[1] + F[2] * F[2]);
     if (dist < 1e-3f) return;
     for (auto& x : F) x /= dist;
+    if (g_decoupled) {  // decoupled pitch (Phase 2): the game camera's tilt is dropped, the world stays level (y is up)
+        float h = std::sqrt(F[0] * F[0] + F[2] * F[2]);
+        if (h > 1e-3f) { F[0] /= h; F[1] = 0; F[2] /= h; U[0] = 0; U[1] = 1; U[2] = 0; }
+    }
     float R[3] = {F[1] * U[2] - F[2] * U[1], F[2] * U[0] - F[0] * U[2], F[0] * U[1] - F[1] * U[0]};
     float rl = std::sqrt(R[0] * R[0] + R[1] * R[1] + R[2] * R[2]);
     if (rl < 1e-6f) return;
@@ -257,7 +263,8 @@ static void HeadCamera(uint8_t* c, int e, const wxr::Views& v) {
         o[0] = x + q[3] * tx + (q[1] * tz - q[2] * ty); o[1] = y + q[3] * ty + (q[2] * tx - q[0] * tz); o[2] = z + q[3] * tz + (q[0] * ty - q[1] * tx);
     };
     float off[3], fl[3], ul[3], nf[3], nu[3];
-    W(v.local[e][0] * 100.f, v.local[e][1] * 100.f, v.local[e][2] * 100.f, off);
+    float ws = 100.f / g_worldScale;  // metres to the game's centimetres, divided by the world scale
+    W(v.local[e][0] * ws, v.local[e][1] * ws, v.local[e][2] * ws, off);
     Rot(v.rot[e], 0, 0, -1, fl); Rot(v.rot[e], 0, 1, 0, ul);
     W(fl[0], fl[1], fl[2], nf); W(ul[0], ul[1], ul[2], nu);
     for (int i = 0; i < 3; i++) { f[4 + i] = E[i] + off[i]; f[8 + i] = f[4 + i] + nf[i] * dist; f[12 + i] = nu[i]; }
@@ -1299,6 +1306,7 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
         g_hz = hz;
         if (g_optVsync && *g_optVsync != 1) { *g_optVsync = 1; Log("GAMESET the game's VSync was on: turned off, the headset paces the game"); }
         ApplyEyeSize(app);
+        g_decoupled = g_set.decoupled != 0; g_worldScale = g_set.worldScale;
         { wxr::HudPlacement hp; hp.mode = g_set.hudMode; hp.size = g_set.hudSize; hp.across = g_set.hudAcross; hp.height = g_set.hudHeight; hp.distance = g_set.hudDistance; wxr::SetHud(hp); }
         if (float fy = g_fakeYaw.load()) {  // lab: as if the head turned left by fy degrees about the point between the eyes
             float h = fy * 0.0087266f, q[4] = {0, std::sin(h), 0, std::cos(h)};
@@ -1889,7 +1897,7 @@ static void InitThread() {
     HookKeyboard();
     if (Ini(L"VR", 1)) {
         wxr::SetLogger(Log);
-        wxr::Configure(Ini(L"Picture", 0));
+        wxr::Configure(g_set.picture);
         wxr::Start();
         Log("VR starting (ini VR=1)");
         if (Ini(L"TearingWindow", 1)) HookTearing();

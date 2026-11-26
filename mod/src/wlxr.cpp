@@ -39,6 +39,8 @@ static LARGE_INTEGER g_qpf;
 static double Ms() { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart * 1000.0 / g_qpf.QuadPart; }
 
 void Configure(int picture) { g_picture = picture; }
+static std::atomic<int> g_pictureWant{-1};
+void SetPicture(int picture) { g_pictureWant = picture; }  // mod menu, applied on the XR thread at the next frame
 int GetState() { return g_state; }
 const char* RuntimeName() { return g_runtime; }
 const char* HeadsetName() { return g_headset; }
@@ -961,6 +963,14 @@ static void XrThread() {
                 QMul(inv, pp + 3, o.rot[e]);
                 o.fov[e][0] = views[e].fov.angleLeft; o.fov[e][1] = views[e].fov.angleRight; o.fov[e][2] = views[e].fov.angleUp; o.fov[e][3] = views[e].fov.angleDown;
             }
+        }
+        if (int pw = g_pictureWant.exchange(-1); pw >= 0) {
+            g_picture = pw;
+            bool vd = strstr(g_runtime, "VirtualDesktop") || strstr(g_runtime, "Virtual Desktop");
+            bool steady = pw == 1 || (pw == 0 && vd);
+            if (steady && !g_vs && !CreatePanelPass()) steady = false;
+            g_layerInUse = steady ? 1 : 0;
+            Log("XR PICTURE now %s: flat panels on %s", pw == 1 ? "Steady" : pw == 2 ? "Panel" : "Auto", steady ? "Steady (projection)" : "Panel (quad)");
         }
         bool fresh = g_ringReady && TakeNewest() != nullptr;
         if (fresh) { DumpNow(); SeqNow(); SnapNow(); CoverageTick(); }
