@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 19";
+static const char* kVersion = "build 20";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -1356,20 +1356,17 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
         // shown pair, no skipped ticks (build 18 kept 72 ticks for 52 pairs: unsettled motion) and no waiting (builds 12
         // to 17: slow motion). The headset still runs at its rate and reprojects. Ini FollowGpu, lab `followgpu`.
         if (g_followGpu && g_mode == 1) {
-            static int cur = 0; static ULONGLONG lastChange = 0, upSince = 0;
-            if (!cur) cur = want;
-            float pm = gpu::PairMs();
+            // Build 20: two steps only, the headset rate or half of it, so frames reach the headset on an even beat (each
+            // shown twice at half rate). Build 19 followed the GPU to any rate: 66 changes in 2 minutes on RigA at about
+            // 51 pairs on 72 Hz, an uneven beat Steve saw as pulsing. Half rate keeps full game speed (time step 2/hz).
+            static int div = 1; static ULONGLONG overSince = 0, underSince = 0;
+            float pm = gpu::PairMs(), period = 1000.f / want;
             ULONGLONG now = GetTickCount64();
-            if (pm > 1.f && now - lastChange > 500) {
-                int cap = (int)(1000.0 / pm);  // pairs a second the GPU can draw
-                if (cap >= want - 1) cap = want;  // within a frame of the headset rate: hold the full rate (RigB: 13.6 ms at 72)
-                if (cap < 30) cap = 30;
-                if (cap < cur - 1) { cur = cap; lastChange = now; upSince = 0; }
-                else if (cap > cur + 1) { if (!upSince) upSince = now; if (now - upSince > 1000) { cur = std::min(want, cap); lastChange = now; upSince = 0; } }
-                else upSince = 0;
+            if (pm > 1.f) {
+                if (div < 4 && pm > period * div * 1.03f) { if (!overSince) overSince = now; if (now - overSince > 700) { div++; overSince = 0; Log("RATE the GPU needs %.1f ms a pair against %.1f: 1/%d rate, each picture shown %d times", pm, period, div, div); } } else overSince = 0;
+                if (div > 1 && pm < period * (div - 1) * 0.90f) { if (!underSince) underSince = now; if (now - underSince > 3000) { div--; underSince = 0; Log("RATE the GPU needs %.1f ms a pair: 1/%d rate", pm, div); } } else underSince = 0;
             }
-            if (cur > want) cur = want;
-            want = cur;
+            want = (want + div - 1) / div;
         }
         if (*(int*)(app + 0x484) != want) {
             Log("RATE game frame rate %d -> %d (%s at %d Hz)", *(int*)(app + 0x484), want, g_mode == 1 ? "one tick per headset frame, drawn once per eye" : "two engine frames per headset frame", hz);
