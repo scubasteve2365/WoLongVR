@@ -54,6 +54,8 @@ One feature per build, each behind a setting, measured on and off on RigB at the
 | Works next to WoLongFix and ReShade | Applies | Proxy chain-loading |
 | Load VR baseline settings, Load best VR performance buttons | Applies, last | Touch every setting |
 
+Steve 2026-11-26: no frame-rate fallback ever (full tick rate, dropped frames like any game); he lowers settings and resolution himself to hold 72, and raises resolution again once rebuilt stereo (alternate eye with depth rebuild, Phase 3) is in.
+
 ### Performance ledger (RigB, 3628x3154 per eye, DLSS Balanced, 72 Hz null)
 | Build | Pair time | GPU per pair | Note |
 |---|---|---|---|
