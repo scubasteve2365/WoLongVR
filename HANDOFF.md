@@ -33,6 +33,31 @@ Updated 2026-11-26. Phase 1. Build 13 on RigA: effects drawn with each eye's cam
 | Camera shake | Needs Steve | Option not checked yet |
 | DOF and lens flare | Needs Steve | Not in the six; off on RigB for clean stereo checks |
 
+## Phase 2 table (gate passed on build 13, Steve 2026-11-26)
+One feature per build, each behind a setting, measured on and off on RigB at the gate spot (performance ledger below).
+
+| Item | Status | Note |
+|---|---|---|
+| DLSS in both eyes | Done (build 6) | Viewports 1/2, per-eye camera history; DLSS row in the menu |
+| Remaining eye mismatches: shadows, sky/clouds | Applies, first | Steve's build 13 snapshots; tenth Fable pass asked. Then the rest of the hunt (screen-space effects on spirit attacks, DOF in cutscenes) |
+| Game speed at 90, 120, 144 Hz and with the game's own defaults | Applies | Parry timing |
+| OpenXR start failures beyond logging | Applies | 64-bit: retry without add-ons on -32, VR DID NOT START in the menu |
+| Picture row (Auto / Steady / Panel) | Applies | |
+| DualSense, Controller row (default Xbox) | Applies | Game's own DualSense support on PC not verified |
+| Navigation sound, down to Off | Applies | |
+| World scale | Applies | Third person |
+| Decoupled pitch | Applies, default **needs Steve** | Recommend On (lock-on swings the camera fast) |
+| HUD per element | **Needs Steve** | Recommend world markers (enemy bars, lock-on) stay in the world, gauges and the rest one panel per element |
+| Camera shake off | Applies | Game option, if it has one |
+| Video cutscenes on a panel | Applies | |
+| Works next to WoLongFix and ReShade | Applies | Proxy chain-loading |
+| Load VR baseline settings, Load best VR performance buttons | Applies, last | Touch every setting |
+
+### Performance ledger (RigB, 3628x3154 per eye, DLSS Balanced, 72 Hz null)
+| Build | Pair time | GPU per pair | Note |
+|---|---|---|---|
+| 13 | 13.89 ms (72) | about 13.5 ms | gate build |
+
 ## LESSONS_LEARNED check
 Read 2026-11-20. HDR: the game has an HDR option (greyed on RigB); the mod should log it and tell the game it is off (not built). Game speed and VSync entries: the game's rate and VSync are fixed by the mod (not built yet). Others: not reached.
 
