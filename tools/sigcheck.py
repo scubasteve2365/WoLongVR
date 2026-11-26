@@ -172,6 +172,12 @@ SIGS = [
     ('FOG_SWAP.site', '49 8B 4E 60 49 8B 46 68 49 89 46 60 49 89 4E 68', 26832381, None),
     ('HAIR_STEP.call', '4C 8D 8D ?? ?? ?? ?? F3 41 0F 10 94 24 ?? ?? ?? ?? 49 8B D7 49 8B CC E8', 26801755, ('call', 23, 29184544)),
     ('HAIR_STEP.body', 'F3 44 0F 59 0D ?? ?? ?? ?? 0F 29 74 24 70 0F 29 7C 24 60', 29184623, ('func', 79, 29184544)),
+    ('SHADOW_FIT.call', '48 8B 8C C1 ?? ?? ?? ?? 89 54 24 20 48 8B D6 E8', 27248745, ('call', 15, 29084000)),
+    ('SHADOW_FIT.vcall', '48 8B 0B 48 8B 01 FF 50 48 48 8D 7B 18 48 8B 47 08', 29090527, None),
+    ('SHADOW_RECV.body', '45 8B C3 48 8D 55 B0 48 8B CE E8 ?? ?? ?? ?? 45 84 BE', 25257180, ('func', 3468, 25253712)),
+    ('CLOUD_TARGETS.call', '4C 8D 4D F0 4C 8D 45 F8 49 8B D5 49 8B CF E8', 26911817, ('call', 14, 26903888)),
+    ('CLOUD_DRAW.call', '48 89 44 24 20 44 8B C6 49 8B D5 49 8B CE E8', 26912036, ('call', 14, 29287312)),
+    ('CLOUD_CAM.call', '41 B0 01 41 0F B6 D0 48 8D 8D ?? ?? ?? ?? E8 ?? ?? ?? ?? 41 0F 28 45 00', 29288238, ('call', 14, 23704880)),
 ]
 
 # name, RTTI type name, vtable slot, expected function rva
@@ -190,6 +196,7 @@ RTTI = [
     ('RTTI.DX12App.slot6', '.?AVCDX12Application@@', 6, 20982816),
     ('RTTI.VelocityAccessory.slot3', '.?AVCVelocityAccessory@ktgl@@', 3, 24698080),
     ('RTTI.VelocityAccessory.slot9', '.?AVCVelocityAccessory@ktgl@@', 9, 24698480),
+    ('RTTI.ShadowFitNode.slot1', '.?AVCKatanaEndRegisterLightAndBeginRegisterPrimitive3DViewTaskNode@kids_katana@@', 1, 737136),
 ]
 
 # reference patterns from Lyall's WoLongFix (MIT), confirmed on this build; not hooks of this mod

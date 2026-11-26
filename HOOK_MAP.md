@@ -24,7 +24,7 @@ The analysis copy is for reading only: never run it, never ship it, never put it
 
 ## How to read the signatures
 
-- Every pattern matches exactly once in the executable sections of the analysis copy (`tools\sigcheck.py`, 160 of 160 rows after the eighth pass). `??` is a wildcard: every 4-byte displacement, 4-byte immediate and call or jump distance is wildcarded.
+- Every pattern matches exactly once in the executable sections of the analysis copy (`tools\sigcheck.py`, 167 of 167 rows after the tenth pass). `??` is a wildcard: every 4-byte displacement, 4-byte immediate and call or jump distance is wildcarded.
 - No pattern starts on a function's first bytes. A function is found either from a **call site** (take the call's target and check it) or from a pattern **inside the body** (function start = match minus the delta given). Where both exist they must agree.
 - "disp32 resolves to" means: read the 4-byte displacement at that offset; the address is the end of that instruction plus the displacement.
 - Classes named with RTTI can also be found by their type name (`.?AV...@@`): sigcheck prints 7 vtable slots found that way. The engine's own objects (camera object, 3D view, post effect parameters) have **no RTTI**.
@@ -1100,6 +1100,52 @@ Easier for the mod than walking the holders: it already hooks the two begin call
 
 No new signatures.
 
+## Tenth pass (2026-11-26): shadows and clouds per eye
+
+Static reading only, same analysis copy. Asked by the build thread after build 13 (`evidence\WoLongVR\2026-11-26\shadow_crop.jpg`, `sky_crop.jpg`). Kept short. The shadow answer is a strong lead, not a proof. The cloud answer is partial.
+
+### Question 1: shadows
+
+**The cascades are not fitted per draw.** They are fitted on the update side, once per tick, from one camera. But the object that holds the result is shared and read at draw time, the same fault as the effect list (eighth pass).
+
+- The game's shadow mapper is a game class on top of `ktgl::CCascadeShadowMapper` (plain cascades, not the light-space kind; vtable exe+29741d0, made in exe+1c1c580, one per view).
+- Fit: task node `CKatanaEndRegisterLightAndBeginRegisterPrimitive3DViewTaskNode` (Execute exe+b3f70, a jump to exe+19fc470) calls exe+1bbc960 once per camera slot (`SHADOW_FIT.call`, `rcx` = frame camera record). That function builds the shadow cameras, copies a camera body into the mapper (mapper +0x240, exe+1c29a70) and calls the mapper's fit, vtable +0x48 = exe+1813d40 (`SHADOW_FIT.vcall`). The fit splits by near and far of that camera (mapper +0x370, +0x374) and writes the cascade results into the mapper (from mapper +0x8f0 on; the matrices at +0x5d0, +0x6d0 and up are made from them by exe+1814d90).
+- Draw: the mapper's receive constants are set per draw by vtable slot 21, exe+1815750 (`SHADOW_RECV.body`). It reads the mapper's matrices and sizes (+0x6d0, +0x730, +0x770) as they are at that moment and multiplies them with the inverse of the view of the draw in progress (exe+1812530), so the lookup itself is right for each eye.
+- So the fit uses the camera as the update side sees it (with the mod: the culling camera, head centre). The record's per-eye +0xc0 and +0x100 are not used for the fit. Nothing was found that fits or snaps per draw.
+
+**What goes wrong (assumed):** the update side runs one to two ticks ahead and refits the mapper for a newer tick while the render is between the left and the right eye. The two eyes then use two different fits. No texel snapping was found in the fit, so every refit moves the shadow texels a little: the edges differ between the eyes and crawl with every head or camera move. That is also why they "change as I walk".
+
+**Fix (recommended): put this step under the same lock as the effect lists.** Hook the node's Execute (sigcheck row `RTTI.ShadowFitNode.slot1`, exe+b3f70) or the call `SHADOW_FIT.call`: take the pair lock, call the original, release. The window thread already holds that lock for a pair, and lets a waiting update go first at pair start. Both eyes then see one fit. Check first, as with the effects: count how many of these calls fall inside a pair on a GPU bound run. If none do and the shadows still differ, send it back.
+
+Not found, so not offered: a way to draw the shadow maps once per tick and reuse them. With one fit for both eyes the second draw of the maps gives the same picture, so it only costs time. That is a performance item for later.
+
+If shadows still crawl with head motion after the lock (in both eyes together): that is the fit following the head centre camera without texel snapping. The cure would be to give exe+1bbc960 a steadier camera (for example the game's own camera instead of the head camera). The camera it builds the fit from was not traced to a field, so that needs another look.
+
+### Question 2: clouds (partial)
+
+- The pass: `CNatureSkyRenderNode` (Execute exe+19aa1d0, node vtable exe+2935d98). It calls exe+19a8550 (`CLOUD_TARGETS.call`), which looks up the cloud targets by name every draw (the `VCBayer...` and `VCReprojection...` names are this node's parameters) and clears them when clouds have just been switched on (node +0x200 bit 4), then the cloud draw exe+1bee390 (`CLOUD_DRAW.call`).
+- **Camera (proven):** the cloud draw copies the frame camera record of its slot, then builds a second camera from that copy's body and runs `CAM_UPDATE(local, 1, 1)` (`CLOUD_CAM.call`). So it uses **eye, target, up** for the view and a **symmetric** lens rebuilt from **near, far, FOV, aspect**. The record's +0xc0 and +0x100 matrices are not what places the clouds. It also reads a block of 0xbb8 bytes made per tick on the update side (record +0x28f8).
+- **History (proven as far as read):** there is one set of named targets, shared by both eyes. The shader has a previous world-to-clip (`g_mtPrevW2P`), a clip-to-world (`g_mtP2W`) and a Bayer position (`g_iBayerPosNum`): each draw renders part of the pixels and takes the rest from the history. **Not found:** where the Bayer position is stepped, where `g_mtPrevW2P` comes from, and any swap. So there is no "swap back" recipe like the fog.
+- What that means with two draws: each eye re-projects a history the other eye wrote, with a previous camera that is not the camera that history was drawn from. The cloud detail gets smeared, in one eye more than the other.
+
+**What to try, cheapest first:**
+1. Game option `volumetric_cloud` off (exe+4141f88) for one snapshot, to confirm the sky difference is this pass.
+2. Per eye history with the 0x71 callbacks around this node: hook `CLOUD_TARGETS.call` to learn the target pointers it returns (it fills the pointers passed in `r8`, `r9` and on the stack), copy the reprojection targets out after each eye and back before that eye's next draw. This is only right if each eye also sees every Bayer position, which needs the position counter. Find it at run time (log the cloud shader's constants), or send it back with the target list.
+3. If the lens is the problem (clouds sit shifted against the scenery near the edges), that is the symmetric rebuild above and needs the FOV fields, not the matrices.
+
+### New signatures (tenth pass)
+
+| Name | What it is | Address | Signature | Proven or assumed |
+|---|---|---|---|---|
+| `SHADOW_FIT.call` | **Lock here.** Update side, once per camera slot per tick: call of exe+1bbc960 `(rcx = frame camera record)`, which builds the shadow cameras and fits the cascades | match exe+19fc869; call at match+0xf goes to exe+1bbc960 | `48 8B 8C C1 ?? ?? ?? ?? 89 54 24 20 48 8B D6 E8` | Proven statically: one caller (exe+19fc470). That the refit between the eyes is what Steve sees is assumed |
+| `SHADOW_FIT.vcall` | Inside exe+1bbc960: `call [mapper vtable+0x48]` at match+6, the cascade fit exe+1813d40 | match exe+1bbe2df | `48 8B 0B 48 8B 01 FF 50 48 48 8D 7B 18 48 8B 47 08` | Proven statically |
+| `SHADOW_RECV.body` | Mapper slot 21, exe+1815750: receive constants from the shared mapper, per draw | match exe+18164dc; function start exe+1815750 (match minus 0xd8c) | `45 8B C3 48 8D 55 B0 48 8B CE E8 ?? ?? ?? ?? 45 84 BE` | Proven statically |
+| `CLOUD_TARGETS.call` | Nature sky node: call of exe+19a8550, which returns the cloud targets | match exe+19aa449; call at match+0xe goes to exe+19a8550 | `4C 8D 4D F0 4C 8D 45 F8 49 8B D5 49 8B CF E8` | Proven statically |
+| `CLOUD_DRAW.call` | Nature sky node: call of the cloud draw exe+1bee390 `(view data, engine, slot)` | match exe+19aa524; call at match+0xe goes to exe+1bee390 | `48 89 44 24 20 44 8B C6 49 8B D5 49 8B CE E8` | Proven statically |
+| `CLOUD_CAM.call` | Cloud draw: `CAM_UPDATE(local, 1, 1)`, the rebuilt cloud camera | match exe+1bee72e; call at match+0xe goes to exe+169b530 | `41 B0 01 41 0F B6 D0 48 8D 8D ?? ?? ?? ?? E8 ?? ?? ?? ?? 41 0F 28 45 00` | Proven statically |
+
+New RTTI row in sigcheck: `CKatanaEndRegisterLightAndBeginRegisterPrimitive3DViewTaskNode` slot 1 (exe+b3f70). Sigcheck: 167 of 167.
+
 ## Checking the signatures
 
 On RigB:
@@ -1108,4 +1154,4 @@ On RigB:
 py -3.12 C:\VRLab\games\WoLongVR\tools\sigcheck.py
 ```
 
-It scans the analysis copy in `re\` by default (pass another path as the first argument), every executable section by its flags, and prints the match count per signature. Expected last line: `RESULT: 160 of 160 rows pass (every signature matches exactly once)`. Pointing it at the Steam exe gives 0 matches, because `.text` is encrypted there. After a game patch: make a new analysis copy with Steamless, run the check, and send any row that is not 1 back to Fable.
+It scans the analysis copy in `re\` by default (pass another path as the first argument), every executable section by its flags, and prints the match count per signature. Expected last line: `RESULT: 167 of 167 rows pass (every signature matches exactly once)`. Pointing it at the Steam exe gives 0 matches, because `.text` is encrypted there. After a game patch: make a new analysis copy with Steamless, run the check, and send any row that is not 1 back to Fable.
