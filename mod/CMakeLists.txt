@@ -16,7 +16,7 @@ add_library(xinput1_4 SHARED src/main.cpp src/proxy.cpp src/wlxr.cpp src/menudra
     ${IMGUI_DIR}/backends/imgui_impl_dx11.cpp)
 target_compile_features(xinput1_4 PRIVATE cxx_std_17)
 target_compile_definitions(xinput1_4 PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_link_libraries(xinput1_4 PRIVATE minhook ws2_32 d3d11 d3d12 dxgi dinput8 dxguid windowscodecs ole32 oleaut32)
+target_link_libraries(xinput1_4 PRIVATE minhook ws2_32 d3d11 d3d12 dxgi dinput8 dxguid windowscodecs ole32 oleaut32 winmm)
 set(OPENXR_DIR "C:/VRLab/bin/openxr_loader_1.1.65" CACHE PATH "Khronos OpenXR loader")
 target_include_directories(xinput1_4 PRIVATE ${OPENXR_DIR}/include ${IMGUI_DIR} ${IMGUI_DIR}/backends)
 set_property(TARGET xinput1_4 minhook PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")

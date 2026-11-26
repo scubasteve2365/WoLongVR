@@ -46,6 +46,7 @@ void SubmitEye(ID3D12CommandQueue* queue, ID3D12Resource* image, int eye, const 
 // eye 2 = the HUD picture (the game's UI drawn on transparent), sent first in a set when the HUD is split off.
 struct HudPlacement { int mode = 0; float size = 1, across = 0, height = -0.05f, distance = 1.6f; };  // mode 0 Fixed, 1 Follows head
 void SetHud(const HudPlacement& h);
+void SetHudPitch(float radians);  // Fixed HUD tilted to the game camera's aim line
 
 struct Stats {
     uint32_t eyesIn, pairs, skippedBusy, skippedNoRing, xrFrames, xrNoNewImage, layersSent;

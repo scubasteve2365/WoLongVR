@@ -14,6 +14,8 @@ struct Settings {
     int picture = 0;                  // 0 Auto, 1 Steady, 2 Panel (Phase 2, live)
     float worldScale = 1.0f;          // world size: 1 as the game, 2 = the world twice as big around you (live)
     int decoupled = 1;                // decoupled pitch, Steve 2026-11-26: default On (live)
+    int hudAim = 1;                   // Fixed HUD tilts with the camera's aim when Decoupled pitch is on (reticle on the aim line)
+    int navVolume = 40;               // navigation sound, 0 = Off (Phase 2)
     int dlss = 2;                     // 0 the game's own, 1 Quality, 2 Balanced, 3 Performance, 4 Ultra Performance (next launch)
 };
 static const char* kDlssNames[6] = {"Game's setting", "Quality", "Balanced", "Performance", "Ultra Performance", "Off (test)"};
@@ -36,13 +38,15 @@ static void LoadSettings() {
     g_set.picture = (int)IniF(L"Picture", (float)GetPrivateProfileIntW(L"Probe", L"Picture", 0, IniPath().c_str())); if (g_set.picture < 0 || g_set.picture > 2) g_set.picture = 0;
     g_set.worldScale = IniF(L"WorldScale", 1.0f); if (g_set.worldScale < 0.25f || g_set.worldScale > 4.f) g_set.worldScale = 1.f;
     g_set.decoupled = (int)IniF(L"DecoupledPitch", 1.0f);
+    g_set.hudAim = (int)IniF(L"HudAim", 1.0f);
+    g_set.navVolume = (int)IniF(L"NavVolume", 40.0f); if (g_set.navVolume < 0 || g_set.navVolume > 100) g_set.navVolume = 40;
     g_set.dlss = (int)IniF(L"Dlss", 2.0f); if (g_set.dlss < 0 || g_set.dlss > 5) g_set.dlss = 2;
     Log("SETTINGS resolution %.2f hud %s size %.2f across %.2f height %.2f distance %.2f menu size %.2f across %.2f height %.2f distance %.2f menu key %d",
         g_set.resolution, g_set.hudMode ? "Follows head" : "Fixed", g_set.hudSize, g_set.hudAcross, g_set.hudHeight, g_set.hudDistance,
         g_set.menuSize, g_set.menuAcross, g_set.menuHeight, g_set.menuDistance, g_set.menuKey);
 }
 static void SaveSettings() {
-    SaveF(L"Resolution", g_set.resolution); SaveF(L"HudMode", (float)g_set.hudMode); SaveF(L"Dlss", (float)g_set.dlss);
+    SaveF(L"Resolution", g_set.resolution); SaveF(L"HudMode", (float)g_set.hudMode); SaveF(L"Dlss", (float)g_set.dlss); SaveF(L"NavVolume", (float)g_set.navVolume); SaveF(L"HudAim", (float)g_set.hudAim);
     SaveF(L"Picture", (float)g_set.picture); SaveF(L"WorldScale", g_set.worldScale); SaveF(L"DecoupledPitch", (float)g_set.decoupled);
     SaveF(L"HudSize", g_set.hudSize); SaveF(L"HudAcross", g_set.hudAcross); SaveF(L"HudHeight", g_set.hudHeight); SaveF(L"HudDistance", g_set.hudDistance);
     SaveF(L"MenuSize", g_set.menuSize); SaveF(L"MenuAcross", g_set.menuAcross); SaveF(L"MenuHeight", g_set.menuHeight); SaveF(L"MenuDistance", g_set.menuDistance);
@@ -51,6 +55,34 @@ static int g_eyeNowW = 0, g_eyeNowH = 0;  // eye image size running now
 static void NextEyeSize(int* w, int* h) {
     *w = ((int)(wxr::RecommendedWidth() * g_set.resolution) + 1) & ~1;
     *h = ((int)(wxr::RecommendedHeight() * g_set.resolution) + 1) & ~1;  // square default; Eye169=1 in the ini makes it 16:9
+}
+
+// Navigation sound (Phase 2): short soft tones made here (no game audio), a low wooden tap and a higher bell for
+// change, styled for a Three Kingdoms setting. PlaySound from memory, asynchronous; volume 0 = Off.
+static void NavSound(int kind /*0 move, 1 change, 2 tab, 3 open, 4 close*/) {
+    int vol = g_set.navVolume;
+    if (vol <= 0) return;
+    static std::vector<uint8_t> wav[5]; static int madeVol[5] = {-1, -1, -1, -1, -1};
+    if (madeVol[kind] != vol) {
+        const int rate = 44100; const float freqs[5][2] = {{660, 990}, {880, 1320}, {520, 780}, {440, 880}, {660, 330}};
+        const float lens[5] = {0.045f, 0.06f, 0.07f, 0.11f, 0.11f};
+        int n = (int)(rate * lens[kind]);
+        std::vector<uint8_t>& w = wav[kind]; w.assign(44 + n * 2, 0);
+        auto u32 = [&](int at, uint32_t v) { memcpy(&w[at], &v, 4); }; auto u16 = [&](int at, uint16_t v) { memcpy(&w[at], &v, 2); };
+        memcpy(&w[0], "RIFF", 4); u32(4, 36 + n * 2); memcpy(&w[8], "WAVEfmt ", 8); u32(16, 16); u16(20, 1); u16(22, 1);
+        u32(24, rate); u32(28, rate * 2); u16(32, 2); u16(34, 16); memcpy(&w[36], "data", 4); u32(40, n * 2);
+        float amp = 0.18f * vol / 100.f;
+        for (int i = 0; i < n; i++) {
+            float t = i / (float)rate, k = i / (float)n;
+            float f = freqs[kind][0] + (freqs[kind][1] - freqs[kind][0]) * k;
+            float env = (1.f - k) * (1.f - k) * (i < 80 ? i / 80.f : 1.f);
+            float v = std::sin(6.2831853f * f * t) * 0.8f + std::sin(6.2831853f * f * 2.01f * t) * 0.2f;
+            int16_t sm = (int16_t)(v * env * amp * 32767);
+            memcpy(&w[44 + i * 2], &sm, 2);
+        }
+        madeVol[kind] = vol;
+    }
+    PlaySoundW((LPCWSTR)wav[kind].data(), nullptr, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
 }
 
 namespace menu {
@@ -73,6 +105,7 @@ static void Build() {
     g_tabs = {
         {"General", {
             {"Snapshot", Button, "Takes a picture of both eyes, side by side, 3 seconds after you press it (time to close this menu and look at the spot). Saved in the game folder, vrlab_snaps, for Claude to fetch."},
+            {"Navigation sound", Value, "Volume of the soft sound this menu makes when you move, change a value, switch tabs, open or close it. All the way down is Off."},
             {"Recenter", Button, "Places the view, the HUD and this menu in front of you again, at your current height and facing. The headset's own recenter does the same."},
             {"World scale", Value, "How big the world feels around you. 100% is the game's own size; higher makes the world bigger (you smaller), lower makes it a miniature. Takes effect at once."},
             {"Decoupled pitch", Value, "On: tilting the game camera up or down does not tilt your view, the world stays level and you look up and down with your head. Off: the camera's tilt moves your view as in the flat game."},
@@ -82,6 +115,7 @@ static void Build() {
             {"Close menu", Button, "Closes the mod menu. The menu key or both sticks held also close it."}}},
         {"HUD", {
             {"HUD", Value, "Fixed: the game's HUD stays in place in the room, ahead of where you recentered. Follows head: it stays in front of your eyes wherever you look."},
+            {"HUD follows aim", Value, "On: with Fixed HUD and Decoupled pitch, the HUD tilts up and down with the game camera so the bow reticle stays on the line your arrows fly. In Follows head mode the reticle moves with your head and cannot match the aim; use Fixed for bow aiming."},
             {"HUD size", Value, "Size of the HUD panel."},
             {"HUD left / right", Value, "Moves the HUD panel left or right, in metres."},
             {"HUD up / down", Value, "Moves the HUD panel up or down from eye height, in metres."},
@@ -98,9 +132,11 @@ static void ValueText(const std::string& l, char* out, size_t n) {
     if (l == "Resolution") sprintf_s(out, n, "%d%%", (int)lroundf(g_set.resolution * 100));
     else if (l == "DLSS") sprintf_s(out, n, "%s (next launch)", kDlssNames[g_set.dlss]);
     else if (l == "World scale") sprintf_s(out, n, "%d%%", (int)lroundf(g_set.worldScale * 100));
+    else if (l == "Navigation sound") { if (g_set.navVolume) sprintf_s(out, n, "%d%%", g_set.navVolume); else sprintf_s(out, n, "Off"); }
     else if (l == "Decoupled pitch") sprintf_s(out, n, "%s", g_set.decoupled ? "On" : "Off");
     else if (l == "Picture") { static const char* k[3] = {"Auto", "Steady", "Panel"}; sprintf_s(out, n, "%s", k[g_set.picture]); }
     else if (l == "HUD") sprintf_s(out, n, "%s", g_set.hudMode ? "Follows head" : "Fixed");
+    else if (l == "HUD follows aim") sprintf_s(out, n, "%s", g_set.hudAim ? "On" : "Off");
     else if (l == "HUD size") sprintf_s(out, n, "%d%%", (int)lroundf(g_set.hudSize * 100));
     else if (l == "HUD left / right") sprintf_s(out, n, "%+.2f m", g_set.hudAcross);
     else if (l == "HUD up / down") sprintf_s(out, n, "%+.2f m", g_set.hudHeight);
@@ -118,9 +154,11 @@ static void Change(const std::string& l, int dir) {
     if (l == "Resolution") g_set.resolution = Step(g_set.resolution, 0.05f, dir, 0.5f, 2.0f);
     else if (l == "DLSS") g_set.dlss = (g_set.dlss + dir + 6) % 6;
     else if (l == "World scale") g_set.worldScale = Step(g_set.worldScale, 0.05f, dir, 0.5f, 3.0f);
+    else if (l == "Navigation sound") g_set.navVolume = std::max(0, std::min(100, g_set.navVolume + dir * 10));
     else if (l == "Decoupled pitch") g_set.decoupled = g_set.decoupled ? 0 : 1;
     else if (l == "Picture") { g_set.picture = (g_set.picture + dir + 3) % 3; wxr::SetPicture(g_set.picture); }
     else if (l == "HUD") g_set.hudMode = g_set.hudMode ? 0 : 1;
+    else if (l == "HUD follows aim") g_set.hudAim = g_set.hudAim ? 0 : 1;
     else if (l == "HUD size") g_set.hudSize = Step(g_set.hudSize, 0.05f, dir, 0.3f, 3.0f);
     else if (l == "HUD left / right") g_set.hudAcross = Step(g_set.hudAcross, 0.05f, dir, -1.5f, 1.5f);
     else if (l == "HUD up / down") g_set.hudHeight = Step(g_set.hudHeight, 0.05f, dir, -1.5f, 1.5f);
@@ -131,6 +169,7 @@ static void Change(const std::string& l, int dir) {
     else if (l == "Menu distance") g_set.menuDistance = Step(g_set.menuDistance, 0.05f, dir, 0.4f, 4.0f);
     else return;
     SaveSettings();
+    NavSound(1);
     char v[48]; ValueText(l, v, sizeof v);
     Log("MENU %s -> %s (saved)", l.c_str(), v);
 }
@@ -155,6 +194,9 @@ static void Press(const std::string& l) {
 
 static void Snapshot() {
     SnapTick();
+    { static bool po = false; static int pt = 0, pr = 0; bool o = g_open;
+      if (o != po) NavSound(o ? 3 : 4); else if (o && g_tab != pt) NavSound(2); else if (o && g_row != pr) NavSound(0);
+      po = o; pt = g_tab; pr = g_row; }
     wxr::MenuSnapshot s;
     s.visible = g_open;
     s.tabCount = (int)g_tabs.size(); s.tab = g_tab;

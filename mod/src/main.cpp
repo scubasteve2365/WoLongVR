@@ -35,8 +35,9 @@
 #include <dinput.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
+#include <mmsystem.h>
 
-static const char* kVersion = "build 15";
+static const char* kVersion = "build 16";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -182,6 +183,7 @@ static wxr::Views g_drawViews;
 static int g_lensFields = 1;                 // ini LensFields
 static std::atomic<bool> g_decoupled{true};  // menu: Decoupled pitch (Steve 2026-11-26: default On)
 static std::atomic<float> g_worldScale{1.f}; // menu: World scale
+static std::atomic<float> g_camPitch{0.f};   // game camera pitch, radians (up positive), from the last eye camera
 static std::atomic<int> g_fromGame{1};       // ini EyeFromGame (lab `fromgame`): eye cameras start from the game's camera
 static std::atomic<float> g_fakeYaw{0.f};    // lab: head turned by this many degrees (camera only)
 static std::atomic<bool> g_eyeDump{false}, g_effDump{false};
@@ -248,6 +250,7 @@ static void HeadCamera(uint8_t* c, int e, const wxr::Views& v) {
     float dist = std::sqrt(F[0] * F[0] + F[1] * F[1] + F[2] * F[2]);
     if (dist < 1e-3f) return;
     for (auto& x : F) x /= dist;
+    if (e == 0) g_camPitch = std::asin(std::fmax(-1.f, std::fmin(1.f, F[1])));
     if (g_decoupled) {  // decoupled pitch (Phase 2): the game camera's tilt is dropped, the world stays level (y is up)
         float h = std::sqrt(F[0] * F[0] + F[2] * F[2]);
         if (h > 1e-3f) { F[0] /= h; F[1] = 0; F[2] /= h; U[0] = 0; U[1] = 1; U[2] = 0; }
@@ -1012,7 +1015,10 @@ static void EffEyeCamera(const uint8_t* rec) {
             uint8_t* arr = *(uint8_t**)(list + 0x50);
             int idx = *(int*)(list + 0x4c), ring = *(int*)(list + 0x40);
             if (!arr || idx < 0 || idx >= ring || ring > 64) continue;
-            memcpy(arr + (size_t)idx * 0x2a0 + 0xf0, rec + 0x10, 0x150);
+            uint8_t* dst = arr + (size_t)idx * 0x2a0 + 0xf0;
+            MEMORY_BASIC_INFORMATION mbi;  // a list can point at read-only defaults while a level loads (RigB 2026-11-26)
+            if (!VirtualQuery(dst, &mbi, sizeof mbi) || mbi.State != MEM_COMMIT || !(mbi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE))) continue;
+            memcpy(dst, rec + 0x10, 0x150);
             c_effCamWrites++;
         } __except (EXCEPTION_EXECUTE_HANDLER) {}
     }
@@ -1307,6 +1313,7 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
         if (g_optVsync && *g_optVsync != 1) { *g_optVsync = 1; Log("GAMESET the game's VSync was on: turned off, the headset paces the game"); }
         ApplyEyeSize(app);
         g_decoupled = g_set.decoupled != 0; g_worldScale = g_set.worldScale;
+        wxr::SetHudPitch(g_decoupled && g_set.hudAim ? g_camPitch.load() : 0.f);
         { wxr::HudPlacement hp; hp.mode = g_set.hudMode; hp.size = g_set.hudSize; hp.across = g_set.hudAcross; hp.height = g_set.hudHeight; hp.distance = g_set.hudDistance; wxr::SetHud(hp); }
         if (float fy = g_fakeYaw.load()) {  // lab: as if the head turned left by fy degrees about the point between the eyes
             float h = fy * 0.0087266f, q[4] = {0, std::sin(h), 0, std::cos(h)};

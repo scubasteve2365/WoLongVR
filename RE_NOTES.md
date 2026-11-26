@@ -258,3 +258,8 @@ Steve 2026-11-26: rates up to 120 Hz only. Null driver set with tools\nullhz.py 
 - Decoupled pitch row (default On per Steve), live: the eye cameras use the game camera's yaw only, world up (y). RigB with the camera pitched up: source target 251 units above the eye, left eye camera level (up 0,1,0); with Off the eye follows the pitch.
 - Cost: none of the three adds per-frame work beyond a few multiplies in HeadCamera; pair time unchanged (13.89 ms).
 - Open from Steve: in HUD Follows-head mode, bow arrows do not follow the reticle (the reticle sits at the HUD centre, the arrow follows the game camera). Decoupled pitch adds the same mismatch for pitch when aiming up or down.
+
+## 2026-11-26 (RigB): build 16, navigation sound and HUD follows aim
+- Navigation sound: generated tones (no game audio) through PlaySound from memory, asynchronous: move, change, tab, open, close; menu row "Navigation sound" 0 (Off) to 100%, default 40%. Menu open, moves, close on RigB: no errors. Not heard (RigB has no listener): not verified by ear.
+- HUD follows aim (HUD tab, default On): with Fixed HUD and Decoupled pitch the HUD panel is tilted by the game camera's pitch (asin of its forward y), so the panel centre (bow reticle) stays on the aim line. RigB Steady headset window: HUD moved up with the camera pitched up (`evidence\WoLongVR\2026-11-26\aim_cmp.jpg`). In Follows-head mode the reticle cannot match the aim (explained in the row).
+- Effect camera writes now skip entries that are not writable (8 caught access violations at 52 s while a level loaded on RigB with build 15).

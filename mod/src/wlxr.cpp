@@ -433,6 +433,10 @@ static void Corners(const float* rect, const float* size, const XrPosef& eye, co
 static std::mutex g_hudMx;
 static HudPlacement g_hud;
 void SetHud(const HudPlacement& h) { std::lock_guard<std::mutex> lk(g_hudMx); g_hud = h; }
+// Fixed HUD tilted by the game camera's pitch when the view is decoupled from it, so the panel centre (the bow
+// reticle) stays on the camera's aim line (Steve 2026-11-26: arrows did not follow the reticle).
+static std::atomic<float> g_hudPitch{0.f};
+void SetHudPitch(float radians) { g_hudPitch = radians; }
 static void HudRect(const float* headPose /*xyz, xyzw*/, float aspect, float out[7], float size[2]) {
     HudPlacement h; { std::lock_guard<std::mutex> lk(g_hudMx); h = g_hud; }
     size[0] = 1.2f * h.size; size[1] = size[0] / (aspect > 0.1f ? aspect : 1.0f);
@@ -441,9 +445,11 @@ static void HudRect(const float* headPose /*xyz, xyzw*/, float aspect, float out
         out[0] = headPose[0] + at.x; out[1] = headPose[1] + at.y; out[2] = headPose[2] + at.z;
         memcpy(out + 3, headPose + 3, 16);
     } else {
-        V3 at = Rotate(g_viewTurn, {h.across, h.height, -h.distance});
+        float a = g_hudPitch.load() * 0.5f, px[4] = {sinf(a), 0, 0, cosf(a)}, q[4];
+        QMul(g_viewTurn, px, q);
+        V3 at = Rotate(q, {h.across, h.height, -h.distance});
         out[0] = g_viewPoint[0] + at.x; out[1] = g_viewPoint[1] + at.y; out[2] = g_viewPoint[2] + at.z;
-        memcpy(out + 3, g_viewTurn, 16);
+        memcpy(out + 3, q, 16);
     }
 }
 
