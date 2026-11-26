@@ -48,7 +48,7 @@ One feature per build, each behind a setting, measured on and off on RigB at the
 | World scale | Applies | Third person |
 | Decoupled pitch | Applies, default **On** (Steve 2026-11-26) | |
 | HUD per element | **Skipped for now (Steve 2026-11-26)** | HUD fine as is |
-| Bow aiming with HUD Follows head | Bug (Steve 2026-11-26) | Arrows do not follow the reticle in Follows-head mode: the reticle moves with the head, arrows follow the game camera |
+| Bow aiming | Fixed HUD: done (build 16, HUD follows aim). Follows head: **head aiming** (Steve 2026-11-26), eleventh Fable pass asked for the camera aim angles and an aiming flag | Steve: Fixed = reticle where the arrow goes; Follows head = head aiming |
 | Camera shake off | Applies | Game option, if it has one |
 | Video cutscenes on a panel | Applies | |
 | Works next to WoLongFix and ReShade | Applies | Proxy chain-loading |
