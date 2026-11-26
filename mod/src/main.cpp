@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 16";
+static const char* kVersion = "build 17";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -183,7 +183,16 @@ static wxr::Views g_drawViews;
 static int g_lensFields = 1;                 // ini LensFields
 static std::atomic<bool> g_decoupled{true};  // menu: Decoupled pitch (Steve 2026-11-26: default On)
 static std::atomic<float> g_worldScale{1.f}; // menu: World scale
-static std::atomic<float> g_camPitch{0.f};   // game camera pitch, radians (up positive), from the last eye camera
+static std::atomic<float> g_camPitch{0.f};
+// Head aiming (Steve 2026-11-26: HUD Follows head = head aiming). Eleventh pass: the aim camera mode keeps yaw at +0x168
+// and pitch at +0x16c (radians); its input step (AIM_INPUT.call) runs once per tick while aiming. Before it, the mod adds
+// the head's yaw and pitch change since the last tick, so the camera (and the arrow) follows the head. The view takes
+// the same yaw back out (g_aimComp), so the world does not turn twice.
+static std::atomic<bool> g_headAimOn{false};      // HUD Follows head
+static std::atomic<int> g_aimTick{-1000};         // last tick the aim input ran
+static std::atomic<float> g_aimComp{0.f}, g_aimCompPitch{0.f};
+static float g_aimYawSign = 1.f, g_aimPitchSign = 1.f;
+static std::atomic<uint64_t> c_aimTicks{0};   // game camera pitch, radians (up positive), from the last eye camera
 static std::atomic<int> g_fromGame{1};       // ini EyeFromGame (lab `fromgame`): eye cameras start from the game's camera
 static std::atomic<float> g_fakeYaw{0.f};    // lab: head turned by this many degrees (camera only)
 static std::atomic<bool> g_eyeDump{false}, g_effDump{false};
@@ -251,6 +260,10 @@ static void HeadCamera(uint8_t* c, int e, const wxr::Views& v) {
     if (dist < 1e-3f) return;
     for (auto& x : F) x /= dist;
     if (e == 0) g_camPitch = std::asin(std::fmax(-1.f, std::fmin(1.f, F[1])));
+    if (float a = g_aimComp.load()) {  // head aiming: the camera turned with the head; take that turn back out of the view
+        float ca = std::cos(-a), sa = std::sin(-a), nx = F[0] * ca + F[2] * sa, nz = -F[0] * sa + F[2] * ca;
+        F[0] = nx; F[2] = nz;
+    }
     if (g_decoupled) {  // decoupled pitch (Phase 2): the game camera's tilt is dropped, the world stays level (y is up)
         float h = std::sqrt(F[0] * F[0] + F[2] * F[2]);
         if (h > 1e-3f) { F[0] /= h; F[1] = 0; F[2] /= h; U[0] = 0; U[1] = 1; U[2] = 0; }
@@ -1081,6 +1094,35 @@ static void FogSwapBack() {
     std::swap(*(void**)(obj + 0x60), *(void**)(obj + 0x68));
     c_fogSwapped++;
 }
+static void HeadYawPitch(const wxr::Views& v, float* yaw, float* pitch) {
+    const float* q = v.rot[0];  // recentered head orientation (left eye; both turn together)
+    float x = 0, y = 0, z = -1, tx = 2 * (q[1] * z - q[2] * y), ty = 2 * (q[2] * x - q[0] * z), tz = 2 * (q[0] * y - q[1] * x);
+    float fx = x + q[3] * tx + (q[1] * tz - q[2] * ty), fy = y + q[3] * ty + (q[2] * tx - q[0] * tz), fz = z + q[3] * tz + (q[0] * ty - q[1] * tx);
+    *yaw = std::atan2(-fx, -fz);  // left positive
+    *pitch = std::asin(std::fmax(-1.f, std::fmin(1.f, fy)));
+}
+static Gen6Fn o_aimInput;
+static uint64_t __fastcall H_aimInput(void* mode, void* b, void* c, void* d, void* e, void* f) {
+    static float lastYaw = 0, lastPitch = 0, comp = 0;
+    int tick = (int)g_frame.load();
+    bool fresh = tick - g_aimTick.load() > 3;  // first tick of an aim: the game blends to its own targets, no offset
+    g_aimTick = tick;
+    if (g_headAimOn && g_vrOn && mode) {
+        float yaw, pitch; HeadYawPitch(g_pairViews, &yaw, &pitch);
+        if (fresh) comp = 0;
+        else {
+            float dy = yaw - lastYaw, dp = pitch - lastPitch;
+            if (dy > 3.14159f) dy -= 6.28318f; if (dy < -3.14159f) dy += 6.28318f;
+            *(float*)((uint8_t*)mode + 0x168) += g_aimYawSign * dy;
+            *(float*)((uint8_t*)mode + 0x16c) += g_aimPitchSign * dp;
+            comp += dy;
+        }
+        lastYaw = yaw; lastPitch = pitch;
+        g_aimComp = comp;
+        c_aimTicks++;
+    } else g_aimComp = 0;
+    return o_aimInput(mode, b, c, d, e, f);
+}
 // CPU timing (build 7 probe): wall time of each eye's RENDER_EXEC on the window thread, of the game's present function
 // and of IDXGISwapChain::Present, to tell a CPU-bound pair from a GPU-bound one (Steve's 60 pairs did not move with DLSS).
 static std::atomic<uint64_t> t_pairGap{0}, n_pairGap{0}, t_outside{0};
@@ -1313,6 +1355,8 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
         if (g_optVsync && *g_optVsync != 1) { *g_optVsync = 1; Log("GAMESET the game's VSync was on: turned off, the headset paces the game"); }
         ApplyEyeSize(app);
         g_decoupled = g_set.decoupled != 0; g_worldScale = g_set.worldScale;
+        g_headAimOn = g_set.hudMode == 1;
+        if ((int)g_frame.load() - g_aimTick.load() > 3) g_aimComp = 0;
         wxr::SetHudPitch(g_decoupled && g_set.hudAim ? g_camPitch.load() : 0.f);
         { wxr::HudPlacement hp; hp.mode = g_set.hudMode; hp.size = g_set.hudSize; hp.across = g_set.hudAcross; hp.height = g_set.hudHeight; hp.distance = g_set.hudDistance; wxr::SetHud(hp); }
         if (float fy = g_fakeYaw.load()) {  // lab: as if the head turned left by fy degrees about the point between the eyes
@@ -1504,6 +1548,7 @@ static void __fastcall StatsMaybe() {
         (unsigned long long)c_uiCallbacks.exchange(0), (unsigned long long)c_uiCallbackFail.exchange(0));
     { uint64_t n = c_lagN.exchange(0), sum = c_lagSum.exchange(0), mx = c_lagMax.exchange(0);
       HistLog();
+      Log("HEADAIM %s | aim ticks %llu | view turned back %.1f deg", g_headAimOn ? "on (HUD Follows head)" : "off", (unsigned long long)c_aimTicks.exchange(0), g_aimComp.load() * 57.2958f);
       Log("FIX8 bits %d | shadow fits %llu, inside a pair %llu | effect camera writes %llu (lists %d) | effect list begins %llu, inside a pair %llu, lock timeouts %llu | exposure write-backs skipped (left eye) %llu | fog swapped back %llu | hair steps zeroed (right eye) %llu",
           g_fix8, (unsigned long long)c_shadowFit.exchange(0), (unsigned long long)c_shadowFitInPair.exchange(0), (unsigned long long)c_effCamWrites.exchange(0), g_effListN.load(), (unsigned long long)c_effBegin.exchange(0), (unsigned long long)c_effBeginInPair.exchange(0), (unsigned long long)c_effLockTimeout.exchange(0),
           (unsigned long long)c_expoSkipped.exchange(0), (unsigned long long)c_fogSwapped.exchange(0), (unsigned long long)c_hairZeroed.exchange(0));
@@ -1622,6 +1667,7 @@ static void Command(const std::string& line) {
     else if (c == "freepresent") g_freePresent = (int)a;
     else if (c == "gpucull") g_gpuCull = (int)a;
     else if (c == "fix8") g_fix8 = (int)a;
+    else if (c == "aimsign") { g_aimYawSign = a; g_aimPitchSign = b; }
     else if (c == "snap") menu::g_snapAt = GetTickCount64();
     else if (c == "void") wxr::SetVoidMode((int)a);
     else if (c == "yawlog") g_yawLog = (int)a;
@@ -1850,6 +1896,9 @@ static void InitThread() {
     g_hist = Ini(L"Hist", 15);
     g_gpuCull = Ini(L"GpuCull", 0);
     g_fix8 = Ini(L"Fix8", 63);
+    g_aimYawSign = Ini(L"HeadAimYawSign", 1) >= 0 ? 1.f : -1.f; g_aimPitchSign = Ini(L"HeadAimPitchSign", 1) >= 0 ? 1.f : -1.f;
+    { uint8_t* ai = Need("AIM_INPUT.call", "48 8B D7 48 8B CB E8 ?? ?? ?? ?? 48 8B CB E8 ?? ?? ?? ?? 4C 8D 43 10", 0, 6);
+      if (ai) HookCall("AIM_INPUT", ai, (void*)H_aimInput, (void**)&o_aimInput); }
     { uint8_t* sf = Need("SHADOW_FIT.call", "48 8B 8C C1 ?? ?? ?? ?? 89 54 24 20 48 8B D6 E8", 0, 15);
       if (sf) HookCall("SHADOW_FIT", sf, (void*)H_shadowFit, (void**)&o_shadowFit); else g_fix8 &= ~32; }
     { uint8_t* b1 = Need("EFFLIST_BEGIN.call1", "48 8B 4D 80 4C 8B C6 48 8B 44 24 60 48 05 ?? ?? ?? ?? 4C 89 6C 24 20 48 85 C9 4C 8D 89 ?? ?? ?? ?? 48 8B CF 4C 0F 44 C8 E8", 0, 40);
