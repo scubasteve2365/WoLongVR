@@ -240,3 +240,13 @@ Steve (build 13): fires and torches good; gate passed. Left: shadows change whil
 - Tenth pass (HOOK_MAP "Tenth pass", 50a8a2e): shadow cascades fitted once per tick on the update side (exe+1bbc960 per camera slot) into one shared mapper read at draw time: a refit between the two draws gives the eyes different shadows. Build 14: SHADOW_FIT.call (exe+19fc878) under the pair lock (Fix8 bit 32). RigB (not GPU-bound even at 4200x3652 bilinear): 2160 fits per 5 s, 0 inside a pair, so not reproducible here; no timeouts, pair time 13.89 ms.
 - Clouds: one shared VC reprojection history (Bayer + reprojection), stepping not found. Game option volumetric_cloud OFF keeps a painted sky that looks fine (`cl_cmp.jpg`: LOW left, OFF right). Build 14 sets volumetric_cloud OFF in graphics_option.json every launch (ini CloudsOff, default 1).
 - Stereo vertical 0.024 px, no crash.
+
+## 2026-11-26 (RigB): Phase 2, game speed at every rate
+Steve 2026-11-26: rates up to 120 Hz only. Null driver set with tools\nullhz.py (SteamVR restarted each time), 1596x1388 eyes, in the world, 4 x 5 s windows each:
+| Rate | Settings | Game s per real s | Ticks per 5 s |
+|---|---|---|---|
+| 90 | mod's | 0.9996 to 1.0004 | 450 |
+| 120 | mod's | 0.9996 to 1.0005 | 600 |
+| 120 | game's VSync on, fps 60 at start (fresh launch) | 0.9999 to 1.0000 | 600 (GAMESET: the game's VSync was on: turned off) |
+| 72 | same game defaults | 0.9996 to 1.0004 | 360 |
+72 with the mod's settings passed in Phase 1. All within 0.98 to 1.02.
