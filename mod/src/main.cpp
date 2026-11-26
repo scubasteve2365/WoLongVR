@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 20";
+static const char* kVersion = "build 21";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -181,7 +181,7 @@ static int g_mode = 1;
 static int g_drawEye = -1;                        // window thread: the eye RENDER_EXEC is drawing now
 static wxr::Views g_drawViews;
 static int g_lensFields = 1;                 // ini LensFields
-static std::atomic<int> g_followGpu{1};       // ini FollowGpu: tick rate follows the pair rate the GPU reaches
+static std::atomic<int> g_followGpu{0};       // ini FollowGpu: tick rate follows the pair rate the GPU reaches
 static std::atomic<bool> g_decoupled{true};  // menu: Decoupled pitch (Steve 2026-11-26: default On)
 static std::atomic<float> g_worldScale{1.f}; // menu: World scale
 static std::atomic<float> g_camPitch{0.f};
@@ -1127,6 +1127,55 @@ static uint64_t __fastcall H_aimInput(void* mode, void* b, void* c, void* d, voi
     } else g_aimComp = 0;
     return o_aimInput(mode, b, c, d, e, f);
 }
+// Wait probe (build 21): time the window thread spends blocked in WaitForSingleObject(Ex) / SleepConditionVariable /
+// Sleep, per pair, with the caller's return address of the longest waits, to find what holds a pair at about 19.6 ms
+// when the two eye draws take about 7.6 ms (Steve's RigA log, build 19).
+using WaitSOFn = DWORD(WINAPI*)(HANDLE, DWORD); using WaitSOExFn = DWORD(WINAPI*)(HANDLE, DWORD, BOOL);
+using WaitMOFn = DWORD(WINAPI*)(DWORD, const HANDLE*, BOOL, DWORD); using SleepExFn = DWORD(WINAPI*)(DWORD, BOOL);
+using SleepCSFn = BOOL(WINAPI*)(PCONDITION_VARIABLE, PCRITICAL_SECTION, DWORD); using SleepSRWFn = BOOL(WINAPI*)(PCONDITION_VARIABLE, PSRWLOCK, DWORD, ULONG);
+static WaitSOFn o_waitSO; static WaitSOExFn o_waitSOEx; static WaitMOFn o_waitMO; static SleepExFn o_sleepEx; static SleepCSFn o_sleepCS; static SleepSRWFn o_sleepSRW;
+static std::atomic<DWORD> g_winTid{0};
+static std::atomic<uint64_t> t_wait{0}, n_wait{0};
+struct WaitSite { std::atomic<uint64_t> ret{0}, t{0}, n{0}; };
+static WaitSite g_waitSites[16];
+static int64_t QpcNow() { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
+static double QpcMs(int64_t d);
+static void WaitAdd(void* ret, int64_t d) {
+    t_wait += (uint64_t)d; n_wait++;
+    uint64_t r = (uint64_t)ret;
+    for (auto& w : g_waitSites) { uint64_t cur = w.ret.load(); if (cur == r || (cur == 0 && w.ret.compare_exchange_strong(cur, r))) { w.t += (uint64_t)d; w.n++; return; } }
+}
+#define WAITWRAP(call) do { if (GetCurrentThreadId() != g_winTid.load()) return call; int64_t q0 = QpcNow(); auto r = call; WaitAdd(_ReturnAddress(), QpcNow() - q0); return r; } while (0)
+static DWORD WINAPI H_waitSO(HANDLE h, DWORD ms) { WAITWRAP(o_waitSO(h, ms)); }
+static DWORD WINAPI H_waitSOEx(HANDLE h, DWORD ms, BOOL a) { WAITWRAP(o_waitSOEx(h, ms, a)); }
+static DWORD WINAPI H_waitMO(DWORD n, const HANDLE* h, BOOL all, DWORD ms) { WAITWRAP(o_waitMO(n, h, all, ms)); }
+static DWORD WINAPI H_sleepEx(DWORD ms, BOOL a) { WAITWRAP(o_sleepEx(ms, a)); }
+static BOOL WINAPI H_sleepCS(PCONDITION_VARIABLE c, PCRITICAL_SECTION cs, DWORD ms) { WAITWRAP(o_sleepCS(c, cs, ms)); }
+static BOOL WINAPI H_sleepSRW(PCONDITION_VARIABLE c, PSRWLOCK l, DWORD ms, ULONG f) { WAITWRAP(o_sleepSRW(c, l, ms, f)); }
+static void HookWaits() {
+    HMODULE k = GetModuleHandleW(L"kernelbase.dll");
+    struct { const char* n; void* d; void** o; } hs[] = {{"WaitForSingleObject", (void*)H_waitSO, (void**)&o_waitSO}, {"WaitForSingleObjectEx", (void*)H_waitSOEx, (void**)&o_waitSOEx},
+        {"WaitForMultipleObjects", (void*)H_waitMO, (void**)&o_waitMO}, {"SleepEx", (void*)H_sleepEx, (void**)&o_sleepEx},
+        {"SleepConditionVariableCS", (void*)H_sleepCS, (void**)&o_sleepCS}, {"SleepConditionVariableSRW", (void*)H_sleepSRW, (void**)&o_sleepSRW}};
+    for (auto& h : hs) { void* t = (void*)GetProcAddress(k, h.n); MH_STATUS st = t ? MH_CreateHook(t, h.d, h.o) : MH_ERROR_FUNCTION_NOT_FOUND; if (st == MH_OK) st = MH_EnableHook(t); Log("HOOKED %s %s (wait probe)", h.n, MH_StatusToString(st)); }
+}
+static void WaitLog(double pairs) {
+    uint64_t n = n_wait.exchange(0), t = t_wait.exchange(0);
+    if (!pairs) return;
+    char b[700]; int at = snprintf(b, sizeof b, "WAITS window thread blocked %.2f ms a pair in %.1f waits | by caller:", QpcMs((int64_t)(t / pairs)), n / pairs);
+    for (auto& w : g_waitSites) {
+        uint64_t r = w.ret.exchange(0), tt = w.t.exchange(0), nn = w.n.exchange(0);
+        if (!r || !tt) continue;
+        HMODULE m = nullptr; char name[64] = "?";
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)r, &m) && m) {
+            char full[MAX_PATH]; GetModuleFileNameA(m, full, MAX_PATH); const char* sl = strrchr(full, '\\'); strncpy_s(name, sl ? sl + 1 : full, _TRUNCATE);
+        }
+        at += snprintf(b + at, sizeof b - at, " %s+%llx %.2f ms x%.1f", name, (unsigned long long)(r - (uint64_t)m), QpcMs((int64_t)(tt / pairs)), nn / pairs);
+        if (at > 600) break;
+    }
+    if (g_presentDev) at += snprintf(b + at, sizeof b - at, " | device frame contexts %u, current %u", *(uint32_t*)(g_presentDev + 0x28c0), *(uint32_t*)(g_presentDev + 0x2c28));
+    Log("%s", b);
+}
 // CPU timing (build 7 probe): wall time of each eye's RENDER_EXEC on the window thread, of the game's present function
 // and of IDXGISwapChain::Present, to tell a CPU-bound pair from a GPU-bound one (Steve's 60 pairs did not move with DLSS).
 static std::atomic<uint64_t> t_pairGap{0}, n_pairGap{0}, t_outside{0};
@@ -1192,6 +1241,7 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
     }
     HistHookStreamline();
     c_histPairs++;
+    g_winTid = GetCurrentThreadId();
     bool effHeld = false;
     if (g_fix8 & 1) {
         for (int k = 0; k < 20 && g_effWaiting > 0; k++) Sleep(0);  // let a waiting list build go first
@@ -1580,6 +1630,7 @@ static void __fastcall StatsMaybe() {
       { auto avg = [](std::atomic<uint64_t>& t, std::atomic<uint64_t>& n) { uint64_t nn = n.exchange(0), tt = t.exchange(0); return nn ? QpcMs((int64_t)(tt / nn)) : 0.0; };
         double mx0 = QpcMs((int64_t)t_execMax[0].exchange(0)), mx1 = QpcMs((int64_t)t_execMax[1].exchange(0));
         double e0 = avg(t_exec[0], n_exec[0]), e1 = avg(t_exec[1], n_exec[1]), pr = avg(t_present, n_present), dx = avg(t_dxgi, n_dxgi);
+        { uint64_t n = n_pairGap.load(); WaitLog((double)n); }
         { uint64_t n = n_pairGap.exchange(0), g = t_pairGap.exchange(0), o = t_outside.exchange(0);
           if (n) Log("CPU pair to pair %.2f ms, of it outside the two eye draws %.2f ms", QpcMs((int64_t)(g / n)), QpcMs((int64_t)(o / n))); }
         Log("CPU window thread per draw: left exec %.2f ms (max %.2f), right exec %.2f ms (max %.2f) | game present %.2f ms, of it DXGI Present %.2f ms | left eye Presents kept off the desktop %llu", e0, mx0, e1, mx1, pr, dx, (unsigned long long)c_presentSkipped.exchange(0)); }
@@ -1918,7 +1969,8 @@ static void InitThread() {
     g_hist = Ini(L"Hist", 15);
     g_gpuCull = Ini(L"GpuCull", 0);
     g_fix8 = Ini(L"Fix8", 30);
-    g_followGpu = Ini(L"FollowGpu", 1);
+    if (Ini(L"WaitProbe", 0)) HookWaits();  // lab probe, off for players
+    g_followGpu = Ini(L"FollowGpu", 0);  // Steve 2026-11-26: never drop the game's rate; off
     g_aimYawSign = Ini(L"HeadAimYawSign", 1) >= 0 ? 1.f : -1.f; g_aimPitchSign = Ini(L"HeadAimPitchSign", 1) >= 0 ? 1.f : -1.f;
     { uint8_t* ai = Need("AIM_INPUT.call", "48 8B D7 48 8B CB E8 ?? ?? ?? ?? 48 8B CB E8 ?? ?? ?? ?? 4C 8D 43 10", 0, 6);
       if (ai) HookCall("AIM_INPUT", ai, (void*)H_aimInput, (void**)&o_aimInput); }

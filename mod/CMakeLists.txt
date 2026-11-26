@@ -24,3 +24,4 @@ add_custom_command(TARGET xinput1_4 POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:xinput1_4> ${CMAKE_CURRENT_SOURCE_DIR}/../build/xinput1_4.dll
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${OPENXR_DIR}/x64/bin/openxr_loader.dll ${CMAKE_CURRENT_SOURCE_DIR}/../build/openxr_loader.dll
   COMMAND ${CMAKE_COMMAND} -E copy_if_different C:/VRLab/bin/fonts/ebgaramond/EBGaramond.ttf ${CMAKE_CURRENT_SOURCE_DIR}/../build/fonts/EBGaramond.ttf)
+target_link_options(xinput1_4 PRIVATE "/MAP")
