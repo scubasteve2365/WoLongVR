@@ -1058,6 +1058,48 @@ So today: left reads what the last right eye wrote, right reads what this left e
 
 Render node Execute functions found on the way (node classes have no RTTI; each was found from its type info's creator, slot 19): old effect exe+1c4c390, post effect apply exe+1c73dc0, volumetric fog exe+19953f0, sky ambient exe+19a4ca0, light pass exe+1c55620, view exe+1c4f340, reflection (RLR) exe+1c63c50, merge RLR exe+1c66020 and exe+1c67740, fluid exe+19a5a90, grass displacement exe+1990d70, tree wind exe+1991140, compute skinning exe+1996fd0, simulation mesh update exe+1997030.
 
+## Ninth pass (2026-11-26): which camera the effect draw uses
+
+Static reading only, same analysis copy. Asked by the build thread after build 12: flames show no left/right shift (`evidence\WoLongVR\2026-11-26\fc0.jpg`).
+
+**Answer: the effect draw uses the camera stored in the display list entry at build time (entry +0xf0), not the frame camera record.** Proven statically for the path `COldEffectRenderNode` exe+1c4c390 to exe+1bf5b00 to exe+15c31b0, and so also for the low-resolution paths, which call exe+1bf5b00 too.
+
+- The list draw exe+15c31b0 and its two helpers (exe+15bc6f0, exe+15c3500) take an optional camera argument and fall back to entry +0xf0 when it is null. The call from exe+1bf5b00 (`EFFLIST_DRAW.call`) passes null. The other callers of exe+15c31b0 (exe+1bf7510, exe+15ab200) were not checked.
+- Begin (exe+15c2830) fills entry +0xf0 with 0x150 bytes from the camera it is given by the build (exe+1bc5330). With the mod that is the head centre camera, so both eyes get it.
+- The vertices are world space quads made on the update side. Only the camera in the entry places them on screen.
+
+**Layout of entry +0xf0: a camera body, 0x150 bytes, the same as frame camera record +0x10 to +0x160.**
+
+| Entry offset | Record offset | What |
+|---|---|---|
+| +0xf0, +0x100, +0x110 | +0x10, +0x20, +0x30 | eye, target, up |
+| +0x120 | +0x40 | view as built |
+| +0x160 | +0x80 | view used |
+| +0x1a0 | +0xc0 | projection |
+| +0x1e0 | +0x100 | world to clip |
+| +0x220, +0x224, +0x228, +0x22c | +0x140 to +0x14c | near, far, FOV, aspect |
+| +0x230 and up | +0x150 and up | roll, orthographic size, flags |
+
+Entry +0x240 (0x60 bytes) is a second block copied at begin (from record +0x150 or +0x2650). Not read. Leave it.
+
+**Two users of that block in the draw, and they read different fields:**
+1. exe+15c3500 copies it into a local camera with exe+1607530, which then runs `CAM_UPDATE(local, 1, 1)`: view rebuilt from **eye, target, up** and a **symmetric** projection rebuilt from **near, far, FOV, aspect**. It also derives depth constants from near, far, FOV, aspect.
+2. The shader setup calls (exe+15bc7e7, exe+15c392b) get the pointer to the raw block. Which fields they read was not traced. If they read the matrices, an off-centre eye lens works. If everything goes through the rebuilt local camera, effects can only have a symmetric lens.
+
+**What to write per eye.** Before each eye's `RENDER_EXEC`, copy that eye's record +0x10 to +0x160 (0x150 bytes, as the mod wrote it for the eye, clean projection) over entry +0xf0, for every effect list of the tick. That sets eye, target, up, the matrices and the lens fields together, so both users agree. Do it while the eighth pass lock is held, so the entry can't be rebuilt in between. No restore is needed: begin rewrites it every tick.
+
+Check after: the flame must shift between the eyes like the pole next to it. If it shifts but sits a little off toward the edge of the picture, the symmetric lens (user 1) is what places it: send that back.
+
+**Path from the record to the list (why the probe read garbage).** The record does not hold the list. It holds a pointer to a small holder, and the holder's first field is the list:
+
+- holder = `[record + 0x2728 + pass x 8]` for pass 0 to 3 (other kinds: +0x2788, +0x27e8, +0x2848; pass 4 and up: +0x26f8, +0x2758, +0x27b8, +0x2818). Getter exe+1bf5a60 `(view data, slot, pass, kind)`.
+- **list = `[holder]`**. `[holder + 0x10]` is another object passed along to the draw.
+- entry = `[list + 0x50] + [list + 0x4c] x 0x2a0`. Ring size `[list + 0x40]`.
+
+Easier for the mod than walking the holders: it already hooks the two begin call sites (`EFFLIST_BEGIN.call1`, `.call2`), where `rcx` is the list. Keep the lists seen since the last pair (two per camera slot per tick) and patch entry `[list + 0x4c]` of each.
+
+No new signatures.
+
 ## Checking the signatures
 
 On RigB:
