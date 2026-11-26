@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 18";
+static const char* kVersion = "build 19";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -181,6 +181,7 @@ static int g_mode = 1;
 static int g_drawEye = -1;                        // window thread: the eye RENDER_EXEC is drawing now
 static wxr::Views g_drawViews;
 static int g_lensFields = 1;                 // ini LensFields
+static std::atomic<int> g_followGpu{1};       // ini FollowGpu: tick rate follows the pair rate the GPU reaches
 static std::atomic<bool> g_decoupled{true};  // menu: Decoupled pitch (Steve 2026-11-26: default On)
 static std::atomic<float> g_worldScale{1.f}; // menu: World scale
 static std::atomic<float> g_camPitch{0.f};
@@ -1350,6 +1351,26 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
         if (maxHz) hz = maxHz;
         if (hz < 30 || hz > 250) hz = 72;
         int want = g_mode == 1 ? hz : hz * 2;
+        // Build 19 (Steve 2026-11-26): when the GPU can't draw a pair every headset frame, the game ticks at the rate the
+        // pairs are actually drawn, with a matching time step, like any game that drops frames: full speed, one tick per
+        // shown pair, no skipped ticks (build 18 kept 72 ticks for 52 pairs: unsettled motion) and no waiting (builds 12
+        // to 17: slow motion). The headset still runs at its rate and reprojects. Ini FollowGpu, lab `followgpu`.
+        if (g_followGpu && g_mode == 1) {
+            static int cur = 0; static ULONGLONG lastChange = 0, upSince = 0;
+            if (!cur) cur = want;
+            float pm = gpu::PairMs();
+            ULONGLONG now = GetTickCount64();
+            if (pm > 1.f && now - lastChange > 500) {
+                int cap = (int)(1000.0 / pm);  // pairs a second the GPU can draw
+                if (cap >= want - 1) cap = want;  // within a frame of the headset rate: hold the full rate (RigB: 13.6 ms at 72)
+                if (cap < 30) cap = 30;
+                if (cap < cur - 1) { cur = cap; lastChange = now; upSince = 0; }
+                else if (cap > cur + 1) { if (!upSince) upSince = now; if (now - upSince > 1000) { cur = std::min(want, cap); lastChange = now; upSince = 0; } }
+                else upSince = 0;
+            }
+            if (cur > want) cur = want;
+            want = cur;
+        }
         if (*(int*)(app + 0x484) != want) {
             Log("RATE game frame rate %d -> %d (%s at %d Hz)", *(int*)(app + 0x484), want, g_mode == 1 ? "one tick per headset frame, drawn once per eye" : "two engine frames per headset frame", hz);
             *(int*)(app + 0x484) = want; *(int*)(app + 0x48c) = want;
@@ -1670,6 +1691,7 @@ static void Command(const std::string& line) {
     else if (c == "freepresent") g_freePresent = (int)a;
     else if (c == "gpucull") g_gpuCull = (int)a;
     else if (c == "fix8") g_fix8 = (int)a;
+    else if (c == "followgpu") g_followGpu = (int)a;
     else if (c == "aimsign") { g_aimYawSign = a; g_aimPitchSign = b; }
     else if (c == "snap") menu::g_snapAt = GetTickCount64();
     else if (c == "void") wxr::SetVoidMode((int)a);
@@ -1899,6 +1921,7 @@ static void InitThread() {
     g_hist = Ini(L"Hist", 15);
     g_gpuCull = Ini(L"GpuCull", 0);
     g_fix8 = Ini(L"Fix8", 30);
+    g_followGpu = Ini(L"FollowGpu", 1);
     g_aimYawSign = Ini(L"HeadAimYawSign", 1) >= 0 ? 1.f : -1.f; g_aimPitchSign = Ini(L"HeadAimPitchSign", 1) >= 0 ? 1.f : -1.f;
     { uint8_t* ai = Need("AIM_INPUT.call", "48 8B D7 48 8B CB E8 ?? ?? ?? ?? 48 8B CB E8 ?? ?? ?? ?? 4C 8D 43 10", 0, 6);
       if (ai) HookCall("AIM_INPUT", ai, (void*)H_aimInput, (void**)&o_aimInput); }

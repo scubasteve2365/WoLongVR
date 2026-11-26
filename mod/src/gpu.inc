@@ -19,6 +19,7 @@ static uint64_t g_freq = 0;
 static bool g_ok = false, g_tried = false;
 static std::mutex g_mx;
 static double g_sum[4], g_max[4]; static uint32_t g_n[4];
+static std::atomic<float> g_ema[4];  // smoothed ms per draw kind, for the adaptive tick rate
 
 static bool Init(ID3D12CommandQueue* q) {
     g_tried = true;
@@ -78,12 +79,14 @@ static void End(ID3D12CommandQueue* q, int kind) {
             int k = g_kind[g_readAt];
             std::lock_guard<std::mutex> lk(g_mx);
             g_sum[k] += ms; g_n[k]++; if (ms > g_max[k]) g_max[k] = ms;
+            float e = g_ema[k].load(); g_ema[k] = e > 0 ? e * 0.95f + (float)ms * 0.05f : (float)ms;
         }
         g_done[g_readAt] = 0;
         g_readAt = (g_readAt + 1) % kSlots;
     }
     if (p) { D3D12_RANGE none{0, 0}; g_readback->Unmap(0, &none); }
 }
+static float PairMs() { return g_ema[0].load() + g_ema[1].load(); }
 static void TakeLine(char* out, size_t n) {
     std::lock_guard<std::mutex> lk(g_mx);
     static const char* names[4] = {"left", "right", "hud", "flat"};
