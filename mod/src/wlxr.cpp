@@ -437,6 +437,14 @@ void SetHud(const HudPlacement& h) { std::lock_guard<std::mutex> lk(g_hudMx); g_
 // reticle) stays on the camera's aim line (Steve 2026-11-26: arrows did not follow the reticle).
 static std::atomic<float> g_hudPitch{0.f};
 void SetHudPitch(float radians) { g_hudPitch = radians; }
+// The game lays its UI out at 16:9 and stretches it over the eye target (compass 1.58 times taller than wide in the HUD
+// picture, RigB 2026-11-26), so the panel is shown at 16:9. Lyall's WoLongFix (its "Fix HUD") already lays the HUD out
+// unstretched in a 16:9 band of the target: with it loaded the panel keeps the target's own shape (RigB 2026-11-26).
+static float HudAspect() {
+    static int fix = -1;
+    if (fix < 0) { fix = GetModuleHandleW(L"WoLongFix.asi") ? 1 : 0; Log("XR HUD panel shape: %s", fix ? "WoLongFix found, the eye picture's own shape" : "16:9"); }
+    return fix ? g_ringW / (float)g_ringH : 16.f / 9.f;
+}
 static void HudRect(const float* headPose /*xyz, xyzw*/, float aspect, float out[7], float size[2]) {
     HudPlacement h; { std::lock_guard<std::mutex> lk(g_hudMx); h = g_hud; }
     size[0] = 1.2f * h.size; size[1] = size[0] / (aspect > 0.1f ? aspect : 1.0f);
@@ -522,7 +530,7 @@ static bool HudQuad(XrCompositionLayerQuad& q, const XrView* views) {
                          (views[0].pose.position.z + views[1].pose.position.z) * 0.5f, views[0].pose.orientation.x, views[0].pose.orientation.y,
                          views[0].pose.orientation.z, views[0].pose.orientation.w};
     float rect[7], size[2];
-    HudRect(headPose, 16.f / 9.f, rect, size);  // the game lays its UI out at 16:9 and stretches it over the eye target (compass 1.58 times taller than wide in the HUD picture, RigB 2026-11-26): shown at 16:9 it is round again
+    HudRect(headPose, HudAspect(), rect, size);
     q = {XR_TYPE_COMPOSITION_LAYER_QUAD};
     q.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;  // premultiplied
     q.space = g_space; q.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
@@ -884,7 +892,7 @@ static bool CopyEye(int e, XrCompositionLayerProjectionView& out) {
             float headPose[7] = {(v.pose[0][0] + v.pose[1][0]) * 0.5f, (v.pose[0][1] + v.pose[1][1]) * 0.5f, (v.pose[0][2] + v.pose[1][2]) * 0.5f,
                                  v.pose[0][3], v.pose[0][4], v.pose[0][5], v.pose[0][6]};
             float rect[7], size[2];
-            HudRect(headPose, 16.f / 9.f, rect, size);  // the game lays its UI out at 16:9 and stretches it over the eye target (compass 1.58 times taller than wide in the HUD picture, RigB 2026-11-26): shown at 16:9 it is round again
+            HudRect(headPose, HudAspect(), rect, size);
             Corners(rect, size, pose, fov, corners);
             g_ctx->OMSetBlendState(g_alphaBlend, nullptr, 0xffffffff);
             HudDraw(corners);

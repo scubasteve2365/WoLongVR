@@ -302,3 +302,9 @@ Recorded from System on the title (`evidence\WoLongVR\2026-11-26\cam2.jpg`, `cam
 - Game Settings page 2: Show HUD "Hide when appropriate" (the idle hide; "Always show" for VR, Steve OK'd 2026-11-20).
 - Control Settings: Aim Ranged Weapon = L2/LT.
 - These live in the game's binary save, not graphics_option.json, so the mod does not write them; they go in the README as settings to change in the game (Phase 2 "Camera shake off: through the game's own option").
+
+## 2026-11-26 (RigB): build 22, next to WoLongFix
+Steve OK'd the test. Lyall's WoLongFix 0.0.2 (MIT, Codeberg; dinput8.dll Ultimate ASI Loader + WoLongFix.asi + ini, defaults) installed in RigB's game folder for one test, then removed.
+- With WoLongFix: no crash, all hooks found once, eye size as the mod sets (3628x3154), 72 pairs, stereo vertical 0.002 px, eyes clean. WoLongFix's own log: custom resolution and HUD fix active (fHUDHeight 2040.75, fHUDHeightOffset 556.6).
+- Its "Fix HUD" lays the HUD out unstretched in a 16:9 band of the eye target (compass round in the HUD picture, `evidence\WoLongVR\2026-11-26\wlf_hud.jpg`), so the mod's 16:9 panel would squash it. Build 22: with WoLongFix.asi loaded the HUD panel keeps the target's own shape (log `XR HUD panel shape`); without it 16:9. Both paths checked.
+- ReShade: not tested.
