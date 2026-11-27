@@ -128,7 +128,11 @@ static void Build() {
 }
 
 static void ValueText(const std::string& l, char* out, size_t n) {
-    if (l == "Resolution") sprintf_s(out, n, "%d%%", (int)lroundf(g_set.resolution * 100));
+    if (l == "Resolution") {
+        int nw, nh; NextEyeSize(&nw, &nh);
+        bool pending = g_eyeNowW > 0 && nw > 0 && (nw != g_eyeNowW || nh != g_eyeNowH);
+        sprintf_s(out, n, pending ? "%d%% (restart the game to apply)" : "%d%%", (int)lroundf(g_set.resolution * 100));
+    }
     else if (l == "DLSS") sprintf_s(out, n, "%s (next launch)", kDlssNames[g_set.dlss]);
     else if (l == "World scale") sprintf_s(out, n, "%d%%", (int)lroundf(g_set.worldScale * 100));
     else if (l == "Navigation sound") { if (g_set.navVolume) sprintf_s(out, n, "%d%%", g_set.navVolume); else sprintf_s(out, n, "Off"); }
