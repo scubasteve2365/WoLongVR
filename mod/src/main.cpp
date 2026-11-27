@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 22";
+static const char* kVersion = "build 23";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -526,6 +526,24 @@ static bool WriteEyeEntry(int w, int h) {
 }
 static uint64_t __fastcall H_idSetter(uint64_t flag) {
     uint64_t r = o_idSetter(flag);
+    // Build 23: the size the headset asks for NOW, not only last run's (Steve lowered SteamVR's resolution, restarted, and
+    // still got the old size for that launch). OpenXR starts on the mod's own thread at about the same time; the game's
+    // start waits here up to 6 s for its answer, then falls back to last run's size.
+    if (g_eyeSizeMode && GetPrivateProfileIntW(L"Probe", L"VR", 1, (g_dir + L"\\WoLongVR.ini").c_str())) {
+        ULONGLONG t0 = GetTickCount64();
+        while (wxr::RecommendedWidth() <= 0 && wxr::GetState() != wxr::Failed && GetTickCount64() - t0 < 6000) Sleep(20);
+        int rw = wxr::RecommendedWidth(), rh = wxr::RecommendedHeight();
+        if (rw > 0) {
+            float res = IniF(L"Resolution", 1.0f);
+            int w = (((int)(rw * res)) + 1) & ~1, h = g_eye169 ? (((w * 9 / 16) + 1) & ~1) : ((((int)(rh * res)) + 1) & ~1);
+            if (w > 8192) w = 8192; if (h > 8192) h = 8192;
+            if (w != g_startW || h != g_startH) Log("RENDERSIZE headset asks %dx%d now (Resolution %d%%): eyes %dx%d this launch (last run %dx%d), waited %llu ms", rw, rh, (int)lroundf(res * 100), w, h, g_startW, g_startH, (unsigned long long)(GetTickCount64() - t0));
+            g_startW = w; g_startH = h;
+            wchar_t b[32]; std::wstring ini = g_dir + L"\\WoLongVR.ini";
+            swprintf_s(b, L"%d", w); WritePrivateProfileStringW(L"Settings", L"EyeW", b, ini.c_str());
+            swprintf_s(b, L"%d", h); WritePrivateProfileStringW(L"Settings", L"EyeH", b, ini.c_str());
+        } else Log("RENDERSIZE headset size not known after %llu ms: last run's size", (unsigned long long)(GetTickCount64() - t0));
+    }
     if (g_eyeSizeMode && g_startW > 0 && WriteEyeEntry(g_startW, g_startH))
         Log("RENDERSIZE the game set its resolution ids: eye size of the last run %dx%d written before the device is made", g_startW, g_startH);
     return r;
@@ -1740,6 +1758,7 @@ static void Command(const std::string& line) {
     else if (c == "gpucull") g_gpuCull = (int)a;
     else if (c == "fix8") g_fix8 = (int)a;
     else if (c == "followgpu") g_followGpu = (int)a;
+    else if (c == "truerate") wxr::SetTrueRate((int)a);
     else if (c == "aimsign") { g_aimYawSign = a; g_aimPitchSign = b; }
     else if (c == "snap") menu::g_snapAt = GetTickCount64();
     else if (c == "void") wxr::SetVoidMode((int)a);
@@ -1970,7 +1989,8 @@ static void InitThread() {
     g_gpuCull = Ini(L"GpuCull", 0);
     g_fix8 = Ini(L"Fix8", 30);
     if (Ini(L"WaitProbe", 0)) HookWaits();  // lab probe, off for players
-    g_followGpu = Ini(L"FollowGpu", 0);  // Steve 2026-11-26: never drop the game's rate; off
+    g_followGpu = Ini(L"FollowGpu", 0);
+    wxr::SetTrueRate(Ini(L"TrueRate", 1));  // Steve 2026-11-26: never drop the game's rate; off
     g_aimYawSign = Ini(L"HeadAimYawSign", 1) >= 0 ? 1.f : -1.f; g_aimPitchSign = Ini(L"HeadAimPitchSign", 1) >= 0 ? 1.f : -1.f;
     { uint8_t* ai = Need("AIM_INPUT.call", "48 8B D7 48 8B CB E8 ?? ?? ?? ?? 48 8B CB E8 ?? ?? ?? ?? 4C 8D 43 10", 0, 6);
       if (ai) HookCall("AIM_INPUT", ai, (void*)H_aimInput, (void**)&o_aimInput); }
@@ -2136,7 +2156,7 @@ BOOL APIENTRY DllMain(HMODULE mod, DWORD reason, LPVOID) {
     g_base = (uint8_t*)GetModuleHandleW(nullptr);
     g_log = _wfsopen((g_dir + L"\\WoLongVR.log").c_str(), L"w", _SH_DENYWR);  // others may read it while the game runs
     AddVectoredExceptionHandler(1, ExHandler);
-    if (GetPrivateProfileIntW(L"Probe", L"VR", 1, (g_dir + L"\WoLongVR.ini").c_str())) VrBaseline();
+    if (GetPrivateProfileIntW(L"Probe", L"VR", 1, (g_dir + L"\\WoLongVR.ini").c_str())) VrBaseline();
     bool ok = ProxyLoad(g_dir);
     Log("WoLongVR %s, exe %ls, real xinput %ls (%s)", kVersion, exe, ProxyRealPath(), ok ? "loaded" : "FAILED");
     CreateThread(nullptr, 0, [](void*) -> DWORD { InitThread(); return 0; }, nullptr, 0, nullptr);

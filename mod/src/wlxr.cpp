@@ -40,6 +40,8 @@ static double Ms() { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.Quad
 
 void Configure(int picture) { g_picture = picture; }
 static std::atomic<int> g_pictureWant{-1};
+static int g_trueRate = 1;
+void SetTrueRate(int on) { g_trueRate = on; }
 void SetPicture(int picture) { g_pictureWant = picture; }  // mod menu, applied on the XR thread at the next frame
 int GetState() { return g_state; }
 const char* RuntimeName() { return g_runtime; }
@@ -657,6 +659,11 @@ void SubmitEye(ID3D12CommandQueue* queue, ID3D12Resource* image, int eye, const 
 }
 
 // ------------------------------------------------------------------------------------------------ XR thread
+static bool HasNewPair() {
+    uint64_t shown = g_shown ? g_shown->seq : 0;
+    for (auto& s : g_slots) if (s.state == Ready && s.seq > shown) return true;
+    return false;
+}
 static Slot* TakeNewest() {
     Slot* newest = nullptr;
     for (auto& s : g_slots) if (s.state == Ready && (!newest || s.seq > newest->seq)) newest = &s;
@@ -945,6 +952,14 @@ static void XrThread() {
         if (g_ringWanted && !g_ringReady && !CreateRing()) { g_state = Failed; Log("XR VR DID NOT START: eye ring could not be made"); break; }
         double t0 = Ms();
         XrFrameState fs{XR_TYPE_FRAME_STATE};
+        // Build 23 (Steve): the runtime must see the game's real frame rate. Once the game is delivering pictures, a frame is
+        // only started when a new pair is ready (up to 100 ms), so a slower game shows as missed frames in SteamVR and
+        // fpsVR and the runtime's own reprojection or motion smoothing fills in, like any other game. The game itself
+        // never waits for this thread. Ini TrueRate.
+        if (g_trueRate && g_ringReady && g_shown) {
+            double tw = Ms();
+            while (!HasNewPair() && Ms() - tw < 100.0) Sleep(1);
+        }
         if (XR_FAILED(p_waitFrame(g_sess, nullptr, &fs))) { Sleep(1); continue; }
         double t1 = Ms();
         static double lastWait = 0, avgInterval = 0;

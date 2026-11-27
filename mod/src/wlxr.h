@@ -29,7 +29,8 @@ struct Views {
 
 void SetLogger(void (*log)(const char* fmt, ...));
 void Configure(int picture /*0 Auto, 1 Steady, 2 Panel*/);
-void SetPicture(int picture);  // live, from the mod menu
+void SetPicture(int picture);
+void SetTrueRate(int on);  // 1: frames reach the runtime only when the game has a new pair  // live, from the mod menu
 void Start();
 int GetState();
 const char* RuntimeName();
