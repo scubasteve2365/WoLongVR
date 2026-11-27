@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 23";
+static const char* kVersion = "build 24";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -804,7 +804,9 @@ static void UiAfterRaw(void** pair, uint64_t eye) {
     if (st != D3D12_RESOURCE_STATE_COPY_DEST) list->ResourceBarrier(1, b);
     if (takeHud) (eye == 0 ? g_hudSaved : g_hudSavedW) = (int)(g_drawNo.load() | 1);
 }
+static std::atomic<DWORD> g_cmdTid{0};
 static void UiCopyRaw(void** pair, uint64_t eye) {
+    g_cmdTid = GetCurrentThreadId();
     auto* list = (ID3D12GraphicsCommandList*)pair[0];
     uint8_t* ctx = (uint8_t*)pair[1];
     int si = *(int*)(ctx + 0x24);
@@ -1036,6 +1038,7 @@ static Gen6Fn o_effBegin, o_effEnd;
 // 2026-11-26: flame fixed on screen while the pole beside it moved 25 px). The lists are remembered at begin and each
 // eye's camera is written into the entry before that eye's draw (Fix8 bit 16).
 static uint8_t* g_effLists[32]; static std::atomic<int> g_effListN{0};
+static uint8_t* g_effArrSeen[32]; static bool g_effArrOk[32];
 static std::atomic<uint64_t> c_effCamWrites{0};
 static void EffRemember(uint8_t* list) {
     int n = g_effListN.load();
@@ -1051,8 +1054,15 @@ static void EffEyeCamera(const uint8_t* rec) {
             int idx = *(int*)(list + 0x4c), ring = *(int*)(list + 0x40);
             if (!arr || idx < 0 || idx >= ring || ring > 64) continue;
             uint8_t* dst = arr + (size_t)idx * 0x2a0 + 0xf0;
-            MEMORY_BASIC_INFORMATION mbi;  // a list can point at read-only defaults while a level loads (RigB 2026-11-26)
-            if (!VirtualQuery(dst, &mbi, sizeof mbi) || mbi.State != MEM_COMMIT || !(mbi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE))) continue;
+            // A list can point at read-only defaults while a level loads (RigB 2026-11-26). The check is cached per entry
+            // array: VirtualQuery for every list and eye cost 5.7 ms a pair on the game's window thread (RigB build 24).
+            if (g_effArrSeen[i] != arr) {
+                MEMORY_BASIC_INFORMATION mbi;
+                g_effArrOk[i] = VirtualQuery(arr, &mbi, sizeof mbi) && mbi.State == MEM_COMMIT && (mbi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) &&
+                                (uint8_t*)mbi.BaseAddress + mbi.RegionSize >= arr + (size_t)ring * 0x2a0;
+                g_effArrSeen[i] = arr;
+            }
+            if (!g_effArrOk[i]) continue;
             memcpy(dst, rec + 0x10, 0x150);
             c_effCamWrites++;
         } __except (EXCEPTION_EXECUTE_HANDLER) {}
@@ -1196,6 +1206,7 @@ static void WaitLog(double pairs) {
 }
 // CPU timing (build 7 probe): wall time of each eye's RENDER_EXEC on the window thread, of the game's present function
 // and of IDXGISwapChain::Present, to tell a CPU-bound pair from a GPU-bound one (Steve's 60 pairs did not move with DLSS).
+static std::atomic<uint64_t> t_hist{0}, t_eff{0};
 static std::atomic<uint64_t> t_pairGap{0}, n_pairGap{0}, t_outside{0};
 static int64_t g_pairStart = 0, g_pairEnd = 0;
 static std::atomic<uint64_t> t_exec[2], t_present{0}, t_dxgi{0}, n_exec[2], n_present{0}, n_dxgi{0}, t_execMax[2];
@@ -1282,8 +1293,11 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
         if (g_fromGame) memcpy(rec + 0x10, gameCam, sizeof gameCam);
         HeadCamera(rec, eye, v);
         alignas(16) uint8_t clean[0x148]; memcpy(clean, rec + 0x10, sizeof clean);
+        int64_t qh = Qpc();
         HistBefore(eye, (uint8_t*)renderer, vd, rec, g_device);
+        int64_t qe = Qpc();
         if (g_fix8 & 16) EffEyeCamera(rec);
+        t_hist += (uint64_t)(qe - qh); t_eff += (uint64_t)(Qpc() - qe);
         if (g_effDump && eye == 0) {  // lab: the effect display lists' entry camera next to the record's camera
             g_effDump = false;
             for (int k = 0; k < 4; k++) {
@@ -1443,6 +1457,15 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
         g_hz = hz;
         if (g_optVsync && *g_optVsync != 1) { *g_optVsync = 1; Log("GAMESET the game's VSync was on: turned off, the headset paces the game"); }
         ApplyEyeSize(app);
+        {   // Build 24: Steve's game window lost focus at launch (input then goes nowhere). Once VR runs, give it focus once.
+            static int tries = 0; static ULONGLONG vrSince = 0;
+            if (!vrSince) vrSince = GetTickCount64();
+            HWND gw = *(HWND*)(app + 0x918);
+            if (gw && tries < 5 && GetTickCount64() - vrSince < 40000 && GetForegroundWindow() != gw) {  // only in the first 40 s: never steal focus later
+                static ULONGLONG next = 0; ULONGLONG now = GetTickCount64();
+                if (now > next) { next = now + 2000; tries++; BOOL ok = SetForegroundWindow(gw); Log("FOCUS the game window was not in front: SetForegroundWindow %s (try %d)", ok ? "ok" : "refused", tries); }
+            }
+        }
         g_decoupled = g_set.decoupled != 0; g_worldScale = g_set.worldScale;
         g_headAimOn = g_set.hudMode == 1;
         if ((int)g_frame.load() - g_aimTick.load() > 3) g_aimComp = 0;
@@ -1638,6 +1661,15 @@ static void __fastcall StatsMaybe() {
     { uint64_t n = c_lagN.exchange(0), sum = c_lagSum.exchange(0), mx = c_lagMax.exchange(0);
       HistLog();
       Log("HEADAIM %s | aim ticks %llu | view turned back %.1f deg", g_headAimOn ? "on (HUD Follows head)" : "off", (unsigned long long)c_aimTicks.exchange(0), g_aimComp.load() * 57.2958f);
+      {   // Build 24: CPU busy of the game's window and command threads (per 5 s) and GPU busy per draw with idle gaps
+          // removed, to find what holds a pair when fpsVR (which only sees the mod's own XR device) shows headroom.
+          static uint64_t lastWin = 0, lastCmd = 0; static ULONGLONG lastT = 0;
+          auto cpu = [](DWORD tid) -> uint64_t { HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, tid); if (!h) return 0; FILETIME a, b, k, u; uint64_t r = 0;
+              if (GetThreadTimes(h, &a, &b, &k, &u)) r = ((uint64_t)k.dwHighDateTime << 32 | k.dwLowDateTime) + ((uint64_t)u.dwHighDateTime << 32 | u.dwLowDateTime); CloseHandle(h); return r; };
+          ULONGLONG now = GetTickCount64(); uint64_t w = g_tidPresent ? cpu(g_tidPresent) : 0, c = g_cmdTid ? cpu(g_cmdTid) : 0;
+          if (lastT) { double span = (now - lastT) * 10000.0; Log("THREADS window thread busy %.0f%%, command thread busy %.0f%% | GPU busy per draw %.2f ms (gaps removed)", span > 0 ? 100.0 * (w - lastWin) / span : 0, span > 0 ? 100.0 * (c - lastCmd) / span : 0, gpu::TakeBusy()); }
+          lastWin = w; lastCmd = c; lastT = now;
+      }
       Log("FIX8 bits %d | shadow fits %llu, inside a pair %llu | effect camera writes %llu (lists %d) | effect list begins %llu, inside a pair %llu, lock timeouts %llu | exposure write-backs skipped (left eye) %llu | fog swapped back %llu | hair steps zeroed (right eye) %llu",
           g_fix8, (unsigned long long)c_shadowFit.exchange(0), (unsigned long long)c_shadowFitInPair.exchange(0), (unsigned long long)c_effCamWrites.exchange(0), g_effListN.load(), (unsigned long long)c_effBegin.exchange(0), (unsigned long long)c_effBeginInPair.exchange(0), (unsigned long long)c_effLockTimeout.exchange(0),
           (unsigned long long)c_expoSkipped.exchange(0), (unsigned long long)c_fogSwapped.exchange(0), (unsigned long long)c_hairZeroed.exchange(0));
@@ -1650,7 +1682,8 @@ static void __fastcall StatsMaybe() {
         double e0 = avg(t_exec[0], n_exec[0]), e1 = avg(t_exec[1], n_exec[1]), pr = avg(t_present, n_present), dx = avg(t_dxgi, n_dxgi);
         { uint64_t n = n_pairGap.load(); WaitLog((double)n); }
         { uint64_t n = n_pairGap.exchange(0), g = t_pairGap.exchange(0), o = t_outside.exchange(0);
-          if (n) Log("CPU pair to pair %.2f ms, of it outside the two eye draws %.2f ms", QpcMs((int64_t)(g / n)), QpcMs((int64_t)(o / n))); }
+          if (n) Log("CPU pair to pair %.2f ms, of it outside the two eye draws %.2f ms | mod per pair: history %.3f ms, effect cameras %.3f ms", QpcMs((int64_t)(g / n)), QpcMs((int64_t)(o / n)),
+                     QpcMs((int64_t)(t_hist.exchange(0) / n)), QpcMs((int64_t)(t_eff.exchange(0) / n))); }
         Log("CPU window thread per draw: left exec %.2f ms (max %.2f), right exec %.2f ms (max %.2f) | game present %.2f ms, of it DXGI Present %.2f ms | left eye Presents kept off the desktop %llu", e0, mx0, e1, mx1, pr, dx, (unsigned long long)c_presentSkipped.exchange(0)); }
       { uint64_t cf = c_cursorFix.exchange(0); if (cf) Log("CURSOR %llu reads corrected (cursor held at the screen edge)", (unsigned long long)cf); }
       Log("PATHS eye pictures from the saved copy %llu, one picture for both eyes %llu, straight from the back buffer %llu | pairs with HUD %llu without %llu",

@@ -19,7 +19,9 @@ static uint64_t g_freq = 0;
 static bool g_ok = false, g_tried = false;
 static std::mutex g_mx;
 static double g_sum[4], g_max[4]; static uint32_t g_n[4];
-static std::atomic<float> g_ema[4];  // smoothed ms per draw kind, for the adaptive tick rate
+static std::atomic<float> g_ema[4];
+static uint64_t g_lastEnd = 0;               // GPU tick of the last end stamp read
+static double g_busySum = 0; static uint32_t g_busyN = 0;  // GPU busy per draw: begin moved past the previous end (idle gaps removed)  // smoothed ms per draw kind, for the adaptive tick rate
 
 static bool Init(ID3D12CommandQueue* q) {
     g_tried = true;
@@ -76,6 +78,7 @@ static void End(ID3D12CommandQueue* q, int kind) {
         const uint64_t* t = (const uint64_t*)p + g_readAt * 2;
         if (t[1] > t[0]) {
             double ms = double(t[1] - t[0]) * 1000.0 / g_freq;
+            { uint64_t b0 = t[0] > g_lastEnd ? t[0] : g_lastEnd; if (t[1] > b0) { std::lock_guard<std::mutex> lk2(g_mx); g_busySum += double(t[1] - b0) * 1000.0 / g_freq; g_busyN++; } g_lastEnd = t[1]; }
             int k = g_kind[g_readAt];
             std::lock_guard<std::mutex> lk(g_mx);
             g_sum[k] += ms; g_n[k]++; if (ms > g_max[k]) g_max[k] = ms;
@@ -86,6 +89,7 @@ static void End(ID3D12CommandQueue* q, int kind) {
     }
     if (p) { D3D12_RANGE none{0, 0}; g_readback->Unmap(0, &none); }
 }
+static double TakeBusy() { std::lock_guard<std::mutex> lk(g_mx); double r = g_busyN ? g_busySum / g_busyN : 0; g_busySum = 0; g_busyN = 0; return r; }
 static float PairMs() { return g_ema[0].load() + g_ema[1].load(); }
 static void TakeLine(char* out, size_t n) {
     std::lock_guard<std::mutex> lk(g_mx);

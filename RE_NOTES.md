@@ -314,3 +314,12 @@ Steve OK'd the test. Lyall's WoLongFix 0.0.2 (MIT, Codeberg; dinput8.dll Ultimat
 Steve: he lowered SteamVR's resolution and restarted, yet the eyes stayed at the old size (the new size started only on the launch after). And SteamVR/fpsVR showed 72 while the game delivered about 60 pairs: the runtime must see the real rate.
 - Eye size: the resolution id setter (game start) now waits up to 6 s for OpenXR's recommended size and uses it with the Resolution setting, writing it to the ini. RigB: "headset asks 4200x3652 now ... eyes 4200x3652 this launch (last run 3628x3154), waited 4328 ms". Falls back to last run's size if OpenXR has not answered.
 - True rate (ini TrueRate, lab `truerate`): once the game delivers pictures, the XR thread starts a frame (xrWaitFrame) only when a new pair is ready (up to 100 ms), so frames reach the runtime at the game's real rate and its own reprojection or motion smoothing fills in. The game never waits for this thread. RigB 120 Hz null, 4200x3652 (GPU-bound): 284 XR frames per 5 s = 284 pairs (was 600 XR frames with repeats), ticks 600, speed 1.0. Stereo check passed, no crash.
+
+## 2026-11-27 (RigB): build 24, the mod's own 5.7 ms a pair found
+Steve (build 23): fpsVR shows misses but reports CPU and GPU headroom; desktop window not 1920x1080 (resizing crashes); window lost focus at launch.
+- fpsVR's GPU and CPU frame times come from the frames the runtime receives, i.e. the mod's own D3D11 XR device and thread, not the game's D3D12 rendering: it cannot see the game's load.
+- New lines: THREADS (CPU busy of the game's window and command threads from GetThreadTimes, GPU busy per draw with the idle gaps between draws removed) and the mod's own time per pair. RigB at 72: window thread busy 98-99% (includes the game's spin-wait pacing), command thread 24-31%, GPU busy 6.7 ms a draw.
+- **Found**: the effect-camera writes (build 16's writable check) called VirtualQuery for every list and eye: **5.74 ms a pair on the game's window thread**. Cached per entry array: 0.002 ms. In-pair time on RigB 10.4 -> 4.4 ms. In Steve's heavy scenes, where the window thread is the limit, this was a large part of the missing frames since build 16.
+- Focus: in the first 40 s after VR starts, if the game window is not in front, SetForegroundWindow (logged, up to 5 tries); never later.
+- Desktop window: stays at eye size (the eyes are taken from the game's final picture, which is fitted to the window); resizing during play crashes. Not changed.
+- Stereo check passed, no crash.
