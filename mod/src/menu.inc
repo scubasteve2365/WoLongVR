@@ -85,6 +85,9 @@ static void NavSound(int kind /*0 move, 1 change, 2 tab, 3 open, 4 close*/) {
     PlaySoundW((LPCWSTR)wav[kind].data(), nullptr, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
 }
 
+static bool DevShadowLock(); static void DevSetShadowLock(bool on);
+static bool DevCullFov(); static void DevSetCullFov(bool on);
+
 namespace menu {
 
 enum Kind { Button, Value };
@@ -119,6 +122,9 @@ static void Build() {
             {"HUD left / right", Value, "Moves the HUD panel left or right, in metres."},
             {"HUD up / down", Value, "Moves the HUD panel up or down from eye height, in metres."},
             {"HUD distance", Value, "How far the HUD panel stands in front of you, in metres."}}},
+        {"Test", {
+            {"Shadow sync", Value, "Test switch for shadows that jump in and out. On: the game's shadow setup waits until both eyes are drawn, so both use the same shadows. It can slow the game if the GPU or CPU can't hold your headset's rate. Not saved."},
+            {"Detail by flat view", Value, "Test switch for shadows or details that pop in and out with distance. On: the game judges detail and small-object culling with its own flat-screen field of view instead of the headset's wider one. Not saved."}}},
         {"Mod Menu", {
             {"Menu size", Value, "Size of this menu. It has its own place, separate from the HUD."},
             {"Menu left / right", Value, "Moves this menu left or right, in metres."},
@@ -139,6 +145,8 @@ static void ValueText(const std::string& l, char* out, size_t n) {
     else if (l == "Decoupled pitch") sprintf_s(out, n, "%s", g_set.decoupled ? "On" : "Off");
     else if (l == "Picture") { static const char* k[3] = {"Auto", "Steady", "Panel"}; sprintf_s(out, n, "%s", k[g_set.picture]); }
     else if (l == "HUD") sprintf_s(out, n, "%s", g_set.hudMode ? "Follows head" : "Fixed");
+    else if (l == "Shadow sync") sprintf_s(out, n, "%s", DevShadowLock() ? "On" : "Off");
+    else if (l == "Detail by flat view") sprintf_s(out, n, "%s", DevCullFov() ? "On" : "Off");
     else if (l == "HUD follows aim") sprintf_s(out, n, "%s", g_set.hudAim ? "On" : "Off");
     else if (l == "HUD size") sprintf_s(out, n, "%d%%", (int)lroundf(g_set.hudSize * 100));
     else if (l == "HUD left / right") sprintf_s(out, n, "%+.2f m", g_set.hudAcross);
@@ -161,6 +169,8 @@ static void Change(const std::string& l, int dir) {
     else if (l == "Decoupled pitch") g_set.decoupled = g_set.decoupled ? 0 : 1;
     else if (l == "Picture") { g_set.picture = (g_set.picture + dir + 3) % 3; wxr::SetPicture(g_set.picture); }
     else if (l == "HUD") g_set.hudMode = g_set.hudMode ? 0 : 1;
+    else if (l == "Shadow sync") { DevSetShadowLock(!DevShadowLock()); Log("MENU Shadow sync -> %s", DevShadowLock() ? "On" : "Off"); return; }
+    else if (l == "Detail by flat view") { DevSetCullFov(!DevCullFov()); Log("MENU Detail by flat view -> %s", DevCullFov() ? "On" : "Off"); return; }
     else if (l == "HUD follows aim") g_set.hudAim = g_set.hudAim ? 0 : 1;
     else if (l == "HUD size") g_set.hudSize = Step(g_set.hudSize, 0.05f, dir, 0.3f, 3.0f);
     else if (l == "HUD left / right") g_set.hudAcross = Step(g_set.hudAcross, 0.05f, dir, -1.5f, 1.5f);

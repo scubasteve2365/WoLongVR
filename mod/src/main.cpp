@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 24";
+static const char* kVersion = "build 25";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -181,6 +181,7 @@ static int g_mode = 1;
 static int g_drawEye = -1;                        // window thread: the eye RENDER_EXEC is drawing now
 static wxr::Views g_drawViews;
 static int g_lensFields = 1;                 // ini LensFields
+static std::atomic<int> g_cullLodFov{0};     // ini CullLodFov (lab `cullfov`): culling camera keeps the game's FOV fields
 static std::atomic<int> g_followGpu{0};       // ini FollowGpu: tick rate follows the pair rate the GPU reaches
 static std::atomic<bool> g_decoupled{true};  // menu: Decoupled pitch (Steve 2026-11-26: default On)
 static std::atomic<float> g_worldScale{1.f}; // menu: World scale
@@ -309,7 +310,9 @@ static void CullCamera(uint8_t* c, const wxr::Views& v) {
     float u = std::fmax(std::tan(v.fov[0][2]), std::tan(v.fov[1][2])), d = std::fmin(std::tan(v.fov[0][3]), std::tan(v.fov[1][3]));
     float h = std::fmax(-l, r) * 1.05f, vv = std::fmax(u, -d) * 1.05f;
     m.fov[0][0] = -std::atan(h); m.fov[0][1] = std::atan(h); m.fov[0][2] = std::atan(vv); m.fov[0][3] = -std::atan(vv);
+    float fov0 = *(float*)(c + 0x148), asp0 = *(float*)(c + 0x14c);
     HeadCamera(c, 0, m);
+    if (g_cullLodFov) { *(float*)(c + 0x148) = fov0; *(float*)(c + 0x14c) = asp0; }  // lab: the game's own FOV for LOD and size culling
 }
 
 #include "menu.inc"
@@ -1204,6 +1207,10 @@ static void WaitLog(double pairs) {
     if (g_presentDev) at += snprintf(b + at, sizeof b - at, " | device frame contexts %u, current %u", *(uint32_t*)(g_presentDev + 0x28c0), *(uint32_t*)(g_presentDev + 0x2c28));
     Log("%s", b);
 }
+static bool DevShadowLock() { return (g_fix8 & 32) != 0; }
+static void DevSetShadowLock(bool on) { if (on) g_fix8 |= 32; else g_fix8 &= ~32; }
+static bool DevCullFov() { return g_cullLodFov != 0; }
+static void DevSetCullFov(bool on) { g_cullLodFov = on ? 1 : 0; }
 // CPU timing (build 7 probe): wall time of each eye's RENDER_EXEC on the window thread, of the game's present function
 // and of IDXGISwapChain::Present, to tell a CPU-bound pair from a GPU-bound one (Steve's 60 pairs did not move with DLSS).
 static std::atomic<uint64_t> t_hist{0}, t_eff{0};
@@ -1311,6 +1318,7 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
                 for (int r = 0; r < 27; r++) Log("  entry+%03x %9.3f %9.3f %9.3f %9.3f", 0xf0 + r * 16, f[r * 4], f[r * 4 + 1], f[r * 4 + 2], f[r * 4 + 3]);
             }
             float* c = (float*)save;
+            { const float* z = (const float*)(rec + 0x26b0); Log("EFFDUMP record +26b0.. %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f", z[0], z[1], z[2], z[3], z[4], z[5], z[6], z[7], z[8], z[9], z[10], z[11]); }
             Log("EFFDUMP record before the eye (culling camera) eye %.3f %.3f %.3f target %.3f %.3f %.3f", c[4], c[5], c[6], c[8], c[9], c[10]);
             LogMat("record view +80", (const float*)(save + 0x80)); LogMat("record proj +c0", (const float*)(save + 0xc0)); LogMat("record w2c +100", (const float*)(save + 0x100));
             DumpCamera("left eye", rec);
@@ -1785,6 +1793,7 @@ static void Command(const std::string& line) {
     else if (c == "travel") g_viewsTravel = (int)a;
     else if (c == "eyedump") g_eyeDump = true;
     else if (c == "effdump") g_effDump = true;
+    else if (c == "cullfov") g_cullLodFov = (int)a;
     else if (c == "fakeyaw") g_fakeYaw = a;
     else if (c == "fromgame") g_fromGame = (int)a;
     else if (c == "freepresent") g_freePresent = (int)a;

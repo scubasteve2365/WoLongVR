@@ -323,3 +323,9 @@ Steve (build 23): fpsVR shows misses but reports CPU and GPU headroom; desktop w
 - Focus: in the first 40 s after VR starts, if the game window is not in front, SetForegroundWindow (logged, up to 5 tries); never later.
 - Desktop window: stays at eye size (the eyes are taken from the game's final picture, which is fitted to the window); resizing during play crashes. Not changed.
 - Stereo check passed, no crash.
+
+## 2026-11-28 (RigB): build 25, shadow popping test switches
+Steve (build 24): much better; only shadows "jumping in and out", like a shadow draw distance or LOD issue. Not reproduced on RigB (16 consecutive frames while walking, `evidence\WoLongVR\2026-11-28\walk_*`).
+- Record fields +0x26b0..+0x26dc (LOD/size culling per the seventh pass) do not change with the culling camera's FOV fields (game 50 degrees vs the widened eye lens): same values both ways.
+- An out-of-range read in a lab dump (record copy 0x170 bytes read at +0x26b0) crashed a launch; now reads the live record.
+- Build 25: mod menu "Test" tab, live and not saved: "Shadow sync" (Fix8 bit 32, shadow fit waits for the pair) and "Detail by flat view" (culling camera keeps the game's FOV fields). For Steve to A/B in the headset.
