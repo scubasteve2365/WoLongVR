@@ -197,6 +197,9 @@ static std::atomic<float> g_aimComp{0.f}, g_aimCompPitch{0.f};
 static float g_aimYawSign = 1.f, g_aimPitchSign = 1.f;
 static std::atomic<uint64_t> c_aimTicks{0};   // game camera pitch, radians (up positive), from the last eye camera
 static std::atomic<int> g_fromGame{1};       // ini EyeFromGame (lab `fromgame`): eye cameras start from the game's camera
+static std::atomic<float> g_cullWide{1.05f};  // lab `cullwide`: culling lens over both eyes, times this
+static std::atomic<int> g_eyeTest{0};  // lab `eyetest`: 1 eyes use the record camera, 2 record lens
+static std::atomic<float> g_fakePitch{0.f};  // lab: head tilted up by this many degrees (negative: looking down)
 static std::atomic<float> g_fakeYaw{0.f};    // lab: head turned by this many degrees (camera only)
 static std::atomic<bool> g_eyeDump{false}, g_effDump{false};
 // game[]: the game's own eye, target and up (record +0x10..+0x3c) before the culling camera was put in. The eye cameras
@@ -309,7 +312,7 @@ static void CullCamera(uint8_t* c, const wxr::Views& v) {
     for (int i = 0; i < 3; i++) m.local[0][i] = (v.local[0][i] + v.local[1][i]) * 0.5f;
     float l = std::fmin(std::tan(v.fov[0][0]), std::tan(v.fov[1][0])), r = std::fmax(std::tan(v.fov[0][1]), std::tan(v.fov[1][1]));
     float u = std::fmax(std::tan(v.fov[0][2]), std::tan(v.fov[1][2])), d = std::fmin(std::tan(v.fov[0][3]), std::tan(v.fov[1][3]));
-    float h = std::fmax(-l, r) * 1.05f, vv = std::fmax(u, -d) * 1.05f;
+    float cw = g_cullWide.load(), h = std::fmax(-l, r) * cw, vv = std::fmax(u, -d) * cw;
     m.fov[0][0] = -std::atan(h); m.fov[0][1] = std::atan(h); m.fov[0][2] = std::atan(vv); m.fov[0][3] = -std::atan(vv);
     float fov0 = *(float*)(c + 0x148), asp0 = *(float*)(c + 0x14c);
     alignas(16) float proj0[16]; memcpy(proj0, c + 0xc0, 64);
@@ -1353,8 +1356,15 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
     { int64_t now = Qpc(); if (g_pairStart) { t_pairGap += (uint64_t)(now - g_pairStart); n_pairGap++; t_outside += (uint64_t)(now - g_pairEnd); } g_pairStart = now; }
     for (int eye = 0; eye < 2; eye++) {
         memcpy(rec, save, sizeof save);
-        if (g_fromGame) memcpy(rec + 0x10, gameCam, sizeof gameCam);
-        HeadCamera(rec, eye, v);
+        if (g_eyeTest == 1) { /* lab: both eyes draw with the record's own camera (the one the shadows were fitted with) */ }
+        else {
+            if (g_fromGame) memcpy(rec + 0x10, gameCam, sizeof gameCam);
+            HeadCamera(rec, eye, v);
+            if (g_eyeTest == 2) {  // lab: eye pose, but the record's lens and lens fields
+                memcpy(rec + 0xc0, save + 0xc0, 64); memcpy(rec + 0x148, save + 0x148, 8);
+                if (g_camUpdate) g_camUpdate(rec, true, false);
+            }
+        }
         alignas(16) uint8_t clean[0x148]; memcpy(clean, rec + 0x10, sizeof clean);
         int64_t qh = Qpc();
         HistBefore(eye, (uint8_t*)renderer, vd, rec, g_device);
@@ -1545,6 +1555,15 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
                 memcpy(r, o, sizeof o);
                 float x = v.local[e][0] - mid[0], z = v.local[e][2] - mid[2], c = std::cos(2 * h), sn = std::sin(2 * h);
                 v.local[e][0] = mid[0] + c * x + sn * z; v.local[e][2] = mid[2] - sn * x + c * z;
+            }
+        }
+        if (float fp = g_fakePitch.load()) {  // lab: as if the head tilted up by fp degrees (stage x axis; eyes lie on it)
+            float h = fp * 0.0087266f, q[4] = {std::sin(h), 0, 0, std::cos(h)};
+            for (int e = 0; e < 2; e++) {
+                float o[4], *r = v.rot[e];
+                o[0] = q[3] * r[0] + q[0] * r[3] + q[1] * r[2] - q[2] * r[1]; o[1] = q[3] * r[1] - q[0] * r[2] + q[1] * r[3] + q[2] * r[0];
+                o[2] = q[3] * r[2] + q[0] * r[1] - q[1] * r[0] + q[2] * r[3]; o[3] = q[3] * r[3] - q[0] * r[0] - q[1] * r[1] - q[2] * r[2];
+                memcpy(r, o, sizeof o);
             }
         }
         if (g_mode == 1) { g_pairViews = v; g_parity = 0; }
@@ -1859,6 +1878,9 @@ static void Command(const std::string& line) {
     else if (c == "castall") g_castAll = (int)a;
     else if (c == "decoupled") g_set.decoupled = (int)a;
     else if (c == "fakeyaw") g_fakeYaw = a;
+    else if (c == "fakepitch") g_fakePitch = a;
+    else if (c == "eyetest") g_eyeTest = (int)a;
+    else if (c == "cullwide") g_cullWide = a;
     else if (c == "fromgame") g_fromGame = (int)a;
     else if (c == "freepresent") g_freePresent = (int)a;
     else if (c == "gpucull") g_gpuCull = (int)a;
