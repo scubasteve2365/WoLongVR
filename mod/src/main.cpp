@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 28";
+static const char* kVersion = "build 29";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -1204,26 +1204,34 @@ static std::atomic<int> g_shadowNear{2}, g_nearLog{0};
 static std::atomic<float> g_nearExtra{500.f};
 static std::atomic<uint64_t> c_nearCalls{0}, c_nearLowered{0};
 static float g_nearMin = 1e30f, g_nearMax = -1e30f; static uint64_t c_nearJumps = 0; static float g_nearLast = 0;
-struct NearHold { void* rec; float z[8]; int at; };
-static NearHold g_nearHold[16]; static std::mutex g_nearMx;
+struct NearHold { float zn[64], zf[64]; int at; bool init; };
+static NearHold g_nearHold[8]; static std::mutex g_nearMx;
+static float g_farMin = 1e30f, g_farMax = -1e30f;
 static uint64_t __fastcall H_cascadeMtx(void* a, void* b, void* c, void* d, void* e, void* f) {
     c_nearCalls++;
     uint8_t* rec = (uint8_t*)a;
     if (!rec) return o_cascadeMtx(a, b, c, d, e, f);
-    if (g_nearLog > 0) { g_nearLog--; Log("NEAR eye %d rec %p box z %.1f..%.1f casters z %.1f..%.1f any %u", g_drawEye, rec, *(float*)(rec + 0x08), *(float*)(rec + 0x18), *(float*)(rec + 0x28), *(float*)(rec + 0x38), *(uint32_t*)(rec + 0x44)); }
-    { float z0 = *(float*)(rec + 0x28); if (*(uint32_t*)(rec + 0x44)) { g_nearMin = std::fmin(g_nearMin, z0); g_nearMax = std::fmax(g_nearMax, z0); if (g_nearLast != 0 && std::fabs(z0 - g_nearLast) > 100.f) c_nearJumps++; g_nearLast = z0; } }
-    int mode = g_shadowNear;
-    if (!mode || !*(uint32_t*)(rec + 0x44)) return o_cascadeMtx(a, b, c, d, e, f);
-    alignas(16) uint8_t copy[0xb0]; memcpy(copy, rec, sizeof copy);
-    float z = *(float*)(rec + 0x28);
-    if (mode >= 2) {
-        std::lock_guard<std::mutex> lk(g_nearMx);
-        NearHold* h = nullptr;
-        for (auto& x : g_nearHold) if (x.rec == rec) { h = &x; break; }
-        if (!h) for (auto& x : g_nearHold) if (!x.rec) { x.rec = rec; for (auto& v : x.z) v = z; h = &x; break; }
-        if (h) { h->z[h->at++ & 7] = z; for (float v : h->z) z = std::fmin(z, v); }
+    static uint8_t* prev = nullptr; static int idx = 0;  // cascades come in order, records 0xb0 apart
+    idx = (prev && rec == prev + 0xb0) ? std::min(idx + 1, 7) : 0; prev = rec;
+    if (g_nearLog > 0) { g_nearLog--; Log("NEAR eye %d cascade %d rec %p box z %.1f..%.1f casters z %.1f..%.1f any %u", g_drawEye, idx, rec, *(float*)(rec + 0x08), *(float*)(rec + 0x18), *(float*)(rec + 0x28), *(float*)(rec + 0x38), *(uint32_t*)(rec + 0x44)); }
+    bool any = *(uint32_t*)(rec + 0x44) != 0;
+    float zn = *(float*)(rec + 0x28), zf = *(float*)(rec + 0x38);
+    if (any) {
+        g_nearMin = std::fmin(g_nearMin, zn); g_nearMax = std::fmax(g_nearMax, zn); g_farMin = std::fmin(g_farMin, zf); g_farMax = std::fmax(g_farMax, zf);
+        if (idx == 0) { if (g_nearLast != 0 && std::fabs(zn - g_nearLast) > 100.f) c_nearJumps++; g_nearLast = zn; }
     }
-    *(float*)(copy + 0x28) = z - g_nearExtra.load();
+    int mode = g_shadowNear;
+    if (!mode || !any) return o_cascadeMtx(a, b, c, d, e, f);
+    alignas(16) uint8_t copy[0xb0]; memcpy(copy, rec, sizeof copy);
+    if (mode >= 2) {  // the casters' depth range is filled while the draw reads it: hold the widest of the last 64 draws
+        std::lock_guard<std::mutex> lk(g_nearMx);
+        NearHold& h = g_nearHold[idx];
+        if (!h.init) { for (int i = 0; i < 64; i++) { h.zn[i] = zn; h.zf[i] = zf; } h.init = true; }
+        h.zn[h.at & 63] = zn; h.zf[h.at & 63] = zf; h.at++;
+        for (int i = 0; i < 64; i++) { zn = std::fmin(zn, h.zn[i]); zf = std::fmax(zf, h.zf[i]); }
+    }
+    *(float*)(copy + 0x28) = zn - g_nearExtra.load();
+    *(float*)(copy + 0x38) = zf + g_nearExtra.load();
     c_nearLowered++;
     return o_cascadeMtx(copy, b, c, d, e, f);
 }
@@ -1792,8 +1800,8 @@ static void __fastcall StatsMaybe() {
       Log("FIX8 bits %d | shadow fits %llu, inside a pair %llu, with the flat lens %llu | effect camera writes %llu (lists %d) | effect list begins %llu, inside a pair %llu, lock timeouts %llu | exposure write-backs skipped (left eye) %llu | fog swapped back %llu | hair steps zeroed (right eye) %llu",
           g_fix8, (unsigned long long)c_shadowFit.exchange(0), (unsigned long long)c_shadowFitInPair.exchange(0), (unsigned long long)c_shadowFlat.exchange(0), (unsigned long long)c_effCamWrites.exchange(0), g_effListN.load(), (unsigned long long)c_effBegin.exchange(0), (unsigned long long)c_effBeginInPair.exchange(0), (unsigned long long)c_effLockTimeout.exchange(0),
           (unsigned long long)c_expoSkipped.exchange(0), (unsigned long long)c_fogSwapped.exchange(0), (unsigned long long)c_hairZeroed.exchange(0));
-      Log("NEARZ cascade matrices %llu, near bound lowered %llu | mode %d extra %.0f | casters near z %.0f..%.0f, jumps over 100 %llu", (unsigned long long)c_nearCalls.exchange(0), (unsigned long long)c_nearLowered.exchange(0), g_shadowNear.load(), g_nearExtra.load(), g_nearMin, g_nearMax, (unsigned long long)c_nearJumps);
-      g_nearMin = 1e30f; g_nearMax = -1e30f; c_nearJumps = 0;
+      Log("NEARZ cascade matrices %llu, near bound lowered %llu | mode %d extra %.0f | casters near z %.0f..%.0f, far z %.0f..%.0f, near jumps over 100 %llu", (unsigned long long)c_nearCalls.exchange(0), (unsigned long long)c_nearLowered.exchange(0), g_shadowNear.load(), g_nearExtra.load(), g_nearMin, g_nearMax, g_farMin, g_farMax, (unsigned long long)c_nearJumps);
+      g_nearMin = 1e30f; g_nearMax = -1e30f; g_farMin = 1e30f; g_farMax = -1e30f; c_nearJumps = 0;
       Log("BAKED shadow setups %llu, baked draws %llu | record %llx mask +0xe08 %x, baked data +0x25c8 %llx | caster cascade tests %llu, in %llu | bakedmask %d castall %d",
           (unsigned long long)c_bakedSetup.exchange(0), (unsigned long long)c_bakedDraw.exchange(0), (unsigned long long)g_bakedLastRec.load(), g_bakedLastMask.load(), (unsigned long long)g_bakedLastData.load(),
           (unsigned long long)c_casterTests.exchange(0), (unsigned long long)c_casterIn.exchange(0), g_bakedMask.load(), g_castAll.load());
