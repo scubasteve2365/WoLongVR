@@ -24,7 +24,7 @@ The analysis copy is for reading only: never run it, never ship it, never put it
 
 ## How to read the signatures
 
-- Every pattern matches exactly once in the executable sections of the analysis copy (`tools\sigcheck.py`, 177 of 177 rows after the eleventh pass). `??` is a wildcard: every 4-byte displacement, 4-byte immediate and call or jump distance is wildcarded.
+- Every pattern matches exactly once in the executable sections of the analysis copy (`tools\sigcheck.py`, 185 of 185 rows after the twelfth pass). `??` is a wildcard: every 4-byte displacement, 4-byte immediate and call or jump distance is wildcarded.
 - No pattern starts on a function's first bytes. A function is found either from a **call site** (take the call's target and check it) or from a pattern **inside the body** (function start = match minus the delta given). Where both exist they must agree.
 - "disp32 resolves to" means: read the 4-byte displacement at that offset; the address is the end of that instruction plus the displacement.
 - Classes named with RTTI can also be found by their type name (`.?AV...@@`): sigcheck prints 7 vtable slots found that way. The engine's own objects (camera object, 3D view, post effect parameters) have **no RTTI**.
@@ -1207,6 +1207,66 @@ How the delta is made (both modes, read in the aim one): the right stick through
 
 New RTTI rows in sigcheck: `CCameraModeAim` slot 3 (exe+4b5560) and slot 7 (exe+1752e0, returns 5), `CCameraModeFree` slot 3 (exe+4c8980) and slot 7 (exe+c38c0, returns 2), `menu::ui::LayoutReticlePart` slot 4 (exe+fad430). Sigcheck: 177 of 177.
 
+## Twelfth pass (2026-11-28): shadow casters per cascade, and the baked shadow
+
+Asked for as "eleventh pass", but that name is taken (camera yaw and pitch), so this is the twelfth. Static reading only, same analysis copy, nothing run. "Proven" means read in the code. Kept short.
+
+**Short answer.** The casters of a cascade are not chosen with a frustum, and the main view's culling does not limit them. Each caster's box is tested against each cascade's light-space box. The straight line Steve sees is most likely not a caster problem at all: **the game has baked shadows for static scenery.** For the cascades named in a mask (frame camera record +0xe08) the view draw paints a baked "shadow tree" into the cascade's shadow map instead of drawing the static casters. A cliff shadow that is there in the first cascade and gone from the next one on is what a missing baked pass looks like. Why it would be missing in VR was not found statically: it needs the three-line probe at the end.
+
+### 1. Who builds the caster volumes
+
+- No `FRUSTUM_BUILD` caller builds cascade caster frustums. The fit (tenth pass, exe+1bbc960, mapper slot 9 exe+1813d40) leaves one record per cascade in the mapper: mapper +0x8f0 + cascade x 0xb0. Record +0x00 and +0x10 are the cascade's box in light space (min x, y, z and max x, y, z). The game class then overwrites these two with its own values kept at mapper +0x12b0 + cascade x 0x20 (mapper slot 10, exe+1ccbf20). Who fills +0x12b0 was not found (the `ShadowCascadeRect...` parameters are the likely source).
+- After the fit, exe+1c1c510 (`CASTER_PICK.body`) asks the mapper (slot 14, exe+1ccc150) for a caster test function and stores it at **mapper +0x128**. For the game's mapper that is exe+1ccc3d0 (`CASTER_TEST.body`); the second mapper of the set gets exe+1ccc190. If no cascade was fitted (mapper +0xbc4 is 0) the pointer is null and nothing casts.
+- exe+1bbbc40 (the "sub cameras at record +0x29e8" function of the first map) belongs to another system (exe+1ce5b90 and up) and is not the cascades. Not traced.
+
+### 2. How a caster gets into a cascade
+
+All on the update side, once per tick, in the model registration exe+194a720 (called per camera slot from exe+19491a0, with three per-object flags: main view, a second view flag, shadow).
+
+| Step | Where | Uses | Limits shadows? |
+|---|---|---|---|
+| Main view verdict | `MODEL_REG.cull` (exe+194a7c6, `CULL_OBJECT` with the slot's record: frustum +0x25d0, occluders +0x2970, GPU result) | the record of the slot | **No.** When the object's shadow flag is set the function goes on even if this says "not visible" (exe+194a7ec to exe+194a7f4). Proven |
+| Distance and LOD | exe+194a870 to exe+194aa40: distance from the record's frustum (exe+16b9d60 with record +0x25d0), LOD scale record +0x26d4 and +0x26d8, LOD pick exe+1bca9c0 (called once for the main parts and once with `edx` = 1 for the shadow parts) | main camera | **Yes, by distance.** If the shadow LOD pick returns no parts the object casts nothing. This follows the main camera, in a circle around it, not along a straight line |
+| Cast or not | exe+194acb7: object flag (object +0x1d0 bit 0) or a distance test against a value at +0x204 | main camera | by distance, same remark |
+| **Cascade test** | `CASTER_TEST.site` (exe+194adfc): `call [mapper+0x128]` with the caster's box. exe+1ccc3d0 loops over the cascades (count mapper +0x1330, only those with their bit in mapper +0xbc4) and calls exe+18138e0 for each (`CASTER_CASCADE.call`) | the cascade's light-space box and matrix (mapper +0xbe0 + cascade x 0x40) | The caster is taken when its box overlaps the cascade's box in x and y and starts before the cascade's far depth. Nothing on the light's side is cut off. Returns a bit mask of cascades |
+
+So for a sun-like light a caster whose shadow falls into a cascade always overlaps that cascade in x and y. This test should not drop the cliff. No "visible last tick" flag was found.
+
+### 3. The baked shadow (the likely cause)
+
+In the view draw exe+1bf91b0 (called from `CViewRenderNode`, exe+1c4f340), shadow branch, per draw:
+
+- `BAKED_SETUP.call` (exe+1bfac92): when the view settings allow it (bit 15 of settings +0x1c), a shadow tree shader exists (`ktgl::CShadowTreeShader`, vtable exe+216ade8) and the **record has baked data (record +0x25c8)**, the baked shadow is set up (exe+1ca19f0). It counts as on only when the shader's resource is loaded (shader +0x15a0, its +0x18 and +0x20 not null).
+- Per cascade, `BAKED_CASCADE.site` (exe+1bfae74): `test [record+0xe08], cascade bit`. **Record +0xe08 is the mask of cascades that take the baked shadow.** It is copied into the record by exe+1a03370 with the other parameters (the parameter is `BakedShadowEnableCascadeNum`).
+- For those cascades `BAKED_DRAW.call` (exe+1bfaf3d, exe+1ca1c60) builds the baked-to-cascade matrix from the cascade's matrix (mapper +0x5d0 + cascade x 0x40) and the baked data's own matrix (shader +0x15b0), and a full-screen draw writes the baked shadow into that cascade's map. No eye camera is used here.
+
+Not proven: that static scenery is left out of those cascades' caster lists when the baked shadow is on. The registration keeps only bit 0 of the cascade mask in one place (exe+194ae03), which fits "static things go into the first cascade only", but that was not read to the end.
+
+### Test hooks, one per step
+
+| Test | How | What it tells |
+|---|---|---|
+| **Probe first** | Count hits per `RENDER_EXEC` of `BAKED_SETUP.call` and `BAKED_DRAW.call`, and log record +0xe08 and record +0x25c8 at `BAKED_SETUP.call` (`r15` = record there). Do it with VR off and VR on at the same spot | If the draw count is 0 in VR but not flat, a gate is closed in VR: the record has no baked data, or the shader resource is missing, or the settings bit is off. That names the cause |
+| Baked off | Write record +0xe08 = 0 before the draw | If the line stays exactly as it is, the baked pass was already not running. If more shadow goes missing, it was running and the fault is elsewhere |
+| Every caster into every cascade | Hook `CASTER_CASCADE.call` and return 1 | If the cliff's shadow comes back beyond the line, the cascade box (mapper +0x12b0) is wrong. Costly, test only |
+| Main verdict off for shadows | Not needed: it does not gate them | |
+| Distance and LOD | Already tried by the build thread (LOD from the flat lens). The shadow LOD pick is exe+1bca9c0 with `edx` = 1 | |
+
+### New signatures (twelfth pass)
+
+| Name | What it is | Address | Signature | Proven or assumed |
+|---|---|---|---|---|
+| `MODEL_REG.cull` | Model registration exe+194a720: the main view `CULL_OBJECT` call | match exe+194a7b7; call at match+0xf goes to exe+194c400 | `48 8D 45 C0 4C 8B CB 48 89 44 24 20 49 8B D4 E8` | Proven statically |
+| `CASTER_TEST.site` | Model registration: `call [mapper+0x128]` at match+0xe, `rcx` = mapper, `rdx` = caster box, `r8` = out; returns the cascade mask | match exe+194adee | `4C 8D 45 C4 49 8B C9 48 8D 95 ?? ?? ?? ?? 41 FF 91 ?? ?? ?? ?? 44 8B F0 41 83 E6 01 49 83 7F 38 00` | Proven statically |
+| `CASTER_PICK.body` | exe+1c1c510: stores the caster test in mapper +0x128 after the fit | match exe+1c1c522; function start exe+1c1c510 (match minus 0x12) | `8B 91 ?? ?? ?? ?? FF 50 70 8B 93 ?? ?? ?? ?? 48 8B CB 48 89 83` | Proven statically |
+| `CASTER_TEST.body` | exe+1ccc3d0: the game's caster test, loop over the cascades | match exe+1ccc451; function start exe+1ccc3d0 (match minus 0x81) | `85 B7 ?? ?? ?? ?? 76 5C 8B CB 8B C3 48 C1 E0 06` | Proven (read in full) |
+| `CASTER_CASCADE.call` | Inside it: call of exe+18138e0 `(rcx = cascade record, rdx = caster box, r8 = out, r9 = cascade matrix)`, `eax` = 1 when the caster is in the cascade | match exe+1ccc479; call at match+0x9 goes to exe+18138e0 | `F3 0F 11 44 24 20 49 8B D5 E8 ?? ?? ?? ?? 85 C0` | Proven (read in full) |
+| `BAKED_SETUP.call` | View draw exe+1bf91b0: baked shadow set up (exe+1ca19f0), `r15` = frame camera record | match exe+1bfac8b; call at match+0x7 goes to exe+1ca19f0 | `48 8B 52 08 48 8B CB E8 ?? ?? ?? ?? 48 8B 83 ?? ?? ?? ?? 48 85 C0` | Proven statically |
+| `BAKED_CASCADE.site` | Same function: `test [record+0xe08], cascade bit` | match exe+1bfae74 | `8B 95 ?? ?? ?? ?? 41 85 97 ?? ?? ?? ?? 0F 84 ?? ?? ?? ?? 8B 85 ?? ?? ?? ?? 85 C0 74 17` | Proven statically |
+| `BAKED_DRAW.call` | Same function: call of exe+1ca1c60, then the baked shadow is drawn into the cascade | match exe+1bfaf33; call at match+0xa goes to exe+1ca1c60 | `48 8D 95 ?? ?? ?? ?? 48 8B CB E8 ?? ?? ?? ?? 48 8B 03 48 8B CB FF 90` | Proven statically. That this is what is missing in VR is assumed |
+
+Sigcheck: 185 of 185.
+
 ## Checking the signatures
 
 On RigB:
@@ -1215,4 +1275,4 @@ On RigB:
 py -3.12 C:\VRLab\games\WoLongVR\tools\sigcheck.py
 ```
 
-It scans the analysis copy in `re\` by default (pass another path as the first argument), every executable section by its flags, and prints the match count per signature. Expected last line: `RESULT: 177 of 177 rows pass (every signature matches exactly once)`. Pointing it at the Steam exe gives 0 matches, because `.text` is encrypted there. After a game patch: make a new analysis copy with Steamless, run the check, and send any row that is not 1 back to Fable.
+It scans the analysis copy in `re\` by default (pass another path as the first argument), every executable section by its flags, and prints the match count per signature. Expected last line: `RESULT: 185 of 185 rows pass (every signature matches exactly once)`. Pointing it at the Steam exe gives 0 matches, because `.text` is encrypted there. After a game patch: make a new analysis copy with Steamless, run the check, and send any row that is not 1 back to Fable.
