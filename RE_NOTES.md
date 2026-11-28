@@ -329,3 +329,7 @@ Steve (build 24): much better; only shadows "jumping in and out", like a shadow 
 - Record fields +0x26b0..+0x26dc (LOD/size culling per the seventh pass) do not change with the culling camera's FOV fields (game 50 degrees vs the widened eye lens): same values both ways.
 - An out-of-range read in a lab dump (record copy 0x170 bytes read at +0x26b0) crashed a launch; now reads the live record.
 - Build 25: mod menu "Test" tab, live and not saved: "Shadow sync" (Fix8 bit 32, shadow fit waits for the pair) and "Detail by flat view" (culling camera keeps the game's FOV fields). For Steve to A/B in the headset.
+
+## 2026-11-28: build 26, Shadow distance row
+Steve (build 25): neither test switch, in any combination, fixed the shadow popping and the hard line. He likes "Detail by flat view" and wants it kept for trial: now saved (ini DetailFlatView).
+- Build 26: Test tab row "Shadow distance" (Game's setting / Low / Normal / High), written to graphics_option.json `shadow_distance` at launch like the DLSS row (tokens LOW, NORMAL, HIGH from the exe). Not launched on RigB (busy with another game); the json path is the same as the DLSS row's, proven earlier.

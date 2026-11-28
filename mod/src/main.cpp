@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 25";
+static const char* kVersion = "build 26";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -1210,7 +1210,7 @@ static void WaitLog(double pairs) {
 static bool DevShadowLock() { return (g_fix8 & 32) != 0; }
 static void DevSetShadowLock(bool on) { if (on) g_fix8 |= 32; else g_fix8 &= ~32; }
 static bool DevCullFov() { return g_cullLodFov != 0; }
-static void DevSetCullFov(bool on) { g_cullLodFov = on ? 1 : 0; }
+static void DevSetCullFov(bool on) { g_cullLodFov = on ? 1 : 0; WritePrivateProfileStringW(L"Settings", L"DetailFlatView", on ? L"1" : L"0", (g_dir + L"\\WoLongVR.ini").c_str()); }  // kept: Steve likes it, still on trial
 // CPU timing (build 7 probe): wall time of each eye's RENDER_EXEC on the window thread, of the game's present function
 // and of IDXGISwapChain::Present, to tell a CPU-bound pair from a GPU-bound one (Steve's 60 pairs did not move with DLSS).
 static std::atomic<uint64_t> t_hist{0}, t_eff{0};
@@ -2030,6 +2030,7 @@ static void InitThread() {
     g_hist = Ini(L"Hist", 15);
     g_gpuCull = Ini(L"GpuCull", 0);
     g_fix8 = Ini(L"Fix8", 30);
+    g_cullLodFov = GetPrivateProfileIntW(L"Settings", L"DetailFlatView", 0, (g_dir + L"\\WoLongVR.ini").c_str());
     if (Ini(L"WaitProbe", 0)) HookWaits();  // lab probe, off for players
     g_followGpu = Ini(L"FollowGpu", 0);
     wxr::SetTrueRate(Ini(L"TrueRate", 1));  // Steve 2026-11-26: never drop the game's rate; off
@@ -2168,6 +2169,8 @@ static void VrBaseline() {
     if (dlss == 5) set("resolution_scaling_type", "BILINEAR");  // test: no DLSS, to tell DLSS effects from others
     // Build 14: volumetric clouds keep one reprojection history for both eyes (tenth pass): Steve's left eye had a flat
     // sky where the right had clouds. Off by default in VR (the painted sky stays, RigB 2026-11-26 cl_cmp.jpg). Ini CloudsOff.
+    { wchar_t sb[8]; GetPrivateProfileStringW(L"Settings", L"ShadowDistance", L"0", sb, 8, (g_dir + L"\\WoLongVR.ini").c_str()); int sd = _wtoi(sb);
+      static const char* kSd[4] = {nullptr, "LOW", "NORMAL", "HIGH"}; if (sd >= 1 && sd <= 3) set("shadow_distance", kSd[sd]); }
     { wchar_t cb[8]; GetPrivateProfileStringW(L"Settings", L"CloudsOff", L"1", cb, 8, (g_dir + L"\\WoLongVR.ini").c_str()); if (_wtoi(cb)) set("volumetric_cloud", "OFF"); }
     if (t == orig) { if (baseline) WritePrivateProfileStringW(L"Settings", L"BaselineDone", L"1", (g_dir + L"\\WoLongVR.ini").c_str()); Log("BASELINE graphics_option.json already as wanted (DLSS %s)", dlss >= 1 && dlss <= 4 ? kModes[dlss] : dlss == 5 ? "off" : "game's own"); return; }
     std::wstring bak = path + L".wolongvr_backup";
