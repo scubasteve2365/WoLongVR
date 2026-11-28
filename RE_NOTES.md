@@ -338,3 +338,9 @@ Steve (build 25): neither test switch, in any combination, fixed the shadow popp
 Steve marked the hard edge in two of his 2026-11-25 snapshots: a straight line across the ground a few metres ahead, shadowed on the near side, lit beyond, where the cliff's shadow should continue. A cascade boundary.
 - Build 27: SHADOW_FIT gets the record with the game's own projection and FOV fields (kept per record from the source camera before the culling camera is put in, then CAM_UPDATE), restored right after the fit. Test tab row "Shadows fitted to flat view" (ini ShadowFitFlat, default On).
 - RigB at spawn: 4320 shadow fits per 5 s (3 a tick, one is the record's: 720 with the flat lens). With the flat lens the left cliff face and ground show noticeably more shadow (`evidence\WoLongVR\2026-11-28\sf_cmp.jpg`): the wide culling lens was thinning the cascades. Not verified against Steve's spot. No crash.
+
+## 2026-11-28 (RigB): build 28 probe, baked shadow and caster test
+Steve (build 27): no setting changes the hard edge. Twelfth pass (HOOK_MAP, c9b388d) proposed baked shadows painted into outer cascades. Build 28 (lab only) hooks BAKED_SETUP.call (stub saves r15 = record), BAKED_DRAW.call, CASTER_CASCADE.call; live `bakedmask N`, `castall 1`.
+- RigB, Mt. Dongshan start area and the cliff edge by the wooden fort: baked setups 0 and baked draws 0 per 5 s, with VR on and with VR=0. The baked shadow does not run here at all. Caster cascade tests about 930k per 5 s in VR (43% in), 290k flat.
+- `castall 1` (every caster into every cascade): no visible change at the fort cliff (`evidence\WoLongVR\2026-11-28\ca_cmp.jpg`).
+- Flat (VR=0, 1920x1080) at the same route (`flat.jpg`): shadows look like the VR ones; no obvious edge in either at this spot. Steve's edge spot not reached. Asked Steve to check his spot with the mod's VR=0.

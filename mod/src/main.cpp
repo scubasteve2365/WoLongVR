@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 27";
+static const char* kVersion = "build 28";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -1163,6 +1163,33 @@ static void HeadYawPitch(const wxr::Views& v, float* yaw, float* pitch) {
     *yaw = std::atan2(-fx, -fz);  // left positive
     *pitch = std::asin(std::fmax(-1.f, std::fmin(1.f, fy)));
 }
+
+// Build 28 probe (HOOK_MAP twelfth pass): the baked shadow. BAKED_SETUP.call has the frame camera record in r15, which a
+// call-site stub does not pass: this stub stores r15 in a slot first. Live: `bakedmask N` (-1 leaves the record alone,
+// else writes record +0xe08), `castall 1` (every caster into every cascade, test only).
+static Gen6Fn o_bakedSetup, o_bakedDraw, o_casterCascade;
+static uint8_t** g_bakedR15 = nullptr;
+static std::atomic<int> g_bakedMask{-1}, g_castAll{0};
+static std::atomic<uint64_t> c_bakedSetup{0}, c_bakedDraw{0}, c_casterTests{0}, c_casterIn{0};
+static std::atomic<uint32_t> g_bakedLastMask{0xffffffff}; static std::atomic<uint64_t> g_bakedLastData{0}, g_bakedLastRec{0};
+static uint64_t __fastcall H_bakedSetup(void* a, void* b, void* c, void* d, void* e, void* f) {
+    c_bakedSetup++;
+    uint8_t* rec = g_bakedR15 ? *g_bakedR15 : nullptr;
+    if (rec) {
+        int m = g_bakedMask;
+        if (m >= 0) *(uint32_t*)(rec + 0xe08) = (uint32_t)m;
+        g_bakedLastMask = *(uint32_t*)(rec + 0xe08); g_bakedLastData = *(uint64_t*)(rec + 0x25c8); g_bakedLastRec = (uint64_t)rec;
+    }
+    return o_bakedSetup(a, b, c, d, e, f);
+}
+static uint64_t __fastcall H_bakedDraw(void* a, void* b, void* c, void* d, void* e, void* f) { c_bakedDraw++; return o_bakedDraw(a, b, c, d, e, f); }
+static uint64_t __fastcall H_casterCascade(void* a, void* b, void* c, void* d, void* e, void* f) {
+    c_casterTests++;
+    uint64_t r = o_casterCascade(a, b, c, d, e, f);
+    if ((uint32_t)r) c_casterIn++;
+    if (g_castAll) return 1;
+    return r;
+}
 static Gen6Fn o_aimInput;
 static uint64_t __fastcall H_aimInput(void* mode, void* b, void* c, void* d, void* e, void* f) {
     static float lastYaw = 0, lastPitch = 0, comp = 0;
@@ -1710,6 +1737,9 @@ static void __fastcall StatsMaybe() {
       Log("FIX8 bits %d | shadow fits %llu, inside a pair %llu, with the flat lens %llu | effect camera writes %llu (lists %d) | effect list begins %llu, inside a pair %llu, lock timeouts %llu | exposure write-backs skipped (left eye) %llu | fog swapped back %llu | hair steps zeroed (right eye) %llu",
           g_fix8, (unsigned long long)c_shadowFit.exchange(0), (unsigned long long)c_shadowFitInPair.exchange(0), (unsigned long long)c_shadowFlat.exchange(0), (unsigned long long)c_effCamWrites.exchange(0), g_effListN.load(), (unsigned long long)c_effBegin.exchange(0), (unsigned long long)c_effBeginInPair.exchange(0), (unsigned long long)c_effLockTimeout.exchange(0),
           (unsigned long long)c_expoSkipped.exchange(0), (unsigned long long)c_fogSwapped.exchange(0), (unsigned long long)c_hairZeroed.exchange(0));
+      Log("BAKED shadow setups %llu, baked draws %llu | record %llx mask +0xe08 %x, baked data +0x25c8 %llx | caster cascade tests %llu, in %llu | bakedmask %d castall %d",
+          (unsigned long long)c_bakedSetup.exchange(0), (unsigned long long)c_bakedDraw.exchange(0), (unsigned long long)g_bakedLastRec.load(), g_bakedLastMask.load(), (unsigned long long)g_bakedLastData.load(),
+          (unsigned long long)c_casterTests.exchange(0), (unsigned long long)c_casterIn.exchange(0), g_bakedMask.load(), g_castAll.load());
       Log("GPUCULL game's GPU occlusion culling %s (enable byte %d), ticks switched off by the mod %llu | packet +0x256: 0 x%llu, not 0 x%llu",
           g_gpuCull ? "left to the game" : "off while VR runs", g_gpuCullEnable ? *g_gpuCullEnable : -1, (unsigned long long)c_gpuCullOff.exchange(0),
           (unsigned long long)c_pkt256[0].exchange(0), (unsigned long long)c_pkt256[1].exchange(0));
@@ -1825,6 +1855,8 @@ static void Command(const std::string& line) {
     else if (c == "cullfov") g_cullLodFov = (int)a;
     else if (c == "cullnarrow") g_cullNarrow = (int)a;
     else if (c == "shadowflat") g_shadowFlat = (int)a;
+    else if (c == "bakedmask") g_bakedMask = (int)a;
+    else if (c == "castall") g_castAll = (int)a;
     else if (c == "fakeyaw") g_fakeYaw = a;
     else if (c == "fromgame") g_fromGame = (int)a;
     else if (c == "freepresent") g_freePresent = (int)a;
@@ -2071,6 +2103,23 @@ static void InitThread() {
       if (ai) HookCall("AIM_INPUT", ai, (void*)H_aimInput, (void**)&o_aimInput); }
     { uint8_t* sf = Need("SHADOW_FIT.call", "48 8B 8C C1 ?? ?? ?? ?? 89 54 24 20 48 8B D6 E8", 0, 15);
       if (sf) HookCall("SHADOW_FIT", sf, (void*)H_shadowFit, (void**)&o_shadowFit); else g_fix8 &= ~32; }
+
+    { uint8_t* bs = Need("BAKED_SETUP.call", "48 8B 52 08 48 8B CB E8 ?? ?? ?? ?? 48 8B 83 ?? ?? ?? ?? 48 85 C0", 0, 7);
+      uint8_t* bd = Need("BAKED_DRAW.call", "48 8D 95 ?? ?? ?? ?? 48 8B CB E8 ?? ?? ?? ?? 48 8B 03 48 8B CB FF 90", 0, 10);
+      uint8_t* cc = Need("CASTER_CASCADE.call", "F3 0F 11 44 24 20 49 8B D5 E8 ?? ?? ?? ?? 85 C0", 0, 9);
+      if (bs) {
+          uint8_t* st = NearAlloc(bs);
+          if (st && HookCall("BAKED_SETUP", bs, (void*)H_bakedSetup, (void**)&o_bakedSetup)) {
+              // HookCall built its own stub: point the call at this one instead, which saves r15 then jumps to the detour.
+              g_bakedR15 = (uint8_t**)(st + 0x40);
+              st[0] = 0x4C; st[1] = 0x89; st[2] = 0x3D; *(int32_t*)(st + 3) = (int32_t)((st + 0x40) - (st + 7));  // mov [rip+x], r15
+              st[7] = 0xFF; st[8] = 0x25; *(int32_t*)(st + 9) = 0; *(void**)(st + 13) = (void*)H_bakedSetup;         // jmp [rip+0]
+              DWORD old; VirtualProtect(bs + 1, 4, PAGE_EXECUTE_READWRITE, &old);
+              *(int32_t*)(bs + 1) = (int32_t)(st - (bs + 5));
+              VirtualProtect(bs + 1, 4, old, &old); FlushInstructionCache(GetCurrentProcess(), bs, 5);
+          } } 
+      if (bd) HookCall("BAKED_DRAW", bd, (void*)H_bakedDraw, (void**)&o_bakedDraw);
+      if (cc) HookCall("CASTER_CASCADE", cc, (void*)H_casterCascade, (void**)&o_casterCascade); }
     { uint8_t* b1 = Need("EFFLIST_BEGIN.call1", "48 8B 4D 80 4C 8B C6 48 8B 44 24 60 48 05 ?? ?? ?? ?? 4C 89 6C 24 20 48 85 C9 4C 8D 89 ?? ?? ?? ?? 48 8B CF 4C 0F 44 C8 E8", 0, 40);
       uint8_t* b2 = Need("EFFLIST_BEGIN.call2", "4D 8D 8D ?? ?? ?? ?? 49 8B CE 4C 0F 44 C8 48 8B 45 80 48 89 44 24 20 E8", 0, 23);
       uint8_t* e1 = Need("EFFLIST_END.call1", "49 8B 4D 18 48 85 C9 74 21 49 8D 55 40 E8 ?? ?? ?? ?? 49 8B 4D 18 83 41 08 FF 75 06 48 8B 01 FF 50 18 49 C7 45 18 ?? ?? ?? ?? 8B 47 44", 0, 13);
