@@ -333,3 +333,8 @@ Steve (build 24): much better; only shadows "jumping in and out", like a shadow 
 ## 2026-11-28: build 26, Shadow distance row
 Steve (build 25): neither test switch, in any combination, fixed the shadow popping and the hard line. He likes "Detail by flat view" and wants it kept for trial: now saved (ini DetailFlatView).
 - Build 26: Test tab row "Shadow distance" (Game's setting / Low / Normal / High), written to graphics_option.json `shadow_distance` at launch like the DLSS row (tokens LOW, NORMAL, HIGH from the exe). Not launched on RigB (busy with another game); the json path is the same as the DLSS row's, proven earlier.
+
+## 2026-11-28 (RigB): build 27, shadow cascades fitted to the flat lens
+Steve marked the hard edge in two of his 2026-11-25 snapshots: a straight line across the ground a few metres ahead, shadowed on the near side, lit beyond, where the cliff's shadow should continue. A cascade boundary.
+- Build 27: SHADOW_FIT gets the record with the game's own projection and FOV fields (kept per record from the source camera before the culling camera is put in, then CAM_UPDATE), restored right after the fit. Test tab row "Shadows fitted to flat view" (ini ShadowFitFlat, default On).
+- RigB at spawn: 4320 shadow fits per 5 s (3 a tick, one is the record's: 720 with the flat lens). With the flat lens the left cliff face and ground show noticeably more shadow (`evidence\WoLongVR\2026-11-28\sf_cmp.jpg`): the wide culling lens was thinning the cascades. Not verified against Steve's spot. No crash.

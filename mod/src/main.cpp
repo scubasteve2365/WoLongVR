@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 26";
+static const char* kVersion = "build 27";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -181,7 +181,8 @@ static int g_mode = 1;
 static int g_drawEye = -1;                        // window thread: the eye RENDER_EXEC is drawing now
 static wxr::Views g_drawViews;
 static int g_lensFields = 1;                 // ini LensFields
-static std::atomic<int> g_cullLodFov{0};     // ini CullLodFov (lab `cullfov`): culling camera keeps the game's FOV fields
+static std::atomic<int> g_cullLodFov{0};
+static std::atomic<int> g_cullNarrow{0};     // lab `cullnarrow`     // ini CullLodFov (lab `cullfov`): culling camera keeps the game's FOV fields
 static std::atomic<int> g_followGpu{0};       // ini FollowGpu: tick rate follows the pair rate the GPU reaches
 static std::atomic<bool> g_decoupled{true};  // menu: Decoupled pitch (Steve 2026-11-26: default On)
 static std::atomic<float> g_worldScale{1.f}; // menu: World scale
@@ -202,7 +203,7 @@ static std::atomic<bool> g_eyeDump{false}, g_effDump{false};
 // start from these: starting from the record (which holds the culling camera, already turned and moved by the head)
 // applied the head pose twice: double turn, double move (Steve's "orbit" in build 3; RigB 2026-11-23: 30 degree head
 // turn gave a 60 degree view turn).
-struct RecViews { void* rec; wxr::Views views; float game[12]; };
+struct RecViews { void* rec; wxr::Views views; float game[12]; float gproj[16]; float gfov, gasp; };
 static RecViews g_recViews[8];
 static int g_recAt = 0;
 static std::atomic<uint64_t> c_exec{0}, c_execNoRec{0};
@@ -311,7 +312,12 @@ static void CullCamera(uint8_t* c, const wxr::Views& v) {
     float h = std::fmax(-l, r) * 1.05f, vv = std::fmax(u, -d) * 1.05f;
     m.fov[0][0] = -std::atan(h); m.fov[0][1] = std::atan(h); m.fov[0][2] = std::atan(vv); m.fov[0][3] = -std::atan(vv);
     float fov0 = *(float*)(c + 0x148), asp0 = *(float*)(c + 0x14c);
+    alignas(16) float proj0[16]; memcpy(proj0, c + 0xc0, 64);
     HeadCamera(c, 0, m);
+    if (g_cullNarrow) {  // lab: culling camera keeps the game's own lens (shadow range test)
+        memcpy(c + 0xc0, proj0, 64); *(float*)(c + 0x148) = fov0; *(float*)(c + 0x14c) = asp0;
+        if (g_camUpdate) g_camUpdate(c, true, false);
+    }
     if (g_cullLodFov) { *(float*)(c + 0x148) = fov0; *(float*)(c + 0x14c) = asp0; }  // lab: the game's own FOV for LOD and size culling
 }
 
@@ -653,6 +659,7 @@ static void* __fastcall H_ctor(void* rec, void* alloc, uint8_t* src, float a4, u
         std::lock_guard<std::mutex> lk(g_tagMx);
         RecViews& t = g_recViews[g_recAt++ & 7];
         t.rec = r; t.views = g_pairViews; memcpy(t.game, save + 0x10, sizeof t.game);
+        memcpy(t.gproj, save + 0xc0, 64); t.gfov = *(float*)(save + 0x148); t.gasp = *(float*)(save + 0x14c);
     }
     if (touch) memcpy(src, save, sizeof save);
     return r;
@@ -1095,6 +1102,8 @@ static uint64_t __fastcall H_effEnd(void* a, void* b, void* c, void* d, void* e,
 // shared shadow mapper that the draw reads at draw time, so a refit for the next tick between the left and the right
 // draw gives the eyes different shadows. The fit goes under the same pair lock as the effect lists (Fix8 bit 32).
 static Gen6Fn o_shadowFit;
+static std::atomic<int> g_shadowFlat{0};
+static std::atomic<uint64_t> c_shadowFlat{0};
 static std::atomic<uint64_t> c_shadowFit{0}, c_shadowFitInPair{0};
 static uint64_t __fastcall H_shadowFit(void* a, void* b, void* c, void* d, void* e, void* f) {
     c_shadowFit++;
@@ -1106,7 +1115,25 @@ static uint64_t __fastcall H_shadowFit(void* a, void* b, void* c, void* d, void*
         g_effWaiting--;
         if (!held) c_effLockTimeout++;
     }
+    // Test (build 27): fit the shadow cascades with the game's own flat lens instead of the wide culling lens. Steve's
+    // snapshots show a straight hard edge a few metres ahead where the cliff shadow ends: a cascade boundary.
+    alignas(16) uint8_t keep[0x150]; bool swapped = false;
+    if (g_shadowFlat && a) {
+        uint8_t* rec = (uint8_t*)a;
+        std::lock_guard<std::mutex> lk(g_tagMx);
+        for (int k = 1; k <= 8; k++) {
+            RecViews& t = g_recViews[(g_recAt - k) & 7];
+            if (t.rec == rec && t.gfov > 0.1f) {
+                memcpy(keep, rec + 0x10, sizeof keep);
+                memcpy(rec + 0xc0, t.gproj, 64); *(float*)(rec + 0x148) = t.gfov; *(float*)(rec + 0x14c) = t.gasp;
+                if (g_camUpdate) g_camUpdate(rec, true, false);
+                swapped = true; c_shadowFlat++;
+                break;
+            }
+        }
+    }
     uint64_t r = o_shadowFit(a, b, c, d, e, f);
+    if (swapped) { memcpy((uint8_t*)a + 0x10, keep, sizeof keep); }
     if (held) g_effLock.unlock();
     return r;
 }
@@ -1208,6 +1235,8 @@ static void WaitLog(double pairs) {
     Log("%s", b);
 }
 static bool DevShadowLock() { return (g_fix8 & 32) != 0; }
+static bool DevShadowFlat() { return g_shadowFlat != 0; }
+static void DevSetShadowFlat(bool on) { g_shadowFlat = on ? 1 : 0; WritePrivateProfileStringW(L"Settings", L"ShadowFitFlat", on ? L"1" : L"0", (g_dir + L"\\WoLongVR.ini").c_str()); }
 static void DevSetShadowLock(bool on) { if (on) g_fix8 |= 32; else g_fix8 &= ~32; }
 static bool DevCullFov() { return g_cullLodFov != 0; }
 static void DevSetCullFov(bool on) { g_cullLodFov = on ? 1 : 0; WritePrivateProfileStringW(L"Settings", L"DetailFlatView", on ? L"1" : L"0", (g_dir + L"\\WoLongVR.ini").c_str()); }  // kept: Steve likes it, still on trial
@@ -1678,8 +1707,8 @@ static void __fastcall StatsMaybe() {
           if (lastT) { double span = (now - lastT) * 10000.0; Log("THREADS window thread busy %.0f%%, command thread busy %.0f%% | GPU busy per draw %.2f ms (gaps removed)", span > 0 ? 100.0 * (w - lastWin) / span : 0, span > 0 ? 100.0 * (c - lastCmd) / span : 0, gpu::TakeBusy()); }
           lastWin = w; lastCmd = c; lastT = now;
       }
-      Log("FIX8 bits %d | shadow fits %llu, inside a pair %llu | effect camera writes %llu (lists %d) | effect list begins %llu, inside a pair %llu, lock timeouts %llu | exposure write-backs skipped (left eye) %llu | fog swapped back %llu | hair steps zeroed (right eye) %llu",
-          g_fix8, (unsigned long long)c_shadowFit.exchange(0), (unsigned long long)c_shadowFitInPair.exchange(0), (unsigned long long)c_effCamWrites.exchange(0), g_effListN.load(), (unsigned long long)c_effBegin.exchange(0), (unsigned long long)c_effBeginInPair.exchange(0), (unsigned long long)c_effLockTimeout.exchange(0),
+      Log("FIX8 bits %d | shadow fits %llu, inside a pair %llu, with the flat lens %llu | effect camera writes %llu (lists %d) | effect list begins %llu, inside a pair %llu, lock timeouts %llu | exposure write-backs skipped (left eye) %llu | fog swapped back %llu | hair steps zeroed (right eye) %llu",
+          g_fix8, (unsigned long long)c_shadowFit.exchange(0), (unsigned long long)c_shadowFitInPair.exchange(0), (unsigned long long)c_shadowFlat.exchange(0), (unsigned long long)c_effCamWrites.exchange(0), g_effListN.load(), (unsigned long long)c_effBegin.exchange(0), (unsigned long long)c_effBeginInPair.exchange(0), (unsigned long long)c_effLockTimeout.exchange(0),
           (unsigned long long)c_expoSkipped.exchange(0), (unsigned long long)c_fogSwapped.exchange(0), (unsigned long long)c_hairZeroed.exchange(0));
       Log("GPUCULL game's GPU occlusion culling %s (enable byte %d), ticks switched off by the mod %llu | packet +0x256: 0 x%llu, not 0 x%llu",
           g_gpuCull ? "left to the game" : "off while VR runs", g_gpuCullEnable ? *g_gpuCullEnable : -1, (unsigned long long)c_gpuCullOff.exchange(0),
@@ -1794,6 +1823,8 @@ static void Command(const std::string& line) {
     else if (c == "eyedump") g_eyeDump = true;
     else if (c == "effdump") g_effDump = true;
     else if (c == "cullfov") g_cullLodFov = (int)a;
+    else if (c == "cullnarrow") g_cullNarrow = (int)a;
+    else if (c == "shadowflat") g_shadowFlat = (int)a;
     else if (c == "fakeyaw") g_fakeYaw = a;
     else if (c == "fromgame") g_fromGame = (int)a;
     else if (c == "freepresent") g_freePresent = (int)a;
@@ -2030,6 +2061,7 @@ static void InitThread() {
     g_hist = Ini(L"Hist", 15);
     g_gpuCull = Ini(L"GpuCull", 0);
     g_fix8 = Ini(L"Fix8", 30);
+    g_shadowFlat = GetPrivateProfileIntW(L"Settings", L"ShadowFitFlat", 1, (g_dir + L"\\WoLongVR.ini").c_str());
     g_cullLodFov = GetPrivateProfileIntW(L"Settings", L"DetailFlatView", 0, (g_dir + L"\\WoLongVR.ini").c_str());
     if (Ini(L"WaitProbe", 0)) HookWaits();  // lab probe, off for players
     g_followGpu = Ini(L"FollowGpu", 0);
