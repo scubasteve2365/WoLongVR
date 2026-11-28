@@ -191,6 +191,10 @@ SIGS = [
     ('BAKED_SETUP.call', '48 8B 52 08 48 8B CB E8 ?? ?? ?? ?? 48 8B 83 ?? ?? ?? ?? 48 85 C0', 29338763, ('call', 7, 30022128)),
     ('BAKED_CASCADE.site', '8B 95 ?? ?? ?? ?? 41 85 97 ?? ?? ?? ?? 0F 84 ?? ?? ?? ?? 8B 85 ?? ?? ?? ?? 85 C0 74 17', 29339252, None),
     ('BAKED_DRAW.call', '48 8D 95 ?? ?? ?? ?? 48 8B CB E8 ?? ?? ?? ?? 48 8B 03 48 8B CB FF 90', 29339443, ('call', 10, 30022752)),
+    ('CASCADE_MTX_STEP.body', '48 8D 83 ?? ?? ?? ?? 48 8D 93 ?? ?? ?? ?? 48 89 44 24 28 48 89 54 24 20', 30195735, ('func', 71, 30195664)),
+    ('CASCADE_MATRIX.call', '48 8B D3 48 89 5C 24 70 49 8B CD E8', 30206329, ('call', 11, 25440544)),
+    ('CASCADE_MATRIX.each', '48 8D 14 31 49 69 CA ?? ?? ?? ?? 48 03 CB E8 ?? ?? ?? ?? FF C7', 25440634, ('call', 14, 25416192)),
+    ('CASTER_BOUNDS.body', 'F0 44 0F B1 09 89 44 24 08 F3 0F 10 44 24 08', 25245548, ('func', 12, 25245536)),
 ]
 
 # name, RTTI type name, vtable slot, expected function rva

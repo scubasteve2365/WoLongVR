@@ -24,7 +24,7 @@ The analysis copy is for reading only: never run it, never ship it, never put it
 
 ## How to read the signatures
 
-- Every pattern matches exactly once in the executable sections of the analysis copy (`tools\sigcheck.py`, 185 of 185 rows after the twelfth pass). `??` is a wildcard: every 4-byte displacement, 4-byte immediate and call or jump distance is wildcarded.
+- Every pattern matches exactly once in the executable sections of the analysis copy (`tools\sigcheck.py`, 189 of 189 rows after the thirteenth pass). `??` is a wildcard: every 4-byte displacement, 4-byte immediate and call or jump distance is wildcarded.
 - No pattern starts on a function's first bytes. A function is found either from a **call site** (take the call's target and check it) or from a pattern **inside the body** (function start = match minus the delta given). Where both exist they must agree.
 - "disp32 resolves to" means: read the 4-byte displacement at that offset; the address is the end of that instruction plus the displacement.
 - Classes named with RTTI can also be found by their type name (`.?AV...@@`): sigcheck prints 7 vtable slots found that way. The engine's own objects (camera object, 3D view, post effect parameters) have **no RTTI**.
@@ -1267,6 +1267,75 @@ Not proven: that static scenery is left out of those cascades' caster lists when
 
 Sigcheck: 185 of 185.
 
+## Thirteenth pass (2026-11-28): the cascade's depth range toward the light
+
+Static reading only, same analysis copy, nothing run. "Proven" means read in the code. Kept short.
+
+**Short answer.** The near bound toward the light is not set by the fit and not by the frustum. It is **the lowest depth of the caster boxes that were accepted for that cascade this tick**, collected into the cascade record while models are registered. And the cascade matrices are **not** made in the fit: they are made **at draw time**, in every `RENDER_EXEC`, from that shared record. So the plane that cuts the boulder is most likely a near bound that was read while the update side was still collecting casters for a newer tick (assumed, see below). Either way the fix asked for is simple: lower the near bound in a copy of the record at the one call that builds a cascade's matrix.
+
+Correction to the tenth and twelfth pass: exe+1814d90 does not make the matrices. It lays out the cascade rectangles in the shadow map (exe+1814f20). The matrices at mapper +0x5d0, +0x6d0 and +0x870 are written by exe+1843120.
+
+### Where z lives
+
+Cascade record C = mapper +0x8f0 + cascade x 0xb0 (the "calc" object is mapper +0x8f0; cascade count calc +0x2d0 = mapper +0xbc0; camera pointer calc +0x2e0).
+
+| Record offset | What | Written by |
+|---|---|---|
+| +0x00, +0x04, +0x08 | cascade box min x, y, z in light space | the fit (exe+183ce60), then overwritten for x, y, z, w by the game's copy from mapper +0x12b0 (slot 10, exe+1ccbf20) |
+| +0x10, +0x14, +0x18 | cascade box max x, y, z. **+0x18 is the far depth** | same |
+| **+0x20, +0x24, +0x28** | **min x, y, z of the accepted caster boxes. +0x28 is the near bound toward the light** | exe+1813760 (`CASTER_BOUNDS.body`), from the caster test exe+18138e0, one atomic "keep the smaller" per caster, on the update side while models are registered |
+| +0x30, +0x34, +0x38 | max x, y, z of the accepted caster boxes | same |
+| +0x40 | set by the fit (meaning not read) | exe+183ce60 |
+| **+0x44** | **1 once any caster was accepted** | exe+18138e0 (`xchg`) |
+| +0x48 | a mode switch for the matrix builder | |
+| +0x60 | passed to the caster box transform | |
+
+The caster test takes a lower limit for a caster's min z as an argument, and the game passes minus FLT_MAX, so nothing is cut there (twelfth pass stands).
+
+### Where the matrices are made
+
+Per draw, on the window thread: view draw exe+1bf91b0, shadow branch, calls exe+1ccbfd0 (`CASCADE_MTX_STEP.body`), which calls exe+1cce940, which calls **exe+1843120** `(rcx = calc, rdx = mapper +0x5d0, r8 = mapper +0x6d0, r9 = mapper +0x870)` (`CASCADE_MATRIX.call`). That loops over the cascades and calls **exe+183d200** for each (`CASCADE_MATRIX.each`): `rcx` = cascade record, `rdx` = this cascade's output at +0x5d0, `r8` = the cascade's light matrix (calc +0x2f0 + cascade x 0x40), `r9` = its entry at +0x870, stack = camera.
+
+What exe+183d200 takes from the record when +0x44 is not 0 (exe+183d301):
+- **near = record +0x28** (the casters' min z, used as it is)
+- far = the smaller of record +0x18 and +0x38, but not less than near
+- x from max(+0x00, +0x20) to min(+0x10, +0x30), y the same way: the cascade box cut down to the casters
+
+When +0x44 is 0 it falls back to the box itself or to the camera.
+
+The receive constants (`SHADOW_RECV.body`) and the baked shadow pass read the matrices this step wrote, so whatever is changed here is used the same way by the map and by the lookup.
+
+### Why a plane can cut a caster (assumed)
+
+The record is shared between the two threads. The update side refits it and then fills +0x20 to +0x38 caster by caster, over the whole registration of a tick. The window thread reads it whenever a draw reaches the shadow branch. If that read falls into a tick whose registration is not finished, +0x28 only covers the casters seen so far and everything nearer to the light is clipped by the near plane. The pair lock of the tenth pass covers the fit call only, not the registration after it. With two draws per tick the second eye reads later, so this would show in VR and not flat. Not proven: where +0x20 to +0x44 are reset each tick was not found, and the look-down case may add to it. A cheap check: log record +0x28 of each cascade at `CASCADE_MATRIX.each` for both eyes while standing still. If it differs between the eyes or jumps from pair to pair, this is it.
+
+### Hook to lower the near bound
+
+Hook `CASCADE_MATRIX.each` (the call at match +0xe, exe+1843188). In the hook copy the 0xb0 bytes of the record to a local, then in the copy:
+- `+0x28 = +0x28 minus an extra depth` (start with something large, such as 100 world units, as a test),
+- if +0x44 is 0, leave it alone (the fallback path has no caster bounds to extend),
+
+and call the original with `rcx` = the copy. Nothing shared is written, the map and the lookup stay in step because both use the matrix this call produces, and the next draw starts from the game's record again. The cost is depth precision in the shadow map: if shadow acne or peter-panning shows, lower the extra depth.
+
+Calling exe+1843120 again is safe in the same sense (it only reads the records and writes the three outputs), but it is not needed.
+
+A fix at the cause instead of the symptom would be to hold the casters' bounds steady for a pair (keep the lowest +0x28 seen for each cascade over the last tick or two and use that in the copy). Same hook.
+
+### Depth clamp
+
+Not traced. The shadow map's raster state is set in the mapper's begin (game slot 16, exe+1ccc820 into exe+1ccc9c0) and was not decoded. The test above answers it in practice: if lowering +0x28 removes the cut, the clip is the near plane and there is no depth clamp. If it does not, send it back.
+
+### New signatures (thirteenth pass)
+
+| Name | What it is | Address | Signature | Proven or assumed |
+|---|---|---|---|---|
+| `CASCADE_MTX_STEP.body` | Game mapper step exe+1ccbfd0, called from the view draw: builds the cascade matrices per draw | match exe+1ccc017; function start exe+1ccbfd0 (match minus 0x47) | `48 8D 83 ?? ?? ?? ?? 48 8D 93 ?? ?? ?? ?? 48 89 44 24 28 48 89 54 24 20` | Proven statically: one caller (exe+1bf91b0) |
+| `CASCADE_MATRIX.call` | exe+1cce940 calls exe+1843120 `(calc, +0x5d0, +0x6d0, +0x870)` | match exe+1cce979; call at match+0xb goes to exe+1843120 | `48 8B D3 48 89 5C 24 70 49 8B CD E8` | Proven statically |
+| `CASCADE_MATRIX.each` | **The hook.** exe+1843120 calls exe+183d200 once per cascade, `rcx` = cascade record | match exe+184317a; call at match+0xe goes to exe+183d200 | `48 8D 14 31 49 69 CA ?? ?? ?? ?? 48 03 CB E8 ?? ?? ?? ?? FF C7` | Proven statically. That lowering +0x28 removes the cut is assumed |
+| `CASTER_BOUNDS.body` | exe+1813760: keeps the smallest caster min in record +0x20, +0x24, +0x28 | match exe+181376c; function start exe+1813760 (match minus 0xc) | `F0 44 0F B1 09 89 44 24 08 F3 0F 10 44 24 08` | Proven statically |
+
+Sigcheck: 189 of 189.
+
 ## Checking the signatures
 
 On RigB:
@@ -1275,4 +1344,4 @@ On RigB:
 py -3.12 C:\VRLab\games\WoLongVR\tools\sigcheck.py
 ```
 
-It scans the analysis copy in `re\` by default (pass another path as the first argument), every executable section by its flags, and prints the match count per signature. Expected last line: `RESULT: 185 of 185 rows pass (every signature matches exactly once)`. Pointing it at the Steam exe gives 0 matches, because `.text` is encrypted there. After a game patch: make a new analysis copy with Steamless, run the check, and send any row that is not 1 back to Fable.
+It scans the analysis copy in `re\` by default (pass another path as the first argument), every executable section by its flags, and prints the match count per signature. Expected last line: `RESULT: 189 of 189 rows pass (every signature matches exactly once)`. Pointing it at the Steam exe gives 0 matches, because `.text` is encrypted there. After a game patch: make a new analysis copy with Steamless, run the check, and send any row that is not 1 back to Fable.
