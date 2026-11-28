@@ -90,6 +90,7 @@ static void NavSound(int kind /*0 move, 1 change, 2 tab, 3 open, 4 close*/) {
 static bool DevShadowLock(); static void DevSetShadowLock(bool on);
 static bool DevCullFov(); static void DevSetCullFov(bool on);
 static bool DevShadowFlat(); static void DevSetShadowFlat(bool on);
+static bool DevShadowNear(); static void DevSetShadowNear(bool on);
 
 namespace menu {
 
@@ -127,6 +128,7 @@ static void Build() {
             {"HUD distance", Value, "How far the HUD panel stands in front of you, in metres."}}},
         {"Test", {
             {"Shadow sync", Value, "Test switch for shadows that jump in and out. On: the game's shadow setup waits until both eyes are drawn, so both use the same shadows. It can slow the game if the GPU or CPU can't hold your headset's rate. Not saved."},
+            {"Shadow reach toward the sun", Value, "Test switch for shadows cut off by a straight line. On: the shadow map reaches further toward the sun and holds that reach steady, so tall rocks are never sliced. Saved."},
             {"Shadows fitted to flat view", Value, "Test switch for the hard shadow edge a few metres ahead. On: the game lays out its shadow rings for its own flat-screen view instead of the headset's wide one. Saved."},
             {"Shadow distance", Value, "The game's Shadow Distance setting, from the next launch: how far from the camera sharp shadows reach. Try High if shadows pop in and out or end at a hard line. Game's setting leaves it alone."},
             {"Detail by flat view", Value, "Test switch for shadows or details that pop in and out with distance. On: the game judges detail and small-object culling with its own flat-screen field of view instead of the headset's wider one. Saved."}}},
@@ -151,6 +153,7 @@ static void ValueText(const std::string& l, char* out, size_t n) {
     else if (l == "Picture") { static const char* k[3] = {"Auto", "Steady", "Panel"}; sprintf_s(out, n, "%s", k[g_set.picture]); }
     else if (l == "HUD") sprintf_s(out, n, "%s", g_set.hudMode ? "Follows head" : "Fixed");
     else if (l == "Shadow sync") sprintf_s(out, n, "%s", DevShadowLock() ? "On" : "Off");
+    else if (l == "Shadow reach toward the sun") sprintf_s(out, n, "%s", DevShadowNear() ? "On" : "Off");
     else if (l == "Shadows fitted to flat view") sprintf_s(out, n, "%s", DevShadowFlat() ? "On" : "Off");
     else if (l == "Shadow distance") { static const char* k[4] = {"Game's setting", "Low", "Normal", "High"}; sprintf_s(out, n, "%s (next launch)", k[g_set.shadowDist]); }
     else if (l == "Detail by flat view") sprintf_s(out, n, "%s", DevCullFov() ? "On" : "Off");
@@ -176,6 +179,7 @@ static void Change(const std::string& l, int dir) {
     else if (l == "Decoupled pitch") g_set.decoupled = g_set.decoupled ? 0 : 1;
     else if (l == "Picture") { g_set.picture = (g_set.picture + dir + 3) % 3; wxr::SetPicture(g_set.picture); }
     else if (l == "HUD") g_set.hudMode = g_set.hudMode ? 0 : 1;
+    else if (l == "Shadow reach toward the sun") { DevSetShadowNear(!DevShadowNear()); Log("MENU Shadow reach toward the sun -> %s", DevShadowNear() ? "On" : "Off"); return; }
     else if (l == "Shadows fitted to flat view") { DevSetShadowFlat(!DevShadowFlat()); Log("MENU Shadows fitted to flat view -> %s", DevShadowFlat() ? "On" : "Off"); return; }
     else if (l == "Shadow distance") g_set.shadowDist = (g_set.shadowDist + dir + 4) % 4;
     else if (l == "Shadow sync") { DevSetShadowLock(!DevShadowLock()); Log("MENU Shadow sync -> %s", DevShadowLock() ? "On" : "Off"); return; }

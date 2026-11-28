@@ -1193,6 +1193,40 @@ static uint64_t __fastcall H_casterCascade(void* a, void* b, void* c, void* d, v
     if (g_castAll) return 1;
     return r;
 }
+
+// Build 28: cascade depth range (HOOK_MAP thirteenth pass). CASCADE_MATRIX.each builds each cascade's matrix per draw from
+// the shared cascade record; its near bound toward the light (+0x28) is the casters' min z the update side gathers while
+// models register, so a draw can read it half filled. The mod hands the original a copy with a lower near bound.
+// Ini [Settings] ShadowNear (lab `shadownear`): 0 game's, 1 lower +0x28 by ShadowNearExtra, 2 also keep the lowest
+// near bound seen for that cascade over the last 8 draws. Lab `nearlog N` logs the next N calls.
+static Gen6Fn o_cascadeMtx;
+static std::atomic<int> g_shadowNear{2}, g_nearLog{0};
+static std::atomic<float> g_nearExtra{500.f};
+static std::atomic<uint64_t> c_nearCalls{0}, c_nearLowered{0};
+static float g_nearMin = 1e30f, g_nearMax = -1e30f; static uint64_t c_nearJumps = 0; static float g_nearLast = 0;
+struct NearHold { void* rec; float z[8]; int at; };
+static NearHold g_nearHold[16]; static std::mutex g_nearMx;
+static uint64_t __fastcall H_cascadeMtx(void* a, void* b, void* c, void* d, void* e, void* f) {
+    c_nearCalls++;
+    uint8_t* rec = (uint8_t*)a;
+    if (!rec) return o_cascadeMtx(a, b, c, d, e, f);
+    if (g_nearLog > 0) { g_nearLog--; Log("NEAR eye %d rec %p box z %.1f..%.1f casters z %.1f..%.1f any %u", g_drawEye, rec, *(float*)(rec + 0x08), *(float*)(rec + 0x18), *(float*)(rec + 0x28), *(float*)(rec + 0x38), *(uint32_t*)(rec + 0x44)); }
+    { float z0 = *(float*)(rec + 0x28); if (*(uint32_t*)(rec + 0x44)) { g_nearMin = std::fmin(g_nearMin, z0); g_nearMax = std::fmax(g_nearMax, z0); if (g_nearLast != 0 && std::fabs(z0 - g_nearLast) > 100.f) c_nearJumps++; g_nearLast = z0; } }
+    int mode = g_shadowNear;
+    if (!mode || !*(uint32_t*)(rec + 0x44)) return o_cascadeMtx(a, b, c, d, e, f);
+    alignas(16) uint8_t copy[0xb0]; memcpy(copy, rec, sizeof copy);
+    float z = *(float*)(rec + 0x28);
+    if (mode >= 2) {
+        std::lock_guard<std::mutex> lk(g_nearMx);
+        NearHold* h = nullptr;
+        for (auto& x : g_nearHold) if (x.rec == rec) { h = &x; break; }
+        if (!h) for (auto& x : g_nearHold) if (!x.rec) { x.rec = rec; for (auto& v : x.z) v = z; h = &x; break; }
+        if (h) { h->z[h->at++ & 7] = z; for (float v : h->z) z = std::fmin(z, v); }
+    }
+    *(float*)(copy + 0x28) = z - g_nearExtra.load();
+    c_nearLowered++;
+    return o_cascadeMtx(copy, b, c, d, e, f);
+}
 static Gen6Fn o_aimInput;
 static uint64_t __fastcall H_aimInput(void* mode, void* b, void* c, void* d, void* e, void* f) {
     static float lastYaw = 0, lastPitch = 0, comp = 0;
@@ -1265,6 +1299,8 @@ static void WaitLog(double pairs) {
     Log("%s", b);
 }
 static bool DevShadowLock() { return (g_fix8 & 32) != 0; }
+static bool DevShadowNear() { return g_shadowNear != 0; }
+static void DevSetShadowNear(bool on) { g_shadowNear = on ? 2 : 0; WritePrivateProfileStringW(L"Settings", L"ShadowNear", on ? L"2" : L"0", (g_dir + L"\\WoLongVR.ini").c_str()); }
 static bool DevShadowFlat() { return g_shadowFlat != 0; }
 static void DevSetShadowFlat(bool on) { g_shadowFlat = on ? 1 : 0; WritePrivateProfileStringW(L"Settings", L"ShadowFitFlat", on ? L"1" : L"0", (g_dir + L"\\WoLongVR.ini").c_str()); }
 static void DevSetShadowLock(bool on) { if (on) g_fix8 |= 32; else g_fix8 &= ~32; }
@@ -1756,6 +1792,8 @@ static void __fastcall StatsMaybe() {
       Log("FIX8 bits %d | shadow fits %llu, inside a pair %llu, with the flat lens %llu | effect camera writes %llu (lists %d) | effect list begins %llu, inside a pair %llu, lock timeouts %llu | exposure write-backs skipped (left eye) %llu | fog swapped back %llu | hair steps zeroed (right eye) %llu",
           g_fix8, (unsigned long long)c_shadowFit.exchange(0), (unsigned long long)c_shadowFitInPair.exchange(0), (unsigned long long)c_shadowFlat.exchange(0), (unsigned long long)c_effCamWrites.exchange(0), g_effListN.load(), (unsigned long long)c_effBegin.exchange(0), (unsigned long long)c_effBeginInPair.exchange(0), (unsigned long long)c_effLockTimeout.exchange(0),
           (unsigned long long)c_expoSkipped.exchange(0), (unsigned long long)c_fogSwapped.exchange(0), (unsigned long long)c_hairZeroed.exchange(0));
+      Log("NEARZ cascade matrices %llu, near bound lowered %llu | mode %d extra %.0f | casters near z %.0f..%.0f, jumps over 100 %llu", (unsigned long long)c_nearCalls.exchange(0), (unsigned long long)c_nearLowered.exchange(0), g_shadowNear.load(), g_nearExtra.load(), g_nearMin, g_nearMax, (unsigned long long)c_nearJumps);
+      g_nearMin = 1e30f; g_nearMax = -1e30f; c_nearJumps = 0;
       Log("BAKED shadow setups %llu, baked draws %llu | record %llx mask +0xe08 %x, baked data +0x25c8 %llx | caster cascade tests %llu, in %llu | bakedmask %d castall %d",
           (unsigned long long)c_bakedSetup.exchange(0), (unsigned long long)c_bakedDraw.exchange(0), (unsigned long long)g_bakedLastRec.load(), g_bakedLastMask.load(), (unsigned long long)g_bakedLastData.load(),
           (unsigned long long)c_casterTests.exchange(0), (unsigned long long)c_casterIn.exchange(0), g_bakedMask.load(), g_castAll.load());
@@ -1881,6 +1919,9 @@ static void Command(const std::string& line) {
     else if (c == "fakepitch") g_fakePitch = a;
     else if (c == "eyetest") g_eyeTest = (int)a;
     else if (c == "cullwide") g_cullWide = a;
+    else if (c == "shadownear") g_shadowNear = (int)a;
+    else if (c == "nearextra") g_nearExtra = a;
+    else if (c == "nearlog") g_nearLog = (int)a;
     else if (c == "fromgame") g_fromGame = (int)a;
     else if (c == "freepresent") g_freePresent = (int)a;
     else if (c == "gpucull") g_gpuCull = (int)a;
@@ -2117,6 +2158,8 @@ static void InitThread() {
     g_gpuCull = Ini(L"GpuCull", 0);
     g_fix8 = Ini(L"Fix8", 30);
     g_shadowFlat = GetPrivateProfileIntW(L"Settings", L"ShadowFitFlat", 1, (g_dir + L"\\WoLongVR.ini").c_str());
+    g_shadowNear = GetPrivateProfileIntW(L"Settings", L"ShadowNear", 2, (g_dir + L"\\WoLongVR.ini").c_str());
+    g_nearExtra = (float)GetPrivateProfileIntW(L"Settings", L"ShadowNearExtra", 500, (g_dir + L"\\WoLongVR.ini").c_str());
     g_cullLodFov = GetPrivateProfileIntW(L"Settings", L"DetailFlatView", 0, (g_dir + L"\\WoLongVR.ini").c_str());
     if (Ini(L"WaitProbe", 0)) HookWaits();  // lab probe, off for players
     g_followGpu = Ini(L"FollowGpu", 0);
@@ -2143,6 +2186,8 @@ static void InitThread() {
           } } 
       if (bd) HookCall("BAKED_DRAW", bd, (void*)H_bakedDraw, (void**)&o_bakedDraw);
       if (cc) HookCall("CASTER_CASCADE", cc, (void*)H_casterCascade, (void**)&o_casterCascade); }
+    { uint8_t* cm = Need("CASCADE_MATRIX.each", "48 8D 14 31 49 69 CA ?? ?? ?? ?? 48 03 CB E8 ?? ?? ?? ?? FF C7", 0, 14);
+      if (cm) HookCall("CASCADE_MATRIX", cm, (void*)H_cascadeMtx, (void**)&o_cascadeMtx); }
     { uint8_t* b1 = Need("EFFLIST_BEGIN.call1", "48 8B 4D 80 4C 8B C6 48 8B 44 24 60 48 05 ?? ?? ?? ?? 4C 89 6C 24 20 48 85 C9 4C 8D 89 ?? ?? ?? ?? 48 8B CF 4C 0F 44 C8 E8", 0, 40);
       uint8_t* b2 = Need("EFFLIST_BEGIN.call2", "4D 8D 8D ?? ?? ?? ?? 49 8B CE 4C 0F 44 C8 48 8B 45 80 48 89 44 24 20 E8", 0, 23);
       uint8_t* e1 = Need("EFFLIST_END.call1", "49 8B 4D 18 48 85 C9 74 21 49 8D 55 40 E8 ?? ?? ?? ?? 49 8B 4D 18 83 41 08 FF 75 06 48 8B 01 FF 50 18 49 C7 45 18 ?? ?? ?? ?? 8B 47 44", 0, 13);
