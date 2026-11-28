@@ -1857,6 +1857,7 @@ static void Command(const std::string& line) {
     else if (c == "shadowflat") g_shadowFlat = (int)a;
     else if (c == "bakedmask") g_bakedMask = (int)a;
     else if (c == "castall") g_castAll = (int)a;
+    else if (c == "decoupled") g_set.decoupled = (int)a;
     else if (c == "fakeyaw") g_fakeYaw = a;
     else if (c == "fromgame") g_fromGame = (int)a;
     else if (c == "freepresent") g_freePresent = (int)a;
