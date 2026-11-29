@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 29";
+static const char* kVersion = "build 30";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -1200,38 +1200,58 @@ static uint64_t __fastcall H_casterCascade(void* a, void* b, void* c, void* d, v
 // Ini [Settings] ShadowNear (lab `shadownear`): 0 game's, 1 lower +0x28 by ShadowNearExtra, 2 also keep the lowest
 // near bound seen for that cascade over the last 8 draws. Lab `nearlog N` logs the next N calls.
 static Gen6Fn o_cascadeMtx;
-static std::atomic<int> g_shadowNear{2}, g_nearLog{0};
+static std::atomic<int> g_shadowNear{3}, g_nearLog{0};
 static std::atomic<float> g_nearExtra{500.f};
 static std::atomic<uint64_t> c_nearCalls{0}, c_nearLowered{0};
 static float g_nearMin = 1e30f, g_nearMax = -1e30f; static uint64_t c_nearJumps = 0; static float g_nearLast = 0;
-struct NearHold { float zn[64], zf[64]; int at; bool init; };
+struct NearHold { float lo[64][3], hi[64][3]; int at; bool init; };
 static NearHold g_nearHold[8]; static std::mutex g_nearMx;
 static float g_farMin = 1e30f, g_farMax = -1e30f;
+static std::atomic<uint64_t> c_rectCut{0}, c_anyZero{0};
+static std::atomic<int> g_eyeGap{0};  // lab: ms the window thread waits between the left and right eye draw (RigA-like race)
 static uint64_t __fastcall H_cascadeMtx(void* a, void* b, void* c, void* d, void* e, void* f) {
     c_nearCalls++;
     uint8_t* rec = (uint8_t*)a;
     if (!rec) return o_cascadeMtx(a, b, c, d, e, f);
     static uint8_t* prev = nullptr; static int idx = 0;  // cascades come in order, records 0xb0 apart
     idx = (prev && rec == prev + 0xb0) ? std::min(idx + 1, 7) : 0; prev = rec;
-    if (g_nearLog > 0) { g_nearLog--; Log("NEAR eye %d cascade %d rec %p box z %.1f..%.1f casters z %.1f..%.1f any %u", g_drawEye, idx, rec, *(float*)(rec + 0x08), *(float*)(rec + 0x18), *(float*)(rec + 0x28), *(float*)(rec + 0x38), *(uint32_t*)(rec + 0x44)); }
+    const float* r = (const float*)rec;  // box min +0x00, max +0x10, casters min +0x20, max +0x30
+    if (g_nearLog > 0) { g_nearLog--; Log("NEAR eye %d cascade %d box x %.0f..%.0f y %.0f..%.0f z %.0f..%.0f | casters x %.0f..%.0f y %.0f..%.0f z %.0f..%.0f any %u", g_drawEye, idx,
+        r[0], r[4], r[1], r[5], r[2], r[6], r[8], r[12], r[9], r[13], r[10], r[14], *(uint32_t*)(rec + 0x44)); }
     bool any = *(uint32_t*)(rec + 0x44) != 0;
-    float zn = *(float*)(rec + 0x28), zf = *(float*)(rec + 0x38);
+    if (!any) c_anyZero++;
+    float zn = r[10], zf = r[14];
     if (any) {
         g_nearMin = std::fmin(g_nearMin, zn); g_nearMax = std::fmax(g_nearMax, zn); g_farMin = std::fmin(g_farMin, zf); g_farMax = std::fmax(g_farMax, zf);
         if (idx == 0) { if (g_nearLast != 0 && std::fabs(zn - g_nearLast) > 100.f) c_nearJumps++; g_nearLast = zn; }
+        // the casters' x, y range cuts the cascade box: count draws where it cuts more than a tenth of the box
+        float bw = r[4] - r[0], bh = r[5] - r[1];
+        if (bw > 0 && bh > 0 && (r[8] - r[0] > 0.1f * bw || r[4] - r[12] > 0.1f * bw || r[9] - r[1] > 0.1f * bh || r[5] - r[13] > 0.1f * bh)) c_rectCut++;
     }
     int mode = g_shadowNear;
-    if (!mode || !any) return o_cascadeMtx(a, b, c, d, e, f);
+    if (!mode) return o_cascadeMtx(a, b, c, d, e, f);
     alignas(16) uint8_t copy[0xb0]; memcpy(copy, rec, sizeof copy);
-    if (mode >= 2) {  // the casters' depth range is filled while the draw reads it: hold the widest of the last 64 draws
+    float* q = (float*)copy;
+    if (mode >= 2) {  // the casters' range is filled while the draw reads it: hold the widest of the last 64 draws
         std::lock_guard<std::mutex> lk(g_nearMx);
         NearHold& h = g_nearHold[idx];
-        if (!h.init) { for (int i = 0; i < 64; i++) { h.zn[i] = zn; h.zf[i] = zf; } h.init = true; }
-        h.zn[h.at & 63] = zn; h.zf[h.at & 63] = zf; h.at++;
-        for (int i = 0; i < 64; i++) { zn = std::fmin(zn, h.zn[i]); zf = std::fmax(zf, h.zf[i]); }
-    }
-    *(float*)(copy + 0x28) = zn - g_nearExtra.load();
-    *(float*)(copy + 0x38) = zf + g_nearExtra.load();
+        if (any) {
+            if (!h.init) { for (int i = 0; i < 64; i++) for (int k = 0; k < 3; k++) { h.lo[i][k] = r[8 + k]; h.hi[i][k] = r[12 + k]; } h.init = true; }
+            for (int k = 0; k < 3; k++) { h.lo[h.at & 63][k] = r[8 + k]; h.hi[h.at & 63][k] = r[12 + k]; }
+            h.at++;
+        }
+        if (!h.init) return o_cascadeMtx(a, b, c, d, e, f);
+        int kn = mode >= 3 ? 3 : 1, k0 = 3 - kn;  // mode 2: z only (build 29); mode 3: x, y and z (build 30)
+        for (int k = k0; k < 3; k++) {
+            float lo = any ? r[8 + k] : 1e30f, hi = any ? r[12 + k] : -1e30f;
+            for (int i = 0; i < 64; i++) { lo = std::fmin(lo, h.lo[i][k]); hi = std::fmax(hi, h.hi[i][k]); }
+            q[8 + k] = lo; q[12 + k] = hi;
+        }
+        if (mode >= 3) *(uint32_t*)(copy + 0x44) = 1;  // a draw that reads the record just reset still gets the held range
+        else if (!any) return o_cascadeMtx(a, b, c, d, e, f);
+    } else if (!any) return o_cascadeMtx(a, b, c, d, e, f);
+    q[10] -= g_nearExtra.load();
+    q[14] += g_nearExtra.load();
     c_nearLowered++;
     return o_cascadeMtx(copy, b, c, d, e, f);
 }
@@ -1308,7 +1328,7 @@ static void WaitLog(double pairs) {
 }
 static bool DevShadowLock() { return (g_fix8 & 32) != 0; }
 static bool DevShadowNear() { return g_shadowNear != 0; }
-static void DevSetShadowNear(bool on) { g_shadowNear = on ? 2 : 0; WritePrivateProfileStringW(L"Settings", L"ShadowNear", on ? L"2" : L"0", (g_dir + L"\\WoLongVR.ini").c_str()); }
+static void DevSetShadowNear(bool on) { g_shadowNear = on ? 3 : 0; WritePrivateProfileStringW(L"Settings", L"ShadowNear", on ? L"3" : L"0", (g_dir + L"\\WoLongVR.ini").c_str()); }
 static bool DevShadowFlat() { return g_shadowFlat != 0; }
 static void DevSetShadowFlat(bool on) { g_shadowFlat = on ? 1 : 0; WritePrivateProfileStringW(L"Settings", L"ShadowFitFlat", on ? L"1" : L"0", (g_dir + L"\\WoLongVR.ini").c_str()); }
 static void DevSetShadowLock(bool on) { if (on) g_fix8 |= 32; else g_fix8 &= ~32; }
@@ -1446,6 +1466,7 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
         ret = (gpu::Begin(GameQueue()), o_exec(renderer, engine, list, frameId, vd));
         { uint64_t d = (uint64_t)(Qpc() - q0); t_exec[eye] += d; n_exec[eye]++; if (d > t_execMax[eye]) t_execMax[eye] = d; }
         HistAfter(eye, clean);
+        if (eye == 0 && g_eyeGap > 0) Sleep(g_eyeGap);  // lab: stretch the pair like a GPU-bound RigA
         if (eye == 0) FogSwapBack();
         if (g_tracing) {
             g_tracing = false;
@@ -1800,7 +1821,7 @@ static void __fastcall StatsMaybe() {
       Log("FIX8 bits %d | shadow fits %llu, inside a pair %llu, with the flat lens %llu | effect camera writes %llu (lists %d) | effect list begins %llu, inside a pair %llu, lock timeouts %llu | exposure write-backs skipped (left eye) %llu | fog swapped back %llu | hair steps zeroed (right eye) %llu",
           g_fix8, (unsigned long long)c_shadowFit.exchange(0), (unsigned long long)c_shadowFitInPair.exchange(0), (unsigned long long)c_shadowFlat.exchange(0), (unsigned long long)c_effCamWrites.exchange(0), g_effListN.load(), (unsigned long long)c_effBegin.exchange(0), (unsigned long long)c_effBeginInPair.exchange(0), (unsigned long long)c_effLockTimeout.exchange(0),
           (unsigned long long)c_expoSkipped.exchange(0), (unsigned long long)c_fogSwapped.exchange(0), (unsigned long long)c_hairZeroed.exchange(0));
-      Log("NEARZ cascade matrices %llu, near bound lowered %llu | mode %d extra %.0f | casters near z %.0f..%.0f, far z %.0f..%.0f, near jumps over 100 %llu", (unsigned long long)c_nearCalls.exchange(0), (unsigned long long)c_nearLowered.exchange(0), g_shadowNear.load(), g_nearExtra.load(), g_nearMin, g_nearMax, g_farMin, g_farMax, (unsigned long long)c_nearJumps);
+      Log("NEARZ cascade matrices %llu, near bound lowered %llu | mode %d extra %.0f | casters near z %.0f..%.0f, far z %.0f..%.0f, near jumps over 100 %llu | caster rect cuts the box %llu, record read while reset %llu", (unsigned long long)c_nearCalls.exchange(0), (unsigned long long)c_nearLowered.exchange(0), g_shadowNear.load(), g_nearExtra.load(), g_nearMin, g_nearMax, g_farMin, g_farMax, (unsigned long long)c_nearJumps, (unsigned long long)c_rectCut.exchange(0), (unsigned long long)c_anyZero.exchange(0));
       g_nearMin = 1e30f; g_nearMax = -1e30f; g_farMin = 1e30f; g_farMax = -1e30f; c_nearJumps = 0;
       Log("BAKED shadow setups %llu, baked draws %llu | record %llx mask +0xe08 %x, baked data +0x25c8 %llx | caster cascade tests %llu, in %llu | bakedmask %d castall %d",
           (unsigned long long)c_bakedSetup.exchange(0), (unsigned long long)c_bakedDraw.exchange(0), (unsigned long long)g_bakedLastRec.load(), g_bakedLastMask.load(), (unsigned long long)g_bakedLastData.load(),
@@ -1930,6 +1951,7 @@ static void Command(const std::string& line) {
     else if (c == "shadownear") g_shadowNear = (int)a;
     else if (c == "nearextra") g_nearExtra = a;
     else if (c == "nearlog") g_nearLog = (int)a;
+    else if (c == "eyegap") g_eyeGap = (int)a;
     else if (c == "fromgame") g_fromGame = (int)a;
     else if (c == "freepresent") g_freePresent = (int)a;
     else if (c == "gpucull") g_gpuCull = (int)a;
@@ -2166,7 +2188,8 @@ static void InitThread() {
     g_gpuCull = Ini(L"GpuCull", 0);
     g_fix8 = Ini(L"Fix8", 30);
     g_shadowFlat = GetPrivateProfileIntW(L"Settings", L"ShadowFitFlat", 1, (g_dir + L"\\WoLongVR.ini").c_str());
-    g_shadowNear = GetPrivateProfileIntW(L"Settings", L"ShadowNear", 2, (g_dir + L"\\WoLongVR.ini").c_str());
+    g_shadowNear = GetPrivateProfileIntW(L"Settings", L"ShadowNear", 3, (g_dir + L"\\WoLongVR.ini").c_str());
+    if (g_shadowNear == 2) g_shadowNear = 3;  // build 30: the toggle now holds x and y too
     g_nearExtra = (float)GetPrivateProfileIntW(L"Settings", L"ShadowNearExtra", 500, (g_dir + L"\\WoLongVR.ini").c_str());
     g_cullLodFov = GetPrivateProfileIntW(L"Settings", L"DetailFlatView", 0, (g_dir + L"\\WoLongVR.ini").c_str());
     if (Ini(L"WaitProbe", 0)) HookWaits();  // lab probe, off for players

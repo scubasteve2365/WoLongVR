@@ -128,7 +128,7 @@ static void Build() {
             {"HUD distance", Value, "How far the HUD panel stands in front of you, in metres."}}},
         {"Test", {
             {"Shadow sync", Value, "Test switch for shadows that jump in and out. On: the game's shadow setup waits until both eyes are drawn, so both use the same shadows. It can slow the game if the GPU or CPU can't hold your headset's rate. Not saved."},
-            {"Shadow reach toward the sun", Value, "Test switch for shadows cut off by a straight line. On: the shadow map reaches further toward the sun and holds that reach steady, so tall rocks are never sliced. Saved."},
+            {"Shadow reach toward the sun", Value, "Test switch for shadows cut off by a straight line. On: each shadow area keeps its full size and reach toward the sun steady while both eyes draw, so shadows are not cut by a straight line or a ring around the character. Saved."},
             {"Shadows fitted to flat view", Value, "Test switch for the hard shadow edge a few metres ahead. On: the game lays out its shadow rings for its own flat-screen view instead of the headset's wide one. Saved."},
             {"Shadow distance", Value, "The game's Shadow Distance setting, from the next launch: how far from the camera sharp shadows reach. Try High if shadows pop in and out or end at a hard line. Game's setting leaves it alone."},
             {"Detail by flat view", Value, "Test switch for shadows or details that pop in and out with distance. On: the game judges detail and small-object culling with its own flat-screen field of view instead of the headset's wider one. Saved."}}},
