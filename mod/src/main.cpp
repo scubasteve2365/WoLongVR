@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 34";
+static const char* kVersion = "build 35";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -1263,7 +1263,7 @@ static uint64_t __fastcall H_cascadeMtx(void* a, void* b, void* c, void* d, void
 // Ini [Settings] ShadowCacheFix (default 1), Test row "Shadow cache fix", lab `cachefix`. Lab `freezepulse`: set the
 // game's "redraw every cascade" byte ([FREEZE_OBJ.glob] + 0x20) before the next pair's first draw.
 static Gen6Fn o_cacheEntry;
-static std::atomic<int> g_cacheFix{2}, g_freezePulse{0};
+static std::atomic<int> g_cacheFix{3}, g_freezePulse{0};
 static uint8_t** g_freezeObj = nullptr;
 static std::atomic<uint64_t> c_cacheEntries{0}, c_cacheHeld{0}, c_freezePulses{0};
 static uint64_t __fastcall H_cacheEntry(void* a, void* b, void* c, void* d, void* e, void* f) {
@@ -1277,22 +1277,30 @@ static void FreezePulseBeforeFirstDraw() {
     __try { uint8_t* o = *g_freezeObj; if (o) { o[0x20] = 1; c_freezePulses++; } } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 static bool DevCacheFix() { return g_cacheFix != 0; }
-static void DevSetCacheFix(bool on) { g_cacheFix = on ? 2 : 0; WritePrivateProfileStringW(L"Settings", L"ShadowCacheFix", on ? L"2" : L"0", (g_dir + L"\\WoLongVR.ini").c_str()); }
+static void DevSetCacheFix(bool on) { g_cacheFix = on ? 3 : 0; WritePrivateProfileStringW(L"Settings", L"ShadowCacheFix", on ? L"3" : L"0", (g_dir + L"\\WoLongVR.ini").c_str()); }
 // Build 33 probe (fourteenth pass, "read-only probe"): after SHADOW_CACHE.step, the cache's masks; per FREEZE_DRAW, the
 // items drawn and the cascade. Lab `cachelog N` logs the next N draws that freeze something.
 using Gen10Fn = uint64_t(__fastcall*)(void*, void*, void*, void*, void*, void*, void*, void*, void*, void*);
 static Gen6Fn o_cacheStep; static Gen10Fn o_freezeDraw;
 static uint8_t* g_cacheSlot = nullptr;
 static std::atomic<int> g_cacheLog{0};
-static std::atomic<uint64_t> c_cacheCleared{0}, c_cacheRestored{0};
+static std::atomic<uint64_t> c_cacheCleared{0}, c_cacheRestored{0}, c_cacheCopied{0};
 static std::atomic<int> g_cacheSlots{1}, g_cacheDiff{0};
 static std::atomic<uint64_t> c_freezeDraws{0}, c_freezeItems{0}, c_freezeEmpty{0}, c_freezeSecond{0};
 static char g_freezeLine[512]; static int g_freezeLen = 0;
 static uint64_t __fastcall H_cacheStep(void* a, void* b, void* c, void* d, void* e, void* f) {
     uint64_t r = o_cacheStep(a, b, c, d, e, f);
     uint8_t* m = (uint8_t*)a;
-    // build 34, mode 2: the second draw of a tick freezes nothing (it uses the pictures the first draw froze)
-    if (m && g_cacheFix >= 2 && g_vrOn && g_drawEye == 1 && *(uint32_t*)(m + 0xd50)) { *(uint32_t*)(m + 0xd50) = 0; c_cacheCleared++; }
+    // build 34, mode 2: the second draw of a tick freezes nothing (it uses the pictures the first draw froze).
+    // build 35, mode 3: and it takes the first draw's cascade matrices (+0x5d0..+0x8f0) and Normal-pass mask, because its
+    // own step wants to freeze again every draw (RigB: about 275 a 5 s) and so hands it matrices of a new volume that the
+    // frozen pictures were not drawn with: the right eye lost the boulder's shadow in mode 2.
+    static uint8_t firstMtx[0x320]; static uint32_t firstD38 = 0; static uint8_t* firstMapper = nullptr; static uint64_t firstTick = ~0ull;
+    if (m && g_vrOn && g_drawEye == 0) { memcpy(firstMtx, m + 0x5d0, sizeof firstMtx); firstD38 = *(uint32_t*)(m + 0xd38) | *(uint32_t*)(m + 0xd50); firstMapper = m; firstTick = g_frame.load(); }
+    if (m && g_cacheFix >= 2 && g_vrOn && g_drawEye == 1) {
+        if (*(uint32_t*)(m + 0xd50)) { *(uint32_t*)(m + 0xd50) = 0; c_cacheCleared++; }
+        if (g_cacheFix >= 3 && m == firstMapper) { memcpy(m + 0x5d0, firstMtx, sizeof firstMtx); *(uint32_t*)(m + 0xd38) = firstD38; c_cacheCopied++; }
+    }
     if (m && g_cacheLog > 0) {
         uint32_t d50 = *(uint32_t*)(m + 0xd50), d38 = *(uint32_t*)(m + 0xd38);
         if (d50) {
@@ -1895,7 +1903,7 @@ static void __fastcall StatsMaybe() {
           g_fix8, (unsigned long long)c_shadowFit.exchange(0), (unsigned long long)c_shadowFitInPair.exchange(0), (unsigned long long)c_shadowFlat.exchange(0), (unsigned long long)c_effCamWrites.exchange(0), g_effListN.load(), (unsigned long long)c_effBegin.exchange(0), (unsigned long long)c_effBeginInPair.exchange(0), (unsigned long long)c_effLockTimeout.exchange(0),
           (unsigned long long)c_expoSkipped.exchange(0), (unsigned long long)c_fogSwapped.exchange(0), (unsigned long long)c_hairZeroed.exchange(0));
       Log("NEARZ cascade matrices %llu, near bound lowered %llu | mode %d extra %.0f | casters near z %.0f..%.0f, far z %.0f..%.0f, near jumps over 100 %llu | caster rect cuts the box %llu, record read while reset %llu", (unsigned long long)c_nearCalls.exchange(0), (unsigned long long)c_nearLowered.exchange(0), g_shadowNear.load(), g_nearExtra.load(), g_nearMin, g_nearMax, g_farMin, g_farMax, (unsigned long long)c_nearJumps, (unsigned long long)c_rectCut.exchange(0), (unsigned long long)c_anyZero.exchange(0));
-      Log("CACHE shadow cache fix %d | cascade entries %llu, held on the second draw %llu | freeze pulses %llu | freeze object %p | freeze draws %llu, items %llu, empty %llu, on second draw %llu | second draw freezes cleared %llu, cache restored %llu", g_cacheFix.load(), (unsigned long long)c_cacheEntries.exchange(0), (unsigned long long)c_cacheHeld.exchange(0), (unsigned long long)c_freezePulses.exchange(0), g_freezeObj ? (void*)*g_freezeObj : nullptr, (unsigned long long)c_freezeDraws.exchange(0), (unsigned long long)c_freezeItems.exchange(0), (unsigned long long)c_freezeEmpty.exchange(0), (unsigned long long)c_freezeSecond.exchange(0), (unsigned long long)c_cacheCleared.exchange(0), (unsigned long long)c_cacheRestored.exchange(0));
+      Log("CACHE shadow cache fix %d | cascade entries %llu, held on the second draw %llu | freeze pulses %llu | freeze object %p | freeze draws %llu, items %llu, empty %llu, on second draw %llu | second draw freezes cleared %llu, cache restored %llu, first draw matrices used %llu", g_cacheFix.load(), (unsigned long long)c_cacheEntries.exchange(0), (unsigned long long)c_cacheHeld.exchange(0), (unsigned long long)c_freezePulses.exchange(0), g_freezeObj ? (void*)*g_freezeObj : nullptr, (unsigned long long)c_freezeDraws.exchange(0), (unsigned long long)c_freezeItems.exchange(0), (unsigned long long)c_freezeEmpty.exchange(0), (unsigned long long)c_freezeSecond.exchange(0), (unsigned long long)c_cacheCleared.exchange(0), (unsigned long long)c_cacheRestored.exchange(0), (unsigned long long)c_cacheCopied.exchange(0));
       g_nearMin = 1e30f; g_nearMax = -1e30f; g_farMin = 1e30f; g_farMax = -1e30f; c_nearJumps = 0;
       Log("BAKED shadow setups %llu, baked draws %llu | record %llx mask +0xe08 %x, baked data +0x25c8 %llx | caster cascade tests %llu, in %llu | bakedmask %d castall %d",
           (unsigned long long)c_bakedSetup.exchange(0), (unsigned long long)c_bakedDraw.exchange(0), (unsigned long long)g_bakedLastRec.load(), g_bakedLastMask.load(), (unsigned long long)g_bakedLastData.load(),
@@ -2267,7 +2275,7 @@ static void InitThread() {
     g_gpuCull = Ini(L"GpuCull", 0);
     g_fix8 = Ini(L"Fix8", 30);
     g_castAll = 0;  // build 32: test switch retired (lab `castall` only)
-    g_cacheFix = GetPrivateProfileIntW(L"Settings", L"ShadowCacheFix", 2, (g_dir + L"\\WoLongVR.ini").c_str());
+    g_cacheFix = GetPrivateProfileIntW(L"Settings", L"ShadowCacheFix", 3, (g_dir + L"\\WoLongVR.ini").c_str());
     g_shadowFlat = GetPrivateProfileIntW(L"Settings", L"ShadowFitFlat", 1, (g_dir + L"\\WoLongVR.ini").c_str());
     g_shadowNear = 0;  // build 32: retired (it feeds the shadow cache's still-inside test); lab `shadownear` only
     g_nearExtra = (float)GetPrivateProfileIntW(L"Settings", L"ShadowNearExtra", 500, (g_dir + L"\\WoLongVR.ini").c_str());
