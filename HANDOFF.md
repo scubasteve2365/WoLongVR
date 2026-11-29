@@ -1,6 +1,19 @@
 # Wo Long VR: handoff
 
-Updated 2026-11-29. Phase 2 (gate passed on build 13). Build 30 handed to RigA: VR-only hard shadow edge at the fort (RE_NOTES 2026-11-28 and 2026-11-29). Test tab "Shadow reach toward the sun" now holds the whole cascade range (x, y, z). Lab: `eyegap ms`, `tools/shadow_gap.sh`. Next if not fixed: Fable pass on a character-centred shadow source (Steve's capsule observation). Sections below are older.
+Updated 2026-11-29. Phase 2 (gate passed on build 13). Build 31 handed to RigA (build 30 did not fix it): VR-only hard shadow edge at the fort (RE_NOTES 2026-11-28 and 2026-11-29). Test tab "Shadow reach toward the sun" now holds the whole cascade range (x, y, z). Lab: `eyegap ms`, `tools/shadow_gap.sh`. Next if not fixed: Fable pass on a character-centred shadow source (Steve's capsule observation). Sections below are older.
+
+## Steve's test rule (2026-11-29, standing)
+Ship every build with every Test-tab setting preset (ini defaults) the way the test needs it, and in the test instructions name every toggle Steve should flip and when. Steve does not touch any setting the instructions do not name.
+
+## Build 31 presets (Test tab)
+| Row | Preset | Saved |
+|---|---|---|
+| Shadow sync | Off | not saved, always Off at start |
+| Shadow reach toward the sun | On | ini ShadowNear 3 |
+| Every rock in every shadow ring (new) | On | ini CastAll 1 |
+| Shadows fitted to flat view | On | ini ShadowFitFlat 1 |
+| Shadow distance | Game's setting | ini |
+| Detail by flat view | On (Steve's pick) | ini DetailFlatView |
 
 ## Where things stand
 - Render twice (one tick drawn once per eye) runs at the headset rate, speed 1.000, stereo by script OK. Eye size written at start from WoLongVR.ini (EyeW/EyeH).

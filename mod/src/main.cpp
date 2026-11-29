@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 30";
+static const char* kVersion = "build 31";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -1329,6 +1329,8 @@ static void WaitLog(double pairs) {
 static bool DevShadowLock() { return (g_fix8 & 32) != 0; }
 static bool DevShadowNear() { return g_shadowNear != 0; }
 static void DevSetShadowNear(bool on) { g_shadowNear = on ? 3 : 0; WritePrivateProfileStringW(L"Settings", L"ShadowNear", on ? L"3" : L"0", (g_dir + L"\\WoLongVR.ini").c_str()); }
+static bool DevCastAll() { return g_castAll != 0; }
+static void DevSetCastAll(bool on) { g_castAll = on ? 1 : 0; WritePrivateProfileStringW(L"Settings", L"CastAll", on ? L"1" : L"0", (g_dir + L"\\WoLongVR.ini").c_str()); }
 static bool DevShadowFlat() { return g_shadowFlat != 0; }
 static void DevSetShadowFlat(bool on) { g_shadowFlat = on ? 1 : 0; WritePrivateProfileStringW(L"Settings", L"ShadowFitFlat", on ? L"1" : L"0", (g_dir + L"\\WoLongVR.ini").c_str()); }
 static void DevSetShadowLock(bool on) { if (on) g_fix8 |= 32; else g_fix8 &= ~32; }
@@ -2187,6 +2189,7 @@ static void InitThread() {
     g_hist = Ini(L"Hist", 15);
     g_gpuCull = Ini(L"GpuCull", 0);
     g_fix8 = Ini(L"Fix8", 30);
+    g_castAll = GetPrivateProfileIntW(L"Settings", L"CastAll", 1, (g_dir + L"\\WoLongVR.ini").c_str());  // build 31 test, default on
     g_shadowFlat = GetPrivateProfileIntW(L"Settings", L"ShadowFitFlat", 1, (g_dir + L"\\WoLongVR.ini").c_str());
     g_shadowNear = GetPrivateProfileIntW(L"Settings", L"ShadowNear", 3, (g_dir + L"\\WoLongVR.ini").c_str());
     if (g_shadowNear == 2) g_shadowNear = 3;  // build 30: the toggle now holds x and y too
