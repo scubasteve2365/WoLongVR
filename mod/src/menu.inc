@@ -91,6 +91,7 @@ static bool DevShadowLock(); static void DevSetShadowLock(bool on);
 static bool DevCullFov(); static void DevSetCullFov(bool on);
 static bool DevShadowFlat(); static void DevSetShadowFlat(bool on);
 static bool DevCastAll(); static void DevSetCastAll(bool on);
+static bool DevCacheFix(); static void DevSetCacheFix(bool on);
 static bool DevShadowNear(); static void DevSetShadowNear(bool on);
 
 namespace menu {
@@ -128,9 +129,8 @@ static void Build() {
             {"HUD up / down", Value, "Moves the HUD panel up or down from eye height, in metres."},
             {"HUD distance", Value, "How far the HUD panel stands in front of you, in metres."}}},
         {"Test", {
+            {"Shadow cache fix", Value, "Fix for a rock's shadow that vanishes near the character. On: the game's stored shadows of rocks and buildings are only refreshed on the left eye's draw, once per game frame, as the flat game does. Off: the game's own behaviour with two draws (the bug). Saved."},
             {"Shadow sync", Value, "Test switch for shadows that jump in and out. On: the game's shadow setup waits until both eyes are drawn, so both use the same shadows. It can slow the game if the GPU or CPU can't hold your headset's rate. Not saved."},
-            {"Shadow reach toward the sun", Value, "Test switch for shadows cut off by a straight line. On: each shadow area keeps its full size and reach toward the sun steady while both eyes draw, so shadows are not cut by a straight line or a ring around the character. Saved."},
-            {"Every rock in every shadow ring", Value, "Test switch for a shadow erased (or drawn) only in a ring around the character. On: every object that casts a shadow is drawn into every shadow ring, near and far, instead of only the rings the game picks. Costs some speed. Saved."},
             {"Shadows fitted to flat view", Value, "Test switch for the hard shadow edge a few metres ahead. On: the game lays out its shadow rings for its own flat-screen view instead of the headset's wide one. Saved."},
             {"Shadow distance", Value, "The game's Shadow Distance setting, from the next launch: how far from the camera sharp shadows reach. Try High if shadows pop in and out or end at a hard line. Game's setting leaves it alone."},
             {"Detail by flat view", Value, "Test switch for shadows or details that pop in and out with distance. On: the game judges detail and small-object culling with its own flat-screen field of view instead of the headset's wider one. Saved."}}},
@@ -154,9 +154,8 @@ static void ValueText(const std::string& l, char* out, size_t n) {
     else if (l == "Decoupled pitch") sprintf_s(out, n, "%s", g_set.decoupled ? "On" : "Off");
     else if (l == "Picture") { static const char* k[3] = {"Auto", "Steady", "Panel"}; sprintf_s(out, n, "%s", k[g_set.picture]); }
     else if (l == "HUD") sprintf_s(out, n, "%s", g_set.hudMode ? "Follows head" : "Fixed");
+    else if (l == "Shadow cache fix") sprintf_s(out, n, "%s", DevCacheFix() ? "On" : "Off");
     else if (l == "Shadow sync") sprintf_s(out, n, "%s", DevShadowLock() ? "On" : "Off");
-    else if (l == "Shadow reach toward the sun") sprintf_s(out, n, "%s", DevShadowNear() ? "On" : "Off");
-    else if (l == "Every rock in every shadow ring") sprintf_s(out, n, "%s", DevCastAll() ? "On" : "Off");
     else if (l == "Shadows fitted to flat view") sprintf_s(out, n, "%s", DevShadowFlat() ? "On" : "Off");
     else if (l == "Shadow distance") { static const char* k[4] = {"Game's setting", "Low", "Normal", "High"}; sprintf_s(out, n, "%s (next launch)", k[g_set.shadowDist]); }
     else if (l == "Detail by flat view") sprintf_s(out, n, "%s", DevCullFov() ? "On" : "Off");
@@ -182,10 +181,9 @@ static void Change(const std::string& l, int dir) {
     else if (l == "Decoupled pitch") g_set.decoupled = g_set.decoupled ? 0 : 1;
     else if (l == "Picture") { g_set.picture = (g_set.picture + dir + 3) % 3; wxr::SetPicture(g_set.picture); }
     else if (l == "HUD") g_set.hudMode = g_set.hudMode ? 0 : 1;
-    else if (l == "Shadow reach toward the sun") { DevSetShadowNear(!DevShadowNear()); Log("MENU Shadow reach toward the sun -> %s", DevShadowNear() ? "On" : "Off"); return; }
-    else if (l == "Every rock in every shadow ring") { DevSetCastAll(!DevCastAll()); Log("MENU Every rock in every shadow ring -> %s", DevCastAll() ? "On" : "Off"); return; }
     else if (l == "Shadows fitted to flat view") { DevSetShadowFlat(!DevShadowFlat()); Log("MENU Shadows fitted to flat view -> %s", DevShadowFlat() ? "On" : "Off"); return; }
     else if (l == "Shadow distance") g_set.shadowDist = (g_set.shadowDist + dir + 4) % 4;
+    else if (l == "Shadow cache fix") { DevSetCacheFix(!DevCacheFix()); Log("MENU Shadow cache fix -> %s", DevCacheFix() ? "On" : "Off"); return; }
     else if (l == "Shadow sync") { DevSetShadowLock(!DevShadowLock()); Log("MENU Shadow sync -> %s", DevShadowLock() ? "On" : "Off"); return; }
     else if (l == "Detail by flat view") { DevSetCullFov(!DevCullFov()); Log("MENU Detail by flat view -> %s", DevCullFov() ? "On" : "Off"); return; }
     else if (l == "HUD follows aim") g_set.hudAim = g_set.hudAim ? 0 : 1;

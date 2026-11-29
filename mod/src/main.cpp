@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 31";
+static const char* kVersion = "build 32";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -1200,7 +1200,7 @@ static uint64_t __fastcall H_casterCascade(void* a, void* b, void* c, void* d, v
 // Ini [Settings] ShadowNear (lab `shadownear`): 0 game's, 1 lower +0x28 by ShadowNearExtra, 2 also keep the lowest
 // near bound seen for that cascade over the last 8 draws. Lab `nearlog N` logs the next N calls.
 static Gen6Fn o_cascadeMtx;
-static std::atomic<int> g_shadowNear{3}, g_nearLog{0};
+static std::atomic<int> g_shadowNear{0}, g_nearLog{0};
 static std::atomic<float> g_nearExtra{500.f};
 static std::atomic<uint64_t> c_nearCalls{0}, c_nearLowered{0};
 static float g_nearMin = 1e30f, g_nearMax = -1e30f; static uint64_t c_nearJumps = 0; static float g_nearLast = 0;
@@ -1255,6 +1255,29 @@ static uint64_t __fastcall H_cascadeMtx(void* a, void* b, void* c, void* d, void
     c_nearLowered++;
     return o_cascadeMtx(copy, b, c, d, e, f);
 }
+// Build 32 (HOOK_MAP fourteenth pass): the shadow cache. Static casters are drawn into a cascade only in a "Freeze" pass,
+// and the cache is stepped once per draw, assuming one draw per tick: with two, every queued freeze lands on the second
+// draw of a tick, and the boulder went missing from a frozen cascade (RigB 2026-11-29). SHADOW_CACHE.entry is called per
+// cascade per draw; on the second draw the mod passes flags | 6 (4 = the engine's "not this draw", 2 = leave an invalid
+// entry for the next first draw), so every freeze happens on a first draw, as with one draw per tick.
+// Ini [Settings] ShadowCacheFix (default 1), Test row "Shadow cache fix", lab `cachefix`. Lab `freezepulse`: set the
+// game's "redraw every cascade" byte ([FREEZE_OBJ.glob] + 0x20) before the next pair's first draw.
+static Gen6Fn o_cacheEntry;
+static std::atomic<int> g_cacheFix{1}, g_freezePulse{0};
+static uint8_t** g_freezeObj = nullptr;
+static std::atomic<uint64_t> c_cacheEntries{0}, c_cacheHeld{0}, c_freezePulses{0};
+static uint64_t __fastcall H_cacheEntry(void* a, void* b, void* c, void* d, void* e, void* f) {
+    c_cacheEntries++;
+    if (g_cacheFix && g_vrOn && g_drawEye == 1) { f = (void*)((uintptr_t)f | 6); c_cacheHeld++; }
+    return o_cacheEntry(a, b, c, d, e, f);
+}
+static void FreezePulseBeforeFirstDraw() {
+    if (!g_freezePulse || !g_freezeObj) return;
+    g_freezePulse = 0;
+    __try { uint8_t* o = *g_freezeObj; if (o) { o[0x20] = 1; c_freezePulses++; } } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+static bool DevCacheFix() { return g_cacheFix != 0; }
+static void DevSetCacheFix(bool on) { g_cacheFix = on ? 1 : 0; WritePrivateProfileStringW(L"Settings", L"ShadowCacheFix", on ? L"1" : L"0", (g_dir + L"\\WoLongVR.ini").c_str()); }
 static Gen6Fn o_aimInput;
 static uint64_t __fastcall H_aimInput(void* mode, void* b, void* c, void* d, void* e, void* f) {
     static float lastYaw = 0, lastPitch = 0, comp = 0;
@@ -1420,6 +1443,7 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
         lastYaw = yaw; lastFrame = frameId; g_yawLog--;
     }
     { int64_t now = Qpc(); if (g_pairStart) { t_pairGap += (uint64_t)(now - g_pairStart); n_pairGap++; t_outside += (uint64_t)(now - g_pairEnd); } g_pairStart = now; }
+    FreezePulseBeforeFirstDraw();
     for (int eye = 0; eye < 2; eye++) {
         memcpy(rec, save, sizeof save);
         if (g_eyeTest == 1) { /* lab: both eyes draw with the record's own camera (the one the shadows were fitted with) */ }
@@ -1824,6 +1848,7 @@ static void __fastcall StatsMaybe() {
           g_fix8, (unsigned long long)c_shadowFit.exchange(0), (unsigned long long)c_shadowFitInPair.exchange(0), (unsigned long long)c_shadowFlat.exchange(0), (unsigned long long)c_effCamWrites.exchange(0), g_effListN.load(), (unsigned long long)c_effBegin.exchange(0), (unsigned long long)c_effBeginInPair.exchange(0), (unsigned long long)c_effLockTimeout.exchange(0),
           (unsigned long long)c_expoSkipped.exchange(0), (unsigned long long)c_fogSwapped.exchange(0), (unsigned long long)c_hairZeroed.exchange(0));
       Log("NEARZ cascade matrices %llu, near bound lowered %llu | mode %d extra %.0f | casters near z %.0f..%.0f, far z %.0f..%.0f, near jumps over 100 %llu | caster rect cuts the box %llu, record read while reset %llu", (unsigned long long)c_nearCalls.exchange(0), (unsigned long long)c_nearLowered.exchange(0), g_shadowNear.load(), g_nearExtra.load(), g_nearMin, g_nearMax, g_farMin, g_farMax, (unsigned long long)c_nearJumps, (unsigned long long)c_rectCut.exchange(0), (unsigned long long)c_anyZero.exchange(0));
+      Log("CACHE shadow cache fix %d | cascade entries %llu, held on the second draw %llu | freeze pulses %llu | freeze object %p", g_cacheFix.load(), (unsigned long long)c_cacheEntries.exchange(0), (unsigned long long)c_cacheHeld.exchange(0), (unsigned long long)c_freezePulses.exchange(0), g_freezeObj ? (void*)*g_freezeObj : nullptr);
       g_nearMin = 1e30f; g_nearMax = -1e30f; g_farMin = 1e30f; g_farMax = -1e30f; c_nearJumps = 0;
       Log("BAKED shadow setups %llu, baked draws %llu | record %llx mask +0xe08 %x, baked data +0x25c8 %llx | caster cascade tests %llu, in %llu | bakedmask %d castall %d",
           (unsigned long long)c_bakedSetup.exchange(0), (unsigned long long)c_bakedDraw.exchange(0), (unsigned long long)g_bakedLastRec.load(), g_bakedLastMask.load(), (unsigned long long)g_bakedLastData.load(),
@@ -1954,6 +1979,8 @@ static void Command(const std::string& line) {
     else if (c == "nearextra") g_nearExtra = a;
     else if (c == "nearlog") g_nearLog = (int)a;
     else if (c == "eyegap") g_eyeGap = (int)a;
+    else if (c == "cachefix") g_cacheFix = (int)a;
+    else if (c == "freezepulse") g_freezePulse = 1;
     else if (c == "fromgame") g_fromGame = (int)a;
     else if (c == "freepresent") g_freePresent = (int)a;
     else if (c == "gpucull") g_gpuCull = (int)a;
@@ -2189,10 +2216,10 @@ static void InitThread() {
     g_hist = Ini(L"Hist", 15);
     g_gpuCull = Ini(L"GpuCull", 0);
     g_fix8 = Ini(L"Fix8", 30);
-    g_castAll = GetPrivateProfileIntW(L"Settings", L"CastAll", 1, (g_dir + L"\\WoLongVR.ini").c_str());  // build 31 test, default on
+    g_castAll = 0;  // build 32: test switch retired (lab `castall` only)
+    g_cacheFix = GetPrivateProfileIntW(L"Settings", L"ShadowCacheFix", 1, (g_dir + L"\\WoLongVR.ini").c_str());
     g_shadowFlat = GetPrivateProfileIntW(L"Settings", L"ShadowFitFlat", 1, (g_dir + L"\\WoLongVR.ini").c_str());
-    g_shadowNear = GetPrivateProfileIntW(L"Settings", L"ShadowNear", 3, (g_dir + L"\\WoLongVR.ini").c_str());
-    if (g_shadowNear == 2) g_shadowNear = 3;  // build 30: the toggle now holds x and y too
+    g_shadowNear = 0;  // build 32: retired (it feeds the shadow cache's still-inside test); lab `shadownear` only
     g_nearExtra = (float)GetPrivateProfileIntW(L"Settings", L"ShadowNearExtra", 500, (g_dir + L"\\WoLongVR.ini").c_str());
     g_cullLodFov = GetPrivateProfileIntW(L"Settings", L"DetailFlatView", 0, (g_dir + L"\\WoLongVR.ini").c_str());
     if (Ini(L"WaitProbe", 0)) HookWaits();  // lab probe, off for players
@@ -2220,6 +2247,9 @@ static void InitThread() {
           } } 
       if (bd) HookCall("BAKED_DRAW", bd, (void*)H_bakedDraw, (void**)&o_bakedDraw);
       if (cc) HookCall("CASTER_CASCADE", cc, (void*)H_casterCascade, (void**)&o_casterCascade); }
+    { uint8_t* ce = Need("SHADOW_CACHE.entry", "89 5C 24 28 4D 8B C4 48 89 44 24 20 E8", 0, 12);
+      if (ce) HookCall("SHADOW_CACHE_ENTRY", ce, (void*)H_cacheEntry, (void**)&o_cacheEntry);
+      g_freezeObj = (uint8_t**)Need("FREEZE_OBJ.glob", "48 8B 05 ?? ?? ?? ?? 48 85 C0 74 13 44 38 60 20", 2, 3); }
     { uint8_t* cm = Need("CASCADE_MATRIX.each", "48 8D 14 31 49 69 CA ?? ?? ?? ?? 48 03 CB E8 ?? ?? ?? ?? FF C7", 0, 14);
       if (cm) HookCall("CASCADE_MATRIX", cm, (void*)H_cascadeMtx, (void**)&o_cascadeMtx); }
     { uint8_t* b1 = Need("EFFLIST_BEGIN.call1", "48 8B 4D 80 4C 8B C6 48 8B 44 24 60 48 05 ?? ?? ?? ?? 4C 89 6C 24 20 48 85 C9 4C 8D 89 ?? ?? ?? ?? 48 8B CF 4C 0F 44 C8 E8", 0, 40);
