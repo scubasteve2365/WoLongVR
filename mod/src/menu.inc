@@ -114,14 +114,14 @@ static void Build() {
     g_tabs = {
         {"General", {
             {"Snapshot", Button, "Takes a picture of both eyes, side by side, 3 seconds after you press it (time to close this menu and look at the spot). Saved in the game folder, vrlab_snaps, for Claude to fetch."},
-            {"Navigation sound", Value, "Volume of the soft sound this menu makes when you move, change a value, switch tabs, open or close it. All the way down is Off."},
             {"Recenter", Button, "Places the view, the HUD and this menu in front of you again, at your current height and facing. The headset's own recenter does the same."},
             {"World scale", Value, "How big the world feels around you. 100% is the game's own size; higher makes the world smaller (a miniature, you bigger), lower makes it bigger around you. Takes effect at once."},
             {"Decoupled pitch", Value, "On: tilting the game camera up or down does not tilt your view, the world stays level and you look up and down with your head. Off: the camera's tilt moves your view as in the flat game."},
-            {"Picture", Value, "How flat panels (HUD, menus, cards) reach the headset. Auto picks for your headset software: Steady for Virtual Desktop, Panel for SteamVR. Steady draws them into the 3D picture; Panel sends them as a separate sharp layer. Takes effect at once."},
+            {"Close menu", Button, "Closes the mod menu. The menu key or both sticks held also close it."}}},
+        {"Performance", {
             {"Resolution", Value, nullptr},
             {"DLSS", Value, "DLSS quality for VR. The value shows the mode running now. This row is applied at every launch; the game's own Graphics Settings (Resolution Scaling, Mode) change it at once while you play. Pick Game's setting to keep whatever you choose in the game. Quality is sharper but slower; Performance and Ultra Performance are faster. Off (test) turns DLSS off (slower): only to compare."},
-            {"Close menu", Button, "Closes the mod menu. The menu key or both sticks held also close it."}}},
+            {"Picture", Value, "How flat panels (HUD, menus, cards) reach the headset. Auto picks for your headset software: Steady for Virtual Desktop, Panel for SteamVR. Steady draws them into the 3D picture; Panel sends them as a separate sharp layer. Takes effect at once."}}},
         {"HUD", {
             {"HUD", Value, "Fixed: the game's HUD stays in place in the room, ahead of where you recentered. Follows head: it stays in front of your eyes wherever you look."},
             {"HUD size", Value, "Size of the HUD panel."},
@@ -132,7 +132,8 @@ static void Build() {
             {"Menu size", Value, "Size of this menu. It has its own place, separate from the HUD."},
             {"Menu left / right", Value, "Moves this menu left or right, in metres."},
             {"Menu up / down", Value, "Moves this menu up or down from eye height, in metres."},
-            {"Menu distance", Value, "How far this menu stands in front of you, in metres."}}},
+            {"Menu distance", Value, "How far this menu stands in front of you, in metres."},
+            {"Navigation sound", Value, "Volume of the soft sound this menu makes when you move, change a value, switch tabs, open or close it. All the way down is Off."}}},
     };
 }
 
