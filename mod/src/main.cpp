@@ -1295,11 +1295,20 @@ static uint64_t __fastcall H_cacheStep(void* a, void* b, void* c, void* d, void*
     // build 35, mode 3: and it takes the first draw's cascade matrices (+0x5d0..+0x8f0) and Normal-pass mask, because its
     // own step wants to freeze again every draw (RigB: about 275 a 5 s) and so hands it matrices of a new volume that the
     // frozen pictures were not drawn with: the right eye lost the boulder's shadow in mode 2.
-    static uint8_t firstMtx[0x320]; static uint32_t firstD38 = 0; static uint8_t* firstMapper = nullptr; static uint64_t firstTick = ~0ull;
-    if (m && g_vrOn && g_drawEye == 0) { memcpy(firstMtx, m + 0x5d0, sizeof firstMtx); firstD38 = *(uint32_t*)(m + 0xd38) | *(uint32_t*)(m + 0xd50); firstMapper = m; firstTick = g_frame.load(); }
-    if (m && g_cacheFix >= 2 && g_vrOn && g_drawEye == 1) {
-        if (*(uint32_t*)(m + 0xd50)) { *(uint32_t*)(m + 0xd50) = 0; c_cacheCleared++; }
-        if (g_cacheFix >= 3 && m == firstMapper) { memcpy(m + 0x5d0, firstMtx, sizeof firstMtx); *(uint32_t*)(m + 0xd38) = firstD38; c_cacheCopied++; }
+    // one entry per mapper (a draw can step more than one: RigB showed two freeze sets per draw)
+    struct FirstStep { uint8_t* mapper; uint8_t mtx[0x320]; uint32_t d38; };
+    static FirstStep first[4]; static int firstN = 0;
+    if (m && g_vrOn && (g_drawEye == 0 || g_drawEye == 1)) {
+        int k = 0; while (k < firstN && first[k].mapper != m) k++;
+        if (k == firstN && g_drawEye == 0) { if (firstN < 4) first[firstN++].mapper = m; else k = -1; }
+        if (k >= 0 && k < firstN) {
+            FirstStep& f0 = first[k];
+            if (g_drawEye == 0) { memcpy(f0.mtx, m + 0x5d0, sizeof f0.mtx); f0.d38 = *(uint32_t*)(m + 0xd38) | *(uint32_t*)(m + 0xd50); }
+            else if (g_cacheFix >= 2) {
+                if (*(uint32_t*)(m + 0xd50)) { *(uint32_t*)(m + 0xd50) = 0; c_cacheCleared++; }
+                if (g_cacheFix >= 3) { memcpy(m + 0x5d0, f0.mtx, sizeof f0.mtx); *(uint32_t*)(m + 0xd38) = f0.d38; c_cacheCopied++; }
+            }
+        }
     }
     if (m && g_cacheLog > 0) {
         uint32_t d50 = *(uint32_t*)(m + 0xd50), d38 = *(uint32_t*)(m + 0xd38);
