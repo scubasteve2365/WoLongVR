@@ -1,6 +1,6 @@
 # Wo Long VR: handoff
 
-Updated 2026-11-29. Phase 2 (gate passed on build 13). Build 36 handed to RigA: Test tab removed, shadow cache fix baked in (Steve: ring fixed in build 35). Next: DLSS Ultra Performance crash (how set?), then rebuilt stereo (Steve 2026-11-29: go, from the Rift Apart guide and Enshrouded notes): VR-only hard shadow edge at the fort (RE_NOTES 2026-11-28 and 2026-11-29). Test tab "Shadow reach toward the sun" now holds the whole cascade range (x, y, z). Lab: `eyegap ms`, `tools/shadow_gap.sh`. Next if not fixed: Fable pass on a character-centred shadow source (Steve's capsule observation). Sections below are older.
+Updated 2026-11-29. Phase 2 (gate passed on build 13). Build 37 handed to RigA: live graphics changes in the game menu no longer crash (one draw per tick for 90 ticks after). Build 36: Test tab removed, shadow cache fix baked in. Next: rebuilt stereo (Steve 2026-11-29: go, from the Rift Apart guide and Enshrouded notes): VR-only hard shadow edge at the fort (RE_NOTES 2026-11-28 and 2026-11-29). Test tab "Shadow reach toward the sun" now holds the whole cascade range (x, y, z). Lab: `eyegap ms`, `tools/shadow_gap.sh`. Next if not fixed: Fable pass on a character-centred shadow source (Steve's capsule observation). Sections below are older.
 
 ## Steve's test rule (2026-11-29, standing)
 Ship every build with every Test-tab setting preset (ini defaults) the way the test needs it, and in the test instructions name every toggle Steve should flip and when. Steve does not touch any setting the instructions do not name.

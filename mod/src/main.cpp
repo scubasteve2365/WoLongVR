@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 36";
+static const char* kVersion = "build 37";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -517,6 +517,7 @@ static std::atomic<int> g_steady3d{0};  // draws in a row with a 3D camera (0 on
 // after a reset crashed in the reset path (ntdll, exe+18ceec4 <- 162a8d2 <- 162084b, RigB 2026-11-21). Around a reset
 // the mod draws once per tick.
 static std::atomic<int> g_singleDraws{0};
+static std::atomic<int> g_gsGuard{1};  // build 37, lab `gsguard`
 // Eye size at start, no reset: the eye size of the last run is kept in the ini ([Settings] EyeW, EyeH). When the game
 // turns its resolution option into ids at start (the id setter exe+7e7e30, from the option load), the mod writes that
 // size into entry id 1 and points the ids at it, so the game creates its device at the eye size. A re-apply (device
@@ -1455,6 +1456,22 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
         if (no3d && !in2d) { in2d = true; since = now; }
         else if (!no3d && in2d) { in2d = false; if (now - since > 500) Log("SCENE %.1f s without a 3D camera (loading or a 2D screen) ended", (now - since) / 1000.0); }
     }
+    // Build 37: a graphics change in the game's own menu (DLSS mode, upscaler, render scale, resolution, display mode)
+    // makes the game rebuild its renderer inside the next render begin, like the mod's own size re-apply; a second draw
+    // of the same packet right after such a reset crashed (Steve 2026-11-29: DLSS to Ultra Performance in the game's
+    // menu). Watch the live options and the app's apply flags; on a change, one draw per tick for 90 ticks.
+    {
+        static uint64_t lastSig = 0; static bool haveSig = false;
+        auto opt = [](size_t rva) { return (uint64_t)(uint32_t)*(int*)(g_base + rva); };
+        uint64_t sig = opt(0x4141f90) * 1000003ull ^ opt(0x4141fa8) * 10007ull ^ opt(0x4141f54) * 101ull ^ opt(0x4141f4c) * 7ull ^ opt(0x4141ed0);
+        uint8_t* ap = App();
+        bool flags = ap && (ap[0x928] | ap[0x92a] | ap[0x92b] | ap[0x939] | ap[0x93a] | ap[0x93b]);
+        if (g_gsGuard && haveSig && (sig != lastSig || flags)) {
+            if (g_singleDraws < 90) { Log("GAMESET graphics changed in the game (%s): one draw per tick for 90 ticks", sig != lastSig ? "option" : "apply flag"); LogGameSet(); }
+            g_singleDraws = 90;
+        }
+        lastSig = sig; haveSig = true;
+    }
     bool single = g_singleDraws > 0; if (single) g_singleDraws--;
     if (have && ((no3d && g_monoLoading) || g_forceMono || single)) {
         g_drawEye = 4; g_drawViews = v; g_uiPhase = 0; c_monoDraws++;
@@ -2047,6 +2064,8 @@ static void Command(const std::string& line) {
     else if (c == "cachelog") g_cacheLog = (int)a;
     else if (c == "cacheslots") g_cacheSlots = (int)a;
     else if (c == "cachediff") g_cacheDiff = 1;
+    else if (c == "gsguard") g_gsGuard = (int)a;
+    else if (c == "dlsslive") { *(int*)(g_base + 0x4141fa8) = (int)a; if (uint8_t* ap = App()) ap[0x928] = 1; Log("LAB dlss mode option -> %d, re-apply asked", (int)a); }
     else if (c == "freezepulse") g_freezePulse = 1;
     else if (c == "fromgame") g_fromGame = (int)a;
     else if (c == "freepresent") g_freePresent = (int)a;
