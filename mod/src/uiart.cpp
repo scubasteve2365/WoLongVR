@@ -76,6 +76,7 @@ static const Want kWant[kCount] = {
     {0x026292da, 9},  // CornerTL
     {0x026292da, 10}, // CornerBR
     {0x026292da, 11}, // CornerTR
+    {0x7fc0b3a6, 3},  // TitleBand: the dark red band behind a screen's title ("Graphics Settings")
 };
 
 static void MakeTextures(ID3D11Device* dev, const std::vector<uint8_t>& g, uint32_t file, void (*log)(const char*, ...)) {

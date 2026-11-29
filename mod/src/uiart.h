@@ -6,7 +6,7 @@ struct ID3D11Device;
 struct ID3D11ShaderResourceView;
 
 namespace uiart {
-enum { RowDark, RowFade, RowOrange, RowOrnament, EdgeBottom, EdgeTop, CornerBL, CornerTL, CornerBR, CornerTR, kCount };
+enum { RowDark, RowFade, RowOrange, RowOrnament, EdgeBottom, EdgeTop, CornerBL, CornerTL, CornerBR, CornerTR, TitleBand, kCount };
 bool Load(ID3D11Device* dev, const std::wstring& gameDir, void (*log)(const char*, ...));
 bool Ready();
 ID3D11ShaderResourceView* Srv(int k);

@@ -62,11 +62,11 @@ static void Img(ImDrawList* dl, int k, ImVec2 a, ImVec2 b, ImU32 tint = IM_COL32
 }
 static void ArtRow(ImDrawList* dl, ImVec2 a, ImVec2 b, bool on) {
     if (!on) { Img(dl, uiart::RowFade, a, b, IM_COL32(255, 255, 255, 150)); return; }
-    Img(dl, uiart::RowOrange, a, b);
+    Img(dl, uiart::RowOrange, a, b, IM_COL32(235, 190, 160, 255));
     float h = b.y - a.y, ow = h * 2.0f;
     Img(dl, uiart::RowOrnament, a, ImVec2(a.x + ow, b.y), IM_COL32(255, 205, 140, 70));
     Img(dl, uiart::RowOrnament, ImVec2(b.x - ow, a.y), b, IM_COL32(255, 205, 140, 70), ImVec2(1, 0), ImVec2(0, 1));
-    const float eh = 20.0f, cw = 80.0f;  // pieces are 128x32 at 5/8 size
+    const float eh = 24.0f, cw = 96.0f;  // pieces are 128x32 at 3/4 size
     float ty = a.y - 3, by = b.y - eh + 3;
     Img(dl, uiart::CornerTL, ImVec2(a.x - 4, ty), ImVec2(a.x - 4 + cw, ty + eh));
     Img(dl, uiart::CornerTR, ImVec2(b.x + 4 - cw, ty), ImVec2(b.x + 4, ty + eh));
@@ -94,7 +94,8 @@ ID3D11ShaderResourceView* DrawMenu(ID3D11Device* dev, ID3D11DeviceContext* ctx, 
     // Panel: dark ink, a thin gold rim, a dark red title band.
     dl->AddRectFilled(ImVec2(0, 0), ImVec2((float)kW, (float)kH), ink, 6.0f);
     dl->AddRect(ImVec2(3, 3), ImVec2((float)kW - 3, (float)kH - 3), Col(0.55f, 0.42f, 0.24f, 0.9f), 6.0f, 0, 3.0f);
-    dl->AddRectFilledMultiColor(ImVec2(6, 6), ImVec2(700, 86), Col(0.42f, 0.08f, 0.06f, 0.95f), Col(0.42f, 0.08f, 0.06f, 0.0f), Col(0.42f, 0.08f, 0.06f, 0.0f), Col(0.42f, 0.08f, 0.06f, 0.95f));
+    if (uiart::Ready()) Img(dl, uiart::TitleBand, ImVec2(6, 6), ImVec2(760, 90));
+    else dl->AddRectFilledMultiColor(ImVec2(6, 6), ImVec2(700, 86), Col(0.42f, 0.08f, 0.06f, 0.95f), Col(0.42f, 0.08f, 0.06f, 0.0f), Col(0.42f, 0.08f, 0.06f, 0.0f), Col(0.42f, 0.08f, 0.06f, 0.95f));
     Text(dl, g_fTitle, 40, 18, cream, "Wo Long VR");
     ImVec2 vs = g_fSmall->CalcTextSizeA(g_fSmall->LegacySize, FLT_MAX, 0, m.version);
     Text(dl, g_fSmall, kW - 36 - vs.x, 30, dim, m.version);
