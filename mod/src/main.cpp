@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 35";
+static const char* kVersion = "build 36";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -2282,13 +2282,13 @@ static void InitThread() {
     g_freePresent = Ini(L"FreePresent", 1);
     g_hist = Ini(L"Hist", 15);
     g_gpuCull = Ini(L"GpuCull", 0);
-    g_fix8 = Ini(L"Fix8", 30);
+    g_fix8 = Ini(L"Fix8", 30) & ~32;  // build 36: shadow sync off for good (Test tab removed)
     g_castAll = 0;  // build 32: test switch retired (lab `castall` only)
-    g_cacheFix = GetPrivateProfileIntW(L"Settings", L"ShadowCacheFix", 3, (g_dir + L"\\WoLongVR.ini").c_str());
-    g_shadowFlat = GetPrivateProfileIntW(L"Settings", L"ShadowFitFlat", 1, (g_dir + L"\\WoLongVR.ini").c_str());
+    g_cacheFix = 3;  // build 36: baked in (Test tab removed); lab `cachefix`
+    g_shadowFlat = 1;  // build 36: baked in; lab `shadowflat`
     g_shadowNear = 0;  // build 32: retired (it feeds the shadow cache's still-inside test); lab `shadownear` only
     g_nearExtra = (float)GetPrivateProfileIntW(L"Settings", L"ShadowNearExtra", 500, (g_dir + L"\\WoLongVR.ini").c_str());
-    g_cullLodFov = GetPrivateProfileIntW(L"Settings", L"DetailFlatView", 0, (g_dir + L"\\WoLongVR.ini").c_str());
+    g_cullLodFov = 1;  // build 36: baked in (Steve kept it on); lab `cullfov`
     if (Ini(L"WaitProbe", 0)) HookWaits();  // lab probe, off for players
     g_followGpu = Ini(L"FollowGpu", 0);
     wxr::SetTrueRate(Ini(L"TrueRate", 1));  // Steve 2026-11-26: never drop the game's rate; off
@@ -2298,7 +2298,7 @@ static void InitThread() {
     { uint8_t* sf = Need("SHADOW_FIT.call", "48 8B 8C C1 ?? ?? ?? ?? 89 54 24 20 48 8B D6 E8", 0, 15);
       if (sf) HookCall("SHADOW_FIT", sf, (void*)H_shadowFit, (void**)&o_shadowFit); else g_fix8 &= ~32; }
 
-    { uint8_t* bs = Need("BAKED_SETUP.call", "48 8B 52 08 48 8B CB E8 ?? ?? ?? ?? 48 8B 83 ?? ?? ?? ?? 48 85 C0", 0, 7);
+    if (Ini(L"ShadowProbes", 0)) { uint8_t* bs = Need("BAKED_SETUP.call", "48 8B 52 08 48 8B CB E8 ?? ?? ?? ?? 48 8B 83 ?? ?? ?? ?? 48 85 C0", 0, 7);
       uint8_t* bd = Need("BAKED_DRAW.call", "48 8D 95 ?? ?? ?? ?? 48 8B CB E8 ?? ?? ?? ?? 48 8B 03 48 8B CB FF 90", 0, 10);
       uint8_t* cc = Need("CASTER_CASCADE.call", "F3 0F 11 44 24 20 49 8B D5 E8 ?? ?? ?? ?? 85 C0", 0, 9);
       if (bs) {
@@ -2317,12 +2317,12 @@ static void InitThread() {
     { uint8_t* cs = Need("SHADOW_CACHE.step", "48 8B CF FF D0 48 8B CF E8 ?? ?? ?? ?? 8B 87 ?? ?? ?? ?? 89 83", 0, 8);
       if (cs) HookCall("SHADOW_CACHE_STEP", cs, (void*)H_cacheStep, (void**)&o_cacheStep);
       g_cacheSlot = Need("SHADOW_CACHE.slot", "48 69 D8 ?? ?? ?? ?? 48 8D 05 ?? ?? ?? ?? 48 03 D8 48 89 9D", 2, 10);
-      uint8_t* fd = Need("FREEZE_DRAW.call", "48 8B 95 ?? ?? ?? ?? 48 8B CE E8 ?? ?? ?? ?? 8B D8 44 89 B7 ?? ?? ?? ?? 85 C0", 0, 10);
+      uint8_t* fd = Ini(L"ShadowProbes", 0) ? Need("FREEZE_DRAW.call", "48 8B 95 ?? ?? ?? ?? 48 8B CE E8 ?? ?? ?? ?? 8B D8 44 89 B7 ?? ?? ?? ?? 85 C0", 0, 10) : nullptr;
       if (fd) HookCall("FREEZE_DRAW", fd, (void*)H_freezeDraw, (void**)&o_freezeDraw); }
     { uint8_t* ce = Need("SHADOW_CACHE.entry", "89 5C 24 28 4D 8B C4 48 89 44 24 20 E8", 0, 12);
       if (ce) HookCall("SHADOW_CACHE_ENTRY", ce, (void*)H_cacheEntry, (void**)&o_cacheEntry);
       g_freezeObj = (uint8_t**)Need("FREEZE_OBJ.glob", "48 8B 05 ?? ?? ?? ?? 48 85 C0 74 13 44 38 60 20", 2, 3); }
-    { uint8_t* cm = Need("CASCADE_MATRIX.each", "48 8D 14 31 49 69 CA ?? ?? ?? ?? 48 03 CB E8 ?? ?? ?? ?? FF C7", 0, 14);
+    if (Ini(L"ShadowProbes", 0)) { uint8_t* cm = Need("CASCADE_MATRIX.each", "48 8D 14 31 49 69 CA ?? ?? ?? ?? 48 03 CB E8 ?? ?? ?? ?? FF C7", 0, 14);
       if (cm) HookCall("CASCADE_MATRIX", cm, (void*)H_cascadeMtx, (void**)&o_cascadeMtx); }
     { uint8_t* b1 = Need("EFFLIST_BEGIN.call1", "48 8B 4D 80 4C 8B C6 48 8B 44 24 60 48 05 ?? ?? ?? ?? 4C 89 6C 24 20 48 85 C9 4C 8D 89 ?? ?? ?? ?? 48 8B CF 4C 0F 44 C8 E8", 0, 40);
       uint8_t* b2 = Need("EFFLIST_BEGIN.call2", "4D 8D 8D ?? ?? ?? ?? 49 8B CE 4C 0F 44 C8 48 8B 45 80 48 89 44 24 20 E8", 0, 23);
@@ -2455,7 +2455,7 @@ static void VrBaseline() {
     // Build 14: volumetric clouds keep one reprojection history for both eyes (tenth pass): Steve's left eye had a flat
     // sky where the right had clouds. Off by default in VR (the painted sky stays, RigB 2026-11-26 cl_cmp.jpg). Ini CloudsOff.
     { wchar_t sb[8]; GetPrivateProfileStringW(L"Settings", L"ShadowDistance", L"0", sb, 8, (g_dir + L"\\WoLongVR.ini").c_str()); int sd = _wtoi(sb);
-      static const char* kSd[4] = {nullptr, "LOW", "NORMAL", "HIGH"}; if (sd >= 1 && sd <= 3) set("shadow_distance", kSd[sd]); }
+      static const char* kSd[4] = {nullptr, "LOW", "NORMAL", "HIGH"}; (void)kSd; (void)sd; }  // build 36: Shadow distance row removed (Steve: the game has its own live setting)
     { wchar_t cb[8]; GetPrivateProfileStringW(L"Settings", L"CloudsOff", L"1", cb, 8, (g_dir + L"\\WoLongVR.ini").c_str()); if (_wtoi(cb)) set("volumetric_cloud", "OFF"); }
     if (t == orig) { if (baseline) WritePrivateProfileStringW(L"Settings", L"BaselineDone", L"1", (g_dir + L"\\WoLongVR.ini").c_str()); Log("BASELINE graphics_option.json already as wanted (DLSS %s)", dlss >= 1 && dlss <= 4 ? kModes[dlss] : dlss == 5 ? "off" : "game's own"); return; }
     std::wstring bak = path + L".wolongvr_backup";

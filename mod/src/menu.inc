@@ -128,12 +128,6 @@ static void Build() {
             {"HUD left / right", Value, "Moves the HUD panel left or right, in metres."},
             {"HUD up / down", Value, "Moves the HUD panel up or down from eye height, in metres."},
             {"HUD distance", Value, "How far the HUD panel stands in front of you, in metres."}}},
-        {"Test", {
-            {"Shadow cache fix", Value, "Fix for a rock's shadow that vanishes near the character. On: the game's stored shadows of rocks and buildings are only refreshed on the left eye's draw, once per game frame, as the flat game does. Off: the game's own behaviour with two draws (the bug). Saved."},
-            {"Shadow sync", Value, "Test switch for shadows that jump in and out. On: the game's shadow setup waits until both eyes are drawn, so both use the same shadows. It can slow the game if the GPU or CPU can't hold your headset's rate. Not saved."},
-            {"Shadows fitted to flat view", Value, "Test switch for the hard shadow edge a few metres ahead. On: the game lays out its shadow rings for its own flat-screen view instead of the headset's wide one. Saved."},
-            {"Shadow distance", Value, "The game's Shadow Distance setting, from the next launch: how far from the camera sharp shadows reach. Try High if shadows pop in and out or end at a hard line. Game's setting leaves it alone."},
-            {"Detail by flat view", Value, "Test switch for shadows or details that pop in and out with distance. On: the game judges detail and small-object culling with its own flat-screen field of view instead of the headset's wider one. Saved."}}},
         {"Mod Menu", {
             {"Menu size", Value, "Size of this menu. It has its own place, separate from the HUD."},
             {"Menu left / right", Value, "Moves this menu left or right, in metres."},
