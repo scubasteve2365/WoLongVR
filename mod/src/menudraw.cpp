@@ -10,6 +10,7 @@
 #include <string>
 #include "imgui.h"
 #include "imgui_impl_dx11.h"
+#include "uiart.h"
 
 namespace wxr {
 
@@ -50,7 +51,29 @@ static bool Init(ID3D11Device* dev, ID3D11DeviceContext* ctx, bool srgb, void (*
     if (!g_fTitle || !g_fText || !g_fSmall) { log("MENU font missing (%s), using the built-in font", font.c_str()); io.Fonts->Clear(); g_fTitle = g_fText = g_fSmall = io.Fonts->AddFontDefault(); }
     if (!ImGui_ImplDX11_Init(dev, ctx)) return false;
     log("MENU panel ready %dx%d", kW, kH);
+    { std::string fd = FontDir(); std::wstring gd(fd.begin(), fd.end() - 6);  // the game folder (mod sits next to WoLong.exe)
+      uiart::Load(dev, gd, log); }
     return g_tex && g_rtv && g_srv;
+}
+
+// Build 40: the game's own row art (uiart), drawn as a frame: fill, a scroll pattern at both ends, corners and edges.
+static void Img(ImDrawList* dl, int k, ImVec2 a, ImVec2 b, ImU32 tint = IM_COL32_WHITE, ImVec2 uv0 = ImVec2(0, 0), ImVec2 uv1 = ImVec2(1, 1)) {
+    if (auto* srv = uiart::Srv(k)) dl->AddImage((ImTextureID)(intptr_t)srv, a, b, uv0, uv1, tint);
+}
+static void ArtRow(ImDrawList* dl, ImVec2 a, ImVec2 b, bool on) {
+    if (!on) { Img(dl, uiart::RowFade, a, b, IM_COL32(255, 255, 255, 150)); return; }
+    Img(dl, uiart::RowOrange, a, b);
+    float h = b.y - a.y, ow = h * 2.0f;
+    Img(dl, uiart::RowOrnament, a, ImVec2(a.x + ow, b.y), IM_COL32(255, 205, 140, 70));
+    Img(dl, uiart::RowOrnament, ImVec2(b.x - ow, a.y), b, IM_COL32(255, 205, 140, 70), ImVec2(1, 0), ImVec2(0, 1));
+    const float eh = 20.0f, cw = 80.0f;  // pieces are 128x32 at 5/8 size
+    float ty = a.y - 3, by = b.y - eh + 3;
+    Img(dl, uiart::CornerTL, ImVec2(a.x - 4, ty), ImVec2(a.x - 4 + cw, ty + eh));
+    Img(dl, uiart::CornerTR, ImVec2(b.x + 4 - cw, ty), ImVec2(b.x + 4, ty + eh));
+    Img(dl, uiart::CornerBL, ImVec2(a.x - 4, by), ImVec2(a.x - 4 + cw, by + eh));
+    Img(dl, uiart::CornerBR, ImVec2(b.x + 4 - cw, by), ImVec2(b.x + 4, by + eh));
+    Img(dl, uiart::EdgeTop, ImVec2(a.x - 4 + cw, ty), ImVec2(b.x + 4 - cw, ty + eh));
+    Img(dl, uiart::EdgeBottom, ImVec2(a.x - 4 + cw, by), ImVec2(b.x + 4 - cw, by + eh));
 }
 
 static ImU32 Col(float r, float g, float b, float a) { return ImGui::ColorConvertFloat4ToU32(ImVec4(r, g, b, a)); }
@@ -98,7 +121,8 @@ ID3D11ShaderResourceView* DrawMenu(ID3D11Device* dev, ID3D11DeviceContext* ctx, 
     for (int i = first; i < last; i++) {
         bool on = i == m.row;
         ImVec2 a(x0 - 12, ry - 4), b(x1 + 12, ry + 50);
-        if (on) {
+        if (uiart::Ready()) ArtRow(dl, a, b, on);
+        else if (on) {
             dl->AddRectFilledMultiColor(a, b, orange, orangeDark, orangeDark, orange);
             dl->AddRect(a, b, gold, 2.0f, 0, 2.0f);
         } else dl->AddRectFilled(a, b, rowBg);

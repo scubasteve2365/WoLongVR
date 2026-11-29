@@ -11,7 +11,7 @@ add_library(minhook STATIC
 target_include_directories(minhook PUBLIC third_party/minhook/include)
 # The mod loads as XINPUT1_4.dll: the game imports it statically, it is not a KnownDLL, and the menu needs XInput anyway.
 set(IMGUI_DIR "C:/VRLab/bin/imgui/imgui-1.93.0" CACHE PATH "Dear ImGui")
-add_library(xinput1_4 SHARED src/main.cpp src/proxy.cpp src/wlxr.cpp src/menudraw.cpp src/xinput1_4.def
+add_library(xinput1_4 SHARED src/main.cpp src/proxy.cpp src/wlxr.cpp src/menudraw.cpp src/uiart.cpp src/xinput1_4.def
     ${IMGUI_DIR}/imgui.cpp ${IMGUI_DIR}/imgui_draw.cpp ${IMGUI_DIR}/imgui_tables.cpp ${IMGUI_DIR}/imgui_widgets.cpp
     ${IMGUI_DIR}/backends/imgui_impl_dx11.cpp)
 target_compile_features(xinput1_4 PRIVATE cxx_std_17)
