@@ -195,6 +195,17 @@ SIGS = [
     ('CASCADE_MATRIX.call', '48 8B D3 48 89 5C 24 70 49 8B CD E8', 30206329, ('call', 11, 25440544)),
     ('CASCADE_MATRIX.each', '48 8D 14 31 49 69 CA ?? ?? ?? ?? 48 03 CB E8 ?? ?? ?? ?? FF C7', 25440634, ('call', 14, 25416192)),
     ('CASTER_BOUNDS.body', 'F0 44 0F B1 09 89 44 24 08 F3 0F 10 44 24 08', 25245548, ('func', 12, 25245536)),
+    ('FREEZE_OBJ.glob', '48 8B 05 ?? ?? ?? ?? 48 85 C0 74 13 44 38 60 20', 8275438, ('glob', 3, 7, 51312568)),
+    ('FREEZE_CB.body', '80 7A 20 00 4C 8B CA 4C 8B C1 74 2C 48 81 C1', 8262212, ('func', 4, 8262208)),
+    ('SHADOW_CACHE.slot', '48 69 D8 ?? ?? ?? ?? 48 8D 05 ?? ?? ?? ?? 48 03 D8 48 89 9D', 29341847, ('glob', 10, 14, 68412736)),
+    ('SHADOW_CACHE.step', '48 8B CF FF D0 48 8B CF E8 ?? ?? ?? ?? 8B 87 ?? ?? ?? ?? 89 83', 29341989, ('call', 8, 30195664)),
+    ('SHADOW_CACHE.decide', '41 38 B7 ?? ?? ?? ?? 75 07 45 89 87 ?? ?? ?? ?? 41 8B BD ?? ?? ?? ?? 33 DB', 30206402, ('func', 130, 30206272)),
+    ('SHADOW_CACHE.entry', '89 5C 24 28 4D 8B C4 48 89 44 24 20 E8', 30206614, ('call', 12, 30207088)),
+    ('FREEZE_DRAW.call', '48 8B 95 ?? ?? ?? ?? 48 8B CE E8 ?? ?? ?? ?? 8B D8 44 89 B7 ?? ?? ?? ?? 85 C0', 29342835, ('call', 10, 29172816)),
+    ('NORMAL_DRAW.call', '48 8B 95 ?? ?? ?? ?? 48 8B CE E8 ?? ?? ?? ?? 8B D8 44 89 B7 ?? ?? ?? ?? 48 8B 8D', 29343423, ('call', 10, 29172816)),
+    ('STATIC_CASTER.flagA', '80 3D ?? ?? ?? ?? 00 74 0C 41 80 BD ?? ?? ?? ?? 00 40 0F 94 C7', 26405935, ('glob', 2, 7, 49678737)),
+    ('STATIC_CASTER.flagB', '80 3D ?? ?? ?? ?? 00 B9 ?? ?? ?? ?? 0F 45 F9 EB 02 33 C9 40 88 BD', 26405977, ('glob', 2, 7, 51291699)),
+    ('STATIC_CASTER.list', '80 B8 ?? ?? ?? ?? 00 74 40 48 8B 07 F3 0F 10 80', 26522807, None),
 ]
 
 # name, RTTI type name, vtable slot, expected function rva

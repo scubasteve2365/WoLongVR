@@ -24,7 +24,7 @@ The analysis copy is for reading only: never run it, never ship it, never put it
 
 ## How to read the signatures
 
-- Every pattern matches exactly once in the executable sections of the analysis copy (`tools\sigcheck.py`, 189 of 189 rows after the thirteenth pass). `??` is a wildcard: every 4-byte displacement, 4-byte immediate and call or jump distance is wildcarded.
+- Every pattern matches exactly once in the executable sections of the analysis copy (`tools\sigcheck.py`, 200 of 200 rows after the fourteenth pass). `??` is a wildcard: every 4-byte displacement, 4-byte immediate and call or jump distance is wildcarded.
 - No pattern starts on a function's first bytes. A function is found either from a **call site** (take the call's target and check it) or from a pattern **inside the body** (function start = match minus the delta given). Where both exist they must agree.
 - "disp32 resolves to" means: read the 4-byte displacement at that offset; the address is the end of that instruction plus the displacement.
 - Classes named with RTTI can also be found by their type name (`.?AV...@@`): sigcheck prints 7 vtable slots found that way. The engine's own objects (camera object, 3D view, post effect parameters) have **no RTTI**.
@@ -1336,6 +1336,81 @@ Not traced. The shadow map's raster state is set in the mapper's begin (game slo
 
 Sigcheck: 189 of 189.
 
+## Fourteenth pass (2026-11-29): the shadow cache, static casters and two draws per tick
+
+Static reading only, same analysis copy, nothing run. "Proven" means read in the code. Asked in `FABLE_Q14.md`, including the RigB evidence added at 11:20 (the gone state is sticky, one single draw per tick heals it, static casters are what disappears).
+
+**Short answer.** The state exists and it is on the draw side. The game keeps a **shadow cache**: static scenery is drawn into a cascade's shadow map only in a "Freeze" pass, and that pass runs only when the cascade has moved out of the volume it was frozen for. Moving things (the character) are drawn every draw in a "Normal" pass on top of the frozen picture. The cache's bookkeeping is one global block per view slot, **stepped once per draw, with at most one cascade frozen again per draw and one more queued for "the next draw"**. So the engine assumes one draw per tick. The boulder is a static caster and the character is a moving one, which is exactly what RigB shows. Which single step goes wrong on the second draw of a tick was **not** proven statically. The fix asked for does not need it: let only the first draw of a tick freeze, with the engine's own "not this draw" flag (`SHADOW_CACHE.entry`, below).
+
+Correction to the twelfth pass: mapper slot 14 (exe+1ccc150) returns exe+1ccc3d0 for every mapper. And `CASCADE_MTX_STEP.body` (exe+1ccbfd0, thirteenth pass) is more than the matrices: it is the cache step described here.
+
+### Question 1: what decides the ground shadow near the player
+
+Not a second mapper, not a character map, not contact or capsule shadows. It is the same cascades, drawn in two layers. All in the view draw exe+1bf91b0, in the branch taken when record +0xd88 is 0 or 9 to 11 (the branch `CASCADE_MATRIX.each` sits in, so it is the live one).
+
+| Step, per draw | Where | What it does |
+|---|---|---|
+| Load | exe+1bfb88f | `slot = exe+413e540 + view slot x 0x560` (`SHADOW_CACHE.slot`). The cached matrices are copied into the mapper (exe+1ccdfd0), mapper +0x129c = slot +0x554, mapper +0xd54 = slot +0x550 (or all cascades when four values at mapper +0xd88 changed, exe+1c1d500) |
+| Game callback | exe+1bfb912, calls exe+7e1240 (`FREEZE_CB.body`) | If the game's "redraw everything" byte is set (`FREEZE_OBJ.glob`, object +0x20) every cache entry is marked invalid and the byte is cleared |
+| **Cache step** | `SHADOW_CACHE.step`, exe+1ccbfd0, into exe+1cce940 (`SHADOW_CACHE.decide`) | Builds this draw's cascade matrices (exe+1843120), then for each cascade, last to first, calls exe+1ccec70 (`SHADOW_CACHE.entry`): is this draw's cascade still inside the frozen volume (exe+1ccf0e0)? If yes, the **frozen matrices replace this draw's**. If no, a new larger volume is made and the cascade is frozen again. **Only one cascade is frozen again per draw**: the others are put off, and the nearest one put off is remembered in mapper +0x129c for the next draw. Result: mapper +0xd50 = cascades to freeze now, +0xd38 = cascades that get a Normal pass now |
+| Freeze passes | `FREEZE_DRAW.call`, debug name "Freeze [n]" | For each cascade in +0xd50: draws **record list 0xf + cascade** (static casters), then saves the result in the frozen texture (exe+1ccd9f0, texture pointer at exe+30eaab0). After it, bit n of mapper +0xd54 = "something was drawn" (exe+1c1d4a0) |
+| Normal passes | `NORMAL_DRAW.call`, debug name "Normal [n]" | For each cascade in +0xd38: draws **record list 2 + cascade** (moving casters) on top of the frozen picture |
+| Store | exe+1bfb932, exe+1bfbf29 | slot +0x554 = mapper +0x129c, slot +0x550 = mapper +0xd54 |
+
+Who is static: the model register exe+192dcf0 sets a flag (context +0x1854) from the model's own bit (model +0x40 bit 0) and two game flags (`STATIC_CASTER.flagA`, `.flagB`). In the registration exe+194a720 (`STATIC_CASTER.list`) a caster with that flag goes to list 0xf + cascade, without it to list 2 + cascade. **A static caster is never in a Normal pass.** If a cascade's frozen picture is wrong, its static shadows stay wrong until that cascade is frozen again, which only happens when the camera has moved far enough, on a full reset, or when the game sets its byte. That is "sticky", and "a later position change can trigger it".
+
+The ring: each cascade has its own frozen picture, so one cascade can have the boulder while its neighbour has not. The edge Steve sees is the edge between two cascades (assumed, fits both "the ring erases" and "only the ring draws").
+
+### Question 2: what state, and what two draws do to it
+
+Cache state, all read and written on the window thread during the draw. Nothing on the update side reads it (the only code that touches exe+413e540 is the view draw).
+
+| Where | What |
+|---|---|
+| slot +0x000 + cascade x 0x150 | one cache entry per cascade: +0x00 frozen cascade matrix, +0x40 its light matrix, +0x80 and +0x90 its rectangle values, +0xa0 the frozen volume used for the "still inside" test, **+0x140 countdown in draws** (far cascades skip their Normal pass while it runs), **+0x144 invalid, freeze again** |
+| slot +0x540 | four values compared with mapper +0xd88 each draw |
+| **slot +0x550** | mask: this cascade's frozen picture has something in it |
+| **slot +0x554** | **the cascade queued for the next draw**, or -1 |
+| mapper +0x22c, +0x230 | cascade masks of the record being drawn and of the newest fit. If they differ the whole cache is reset and frozen again (exe+1ccbfd0) |
+| frozen texture, exe+30eaab0 | the pictures themselves, one texture, made by the game's `FreezeShadowMap` object (4096 square at start, resized from record +0xe04 in `RTTI.ViewSettingRN.slot1`) |
+| `FREEZE_OBJ.glob` +0x20 | the game's "redraw everything" byte. Set by game events (time of day, weather, level events, resize). Cleared by the callback in the next draw |
+
+With two draws per tick the block is stepped twice per tick: the countdowns run twice as fast, and a cascade put off in the left eye's draw is frozen in the right eye's draw of the same tick instead of in the next tick's draw. Every freeze that the flat game does in "the next frame" lands on a second draw. That matches RigB: about one stop in three goes wrong, and one draw per tick never does. **Not proven:** why a freeze done in a second draw comes out without the boulder. Read and ruled out: the list draw exe+1bd2450 does not use up or mark the list, and the update side does not read the cache state. Not read: the copy into the frozen texture (exe+1ccd9f0) and the mapper's begin (exe+1ccc9c0), where a "once per frame" guard could sit.
+
+Why one single draw heals, without anyone moving (assumed): any draw that freezes the bad cascade again from a first draw repairs it. Switching the camera or the draw count changes the matrices or the masks for one draw, which forces that.
+
+### Question 3: the hook
+
+**Fix to try first: no freeze in the second draw of a tick.** Hook the call `SHADOW_CACHE.entry` (exe+1cceaa2, target exe+1ccec70). Its arguments: `rcx` this draw's cascade matrix, `rdx` light matrix, `r8` rectangle values, `r9` cache entry, fifth (stack) the cache settings, **sixth (stack, int) flags**. In the mod's wrapper: on the first draw of a tick pass everything through. On the second draw call the original with `flags | 6`. Bit 2 (value 4) is the engine's own "another cascade has the turn, do not freeze this one now": the cascade keeps its frozen picture and matrices for this draw. Bit 1 (value 2) skips the "invalid" test, so an invalid entry is left for the next first draw instead of being frozen here. Nothing else is written, so the state stays the engine's own. Every freeze then happens on a first draw, as with one draw per tick. Cost: a cascade that needs a new volume waits at most one more draw, which the engine does anyway.
+
+**Heal and cross-check, no code hook:** write 1 to the byte at `[FREEZE_OBJ.glob] + 0x20` before the first draw of a tick (the pointer is null until the game has made the object). The next draw freezes every cascade again. With the fix on, one pulse must bring the boulder's shadow back and it must stay back over 20 stops. Writing it before every pair is "cache off" (every static caster redrawn in every cascade each tick): right picture if first-draw freezes are good, but a GPU cost, so a test, not the fix.
+
+**Read-only probe if the fix does not hold** (one launch): per draw, with the eye, log slot +0x550, slot +0x554, each entry's +0x140 and +0x144, mapper +0xd50 and +0xd38 after `SHADOW_CACHE.step` returns (`rcx` there is the mapper; for view slot 0 the slot is at `SHADOW_CACHE.slot`), and the value `FREEZE_DRAW.call` returns (items drawn; the cascade number is the sixth argument). Gone against right tells which it is: a freeze that drew few or no items (list), a +0x550 bit that is 0 while the picture is fine (flag), or a freeze that drew everything and still shows nothing (the copy, send that back).
+
+Keep the build 28 to 31 switches off while testing (near bound lowered, range hold, every caster in every cascade): `CASCADE_MATRIX.each` feeds the "still inside" test, so changing its input changes when cascades are frozen again.
+
+For later, performance: with the fix the second draw's Freeze passes are gone. The Normal passes of the second draw repeat the first draw's work for the same tick and could be skipped the same way (clear mapper +0xd38 after the step). Not for build 1.
+
+### New signatures (fourteenth pass)
+
+| Name | What it is | Address | Signature | Proven or assumed |
+|---|---|---|---|---|
+| `SHADOW_CACHE.entry` | **The hook.** exe+1cce940 calls exe+1ccec70 once per cascade; sixth argument = flags, `| 6` = do not freeze now | match exe+1ccea96; call at match+0xc goes to exe+1ccec70 | `89 5C 24 28 4D 8B C4 48 89 44 24 20 E8` | Proven (both functions read in full). That it removes the fault is assumed |
+| `SHADOW_CACHE.decide` | exe+1cce940: loop over the cascades, one freeze per draw, queued cascade | match exe+1cce9c2; function start exe+1cce940 (match minus 0x82) | `41 38 B7 ?? ?? ?? ?? 75 07 45 89 87 ?? ?? ?? ?? 41 8B BD ?? ?? ?? ?? 33 DB` | Proven |
+| `SHADOW_CACHE.step` | View draw: call of exe+1ccbfd0 `(rcx = mapper)`, the cache step | match exe+1bfb925; call at match+0x8 goes to exe+1ccbfd0 | `48 8B CF FF D0 48 8B CF E8 ?? ?? ?? ?? 8B 87 ?? ?? ?? ?? 89 83` | Proven |
+| `SHADOW_CACHE.slot` | View draw: `lea rax, [exe+413e540]`, the cache state, 0x560 bytes per view slot | match exe+1bfb897; disp32 at match+0xa, instruction ends at match+0xe, resolves to exe+413e540 | `48 69 D8 ?? ?? ?? ?? 48 8D 05 ?? ?? ?? ?? 48 03 D8 48 89 9D` | Proven. Field meanings as in the table |
+| `FREEZE_DRAW.call` | View draw: draws the static caster list of one cascade into its frozen picture; `eax` = items drawn | match exe+1bfbc73; call at match+0xa goes to exe+1bd2450 | `48 8B 95 ?? ?? ?? ?? 48 8B CE E8 ?? ?? ?? ?? 8B D8 44 89 B7 ?? ?? ?? ?? 85 C0` | Proven |
+| `NORMAL_DRAW.call` | View draw: draws the moving caster list of one cascade | match exe+1bfbebf; call at match+0xa goes to exe+1bd2450 | `48 8B 95 ?? ?? ?? ?? 48 8B CE E8 ?? ?? ?? ?? 8B D8 44 89 B7 ?? ?? ?? ?? 48 8B 8D` | Proven |
+| `FREEZE_OBJ.glob` | Pointer to the game's `FreezeShadowMap` object (exe+30ef7b8). Object +0x20 = redraw everything, +0x00 = frozen texture | match exe+7e45ee; disp32 at match+0x3, instruction ends at match+0x7, resolves to exe+30ef7b8 | `48 8B 05 ?? ?? ?? ?? 48 85 C0 74 13 44 38 60 20` | Proven |
+| `FREEZE_CB.body` | exe+7e1240: game callback before the cache step `(rcx = mapper, rdx = FreezeShadowMap)` | match exe+7e1244; function start exe+7e1240 (match minus 0x4) | `80 7A 20 00 4C 8B CA 4C 8B C1 74 2C 48 81 C1` | Proven |
+| `STATIC_CASTER.flagA` | Model register exe+192dcf0: `cmp byte [exe+2f60991], 0`, part of the static or moving choice | match exe+192ec2f; disp32 at match+0x2, instruction ends at match+0x7, resolves to exe+2f60991 | `80 3D ?? ?? ?? ?? 00 74 0C 41 80 BD ?? ?? ?? ?? 00 40 0F 94 C7` | Proven. What model +0x244 and the model's virtual +0x1a0 mean was not read |
+| `STATIC_CASTER.flagB` | Same function: `cmp byte [exe+30ea633], 0` | match exe+192ec59; disp32 at match+0x2, instruction ends at match+0x7, resolves to exe+30ea633 | `80 3D ?? ?? ?? ?? 00 B9 ?? ?? ?? ?? 0F 45 F9 EB 02 33 C9 40 88 BD` | Proven |
+| `STATIC_CASTER.list` | Registration exe+194a720: `cmp byte [ctx+0x1854], 0`. Set: list 0xf + cascade (frozen). Clear: list 2 + cascade | match exe+194b4b7 | `80 B8 ?? ?? ?? ?? 00 74 40 48 8B 07 F3 0F 10 80` | Proven |
+
+Still open: who fills the caster pick boxes at mapper +0x12b0 (not found again, written through a pointer), and the frozen texture copy (exe+1ccd9f0).
+
+Sigcheck: 200 of 200.
+
 ## Checking the signatures
 
 On RigB:
@@ -1344,4 +1419,4 @@ On RigB:
 py -3.12 C:\VRLab\games\WoLongVR\tools\sigcheck.py
 ```
 
-It scans the analysis copy in `re\` by default (pass another path as the first argument), every executable section by its flags, and prints the match count per signature. Expected last line: `RESULT: 189 of 189 rows pass (every signature matches exactly once)`. Pointing it at the Steam exe gives 0 matches, because `.text` is encrypted there. After a game patch: make a new analysis copy with Steamless, run the check, and send any row that is not 1 back to Fable.
+It scans the analysis copy in `re\` by default (pass another path as the first argument), every executable section by its flags, and prints the match count per signature. Expected last line: `RESULT: 200 of 200 rows pass (every signature matches exactly once)`. Pointing it at the Steam exe gives 0 matches, because `.text` is encrypted there. After a game patch: make a new analysis copy with Steamless, run the check, and send any row that is not 1 back to Fable.
