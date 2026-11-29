@@ -392,3 +392,8 @@ Steve: DLSS to Ultra Performance in the game's own graphics menu while playing h
 
 ## 2026-11-29 (RigB): build 38, menu rows scroll, DLSS row shows the live mode
 Steve (build 37): very smooth; the DLSS row was hidden under the explanation box (General has 9 rows, 7 fit). Build 38: rows scroll around the chosen one with gold arrows when more are above or below; long values use the small font and right-align. DLSS value reads the live options (upscaler exe+4141f90 = 4 for DLSS, mode exe+4141fa8): "Balanced (running now)", "Performance next launch, now Balanced", "Game's setting (now X)". Value buffers 48 -> 72 bytes (sprintf_s overflow would have crashed). RigB capture `menu\mm.jpg`.
+
+## 2026-11-29 (RigB): build 39, rebuilt stereo step 1, plain alternate eye (lab)
+RESTEREO_PLAN.md. Lab `alteye 1`: one draw per tick, eyes in turn; the other eye sent with its last image and the pose it was drawn with (per-eye poses now kept in the XR set, wlxr SubmitEye). Per-draw fixes key on draw order (first/second of a tick): exposure write-back, hair step, fog swap back, shadow cache, HUD copy (drawn eye carries the HUD).
+- Fort boulder, null headset at 144 Hz (set by another session), 4200x3652 Balanced (`tools/alt_test.sh`, `alt\grid.jpg`): native 17.16 / 17.53 ms a pair (58 pairs a second, GPU 8.8 + 8.0 ms); alternate eye 9.10 ms a tick (110 new eye images a second, GPU 8.9 ms a draw); game speed 0.9996 / 0.9999 / 0.9993. Both eyes present, shadows right in both, no crash, switching live both ways.
+- Next: step 2, the rebuild inputs (depth, motion vectors, DLSS output per eye at slEvaluateFeature).
