@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 32";
+static const char* kVersion = "build 33";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -1278,6 +1278,35 @@ static void FreezePulseBeforeFirstDraw() {
 }
 static bool DevCacheFix() { return g_cacheFix != 0; }
 static void DevSetCacheFix(bool on) { g_cacheFix = on ? 1 : 0; WritePrivateProfileStringW(L"Settings", L"ShadowCacheFix", on ? L"1" : L"0", (g_dir + L"\\WoLongVR.ini").c_str()); }
+// Build 33 probe (fourteenth pass, "read-only probe"): after SHADOW_CACHE.step, the cache's masks; per FREEZE_DRAW, the
+// items drawn and the cascade. Lab `cachelog N` logs the next N draws that freeze something.
+using Gen10Fn = uint64_t(__fastcall*)(void*, void*, void*, void*, void*, void*, void*, void*, void*, void*);
+static Gen6Fn o_cacheStep; static Gen10Fn o_freezeDraw;
+static uint8_t* g_cacheSlot = nullptr;
+static std::atomic<int> g_cacheLog{0};
+static std::atomic<uint64_t> c_freezeDraws{0}, c_freezeItems{0}, c_freezeEmpty{0}, c_freezeSecond{0};
+static char g_freezeLine[512]; static int g_freezeLen = 0;
+static uint64_t __fastcall H_cacheStep(void* a, void* b, void* c, void* d, void* e, void* f) {
+    uint64_t r = o_cacheStep(a, b, c, d, e, f);
+    uint8_t* m = (uint8_t*)a;
+    if (m && g_cacheLog > 0) {
+        uint32_t d50 = *(uint32_t*)(m + 0xd50), d38 = *(uint32_t*)(m + 0xd38);
+        if (d50) {
+            g_cacheLog--;
+            char b2[256] = "";
+            if (g_cacheSlot) { int n = 0; for (int k = 0; k < 4; k++) n += sprintf_s(b2 + n, sizeof b2 - n, " e%d %d/%d", k, *(int*)(g_cacheSlot + k * 0x150 + 0x140), *(int*)(g_cacheSlot + k * 0x150 + 0x144)); }
+            Log("CACHESTEP eye %d tick %llu freeze %x normal %x | slot 550 %x 554 %d | count/invalid%s | inpair update fits so far %llu", g_drawEye, (unsigned long long)g_frame.load(), d50, d38,
+                g_cacheSlot ? *(uint32_t*)(g_cacheSlot + 0x550) : 0, g_cacheSlot ? *(int*)(g_cacheSlot + 0x554) : 0, b2, (unsigned long long)c_shadowFitInPair.load());
+        }
+    }
+    return r;
+}
+static uint64_t __fastcall H_freezeDraw(void* a, void* b, void* c, void* d, void* e, void* f, void* g, void* h, void* i, void* j) {
+    uint64_t r = o_freezeDraw(a, b, c, d, e, f, g, h, i, j);
+    c_freezeDraws++; c_freezeItems += (uint32_t)r; if (!(uint32_t)r) c_freezeEmpty++; if (g_drawEye == 1) c_freezeSecond++;
+    if (g_cacheLog > 0 || g_cacheLog == -1) Log("FREEZE eye %d cascade %d items %u", g_drawEye, (int)(intptr_t)f, (uint32_t)r);
+    return r;
+}
 static Gen6Fn o_aimInput;
 static uint64_t __fastcall H_aimInput(void* mode, void* b, void* c, void* d, void* e, void* f) {
     static float lastYaw = 0, lastPitch = 0, comp = 0;
@@ -1848,7 +1877,7 @@ static void __fastcall StatsMaybe() {
           g_fix8, (unsigned long long)c_shadowFit.exchange(0), (unsigned long long)c_shadowFitInPair.exchange(0), (unsigned long long)c_shadowFlat.exchange(0), (unsigned long long)c_effCamWrites.exchange(0), g_effListN.load(), (unsigned long long)c_effBegin.exchange(0), (unsigned long long)c_effBeginInPair.exchange(0), (unsigned long long)c_effLockTimeout.exchange(0),
           (unsigned long long)c_expoSkipped.exchange(0), (unsigned long long)c_fogSwapped.exchange(0), (unsigned long long)c_hairZeroed.exchange(0));
       Log("NEARZ cascade matrices %llu, near bound lowered %llu | mode %d extra %.0f | casters near z %.0f..%.0f, far z %.0f..%.0f, near jumps over 100 %llu | caster rect cuts the box %llu, record read while reset %llu", (unsigned long long)c_nearCalls.exchange(0), (unsigned long long)c_nearLowered.exchange(0), g_shadowNear.load(), g_nearExtra.load(), g_nearMin, g_nearMax, g_farMin, g_farMax, (unsigned long long)c_nearJumps, (unsigned long long)c_rectCut.exchange(0), (unsigned long long)c_anyZero.exchange(0));
-      Log("CACHE shadow cache fix %d | cascade entries %llu, held on the second draw %llu | freeze pulses %llu | freeze object %p", g_cacheFix.load(), (unsigned long long)c_cacheEntries.exchange(0), (unsigned long long)c_cacheHeld.exchange(0), (unsigned long long)c_freezePulses.exchange(0), g_freezeObj ? (void*)*g_freezeObj : nullptr);
+      Log("CACHE shadow cache fix %d | cascade entries %llu, held on the second draw %llu | freeze pulses %llu | freeze object %p | freeze draws %llu, items %llu, empty %llu, on second draw %llu", g_cacheFix.load(), (unsigned long long)c_cacheEntries.exchange(0), (unsigned long long)c_cacheHeld.exchange(0), (unsigned long long)c_freezePulses.exchange(0), g_freezeObj ? (void*)*g_freezeObj : nullptr, (unsigned long long)c_freezeDraws.exchange(0), (unsigned long long)c_freezeItems.exchange(0), (unsigned long long)c_freezeEmpty.exchange(0), (unsigned long long)c_freezeSecond.exchange(0));
       g_nearMin = 1e30f; g_nearMax = -1e30f; g_farMin = 1e30f; g_farMax = -1e30f; c_nearJumps = 0;
       Log("BAKED shadow setups %llu, baked draws %llu | record %llx mask +0xe08 %x, baked data +0x25c8 %llx | caster cascade tests %llu, in %llu | bakedmask %d castall %d",
           (unsigned long long)c_bakedSetup.exchange(0), (unsigned long long)c_bakedDraw.exchange(0), (unsigned long long)g_bakedLastRec.load(), g_bakedLastMask.load(), (unsigned long long)g_bakedLastData.load(),
@@ -1980,6 +2009,7 @@ static void Command(const std::string& line) {
     else if (c == "nearlog") g_nearLog = (int)a;
     else if (c == "eyegap") g_eyeGap = (int)a;
     else if (c == "cachefix") g_cacheFix = (int)a;
+    else if (c == "cachelog") g_cacheLog = (int)a;
     else if (c == "freezepulse") g_freezePulse = 1;
     else if (c == "fromgame") g_fromGame = (int)a;
     else if (c == "freepresent") g_freePresent = (int)a;
@@ -2247,6 +2277,11 @@ static void InitThread() {
           } } 
       if (bd) HookCall("BAKED_DRAW", bd, (void*)H_bakedDraw, (void**)&o_bakedDraw);
       if (cc) HookCall("CASTER_CASCADE", cc, (void*)H_casterCascade, (void**)&o_casterCascade); }
+    { uint8_t* cs = Need("SHADOW_CACHE.step", "48 8B CF FF D0 48 8B CF E8 ?? ?? ?? ?? 8B 87 ?? ?? ?? ?? 89 83", 0, 8);
+      if (cs) HookCall("SHADOW_CACHE_STEP", cs, (void*)H_cacheStep, (void**)&o_cacheStep);
+      g_cacheSlot = Need("SHADOW_CACHE.slot", "48 69 D8 ?? ?? ?? ?? 48 8D 05 ?? ?? ?? ?? 48 03 D8 48 89 9D", 2, 10);
+      uint8_t* fd = Need("FREEZE_DRAW.call", "48 8B 95 ?? ?? ?? ?? 48 8B CE E8 ?? ?? ?? ?? 8B D8 44 89 B7 ?? ?? ?? ?? 85 C0", 0, 10);
+      if (fd) HookCall("FREEZE_DRAW", fd, (void*)H_freezeDraw, (void**)&o_freezeDraw); }
     { uint8_t* ce = Need("SHADOW_CACHE.entry", "89 5C 24 28 4D 8B C4 48 89 44 24 20 E8", 0, 12);
       if (ce) HookCall("SHADOW_CACHE_ENTRY", ce, (void*)H_cacheEntry, (void**)&o_cacheEntry);
       g_freezeObj = (uint8_t**)Need("FREEZE_OBJ.glob", "48 8B 05 ?? ?? ?? ?? 48 85 C0 74 13 44 38 60 20", 2, 3); }
