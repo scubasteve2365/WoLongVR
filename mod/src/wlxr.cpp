@@ -623,6 +623,11 @@ void SubmitEye(ID3D12CommandQueue* queue, ID3D12Resource* image, int eye, const 
         g_writing->views = used;
         g_writing->hasHud = false; g_writing->hasHudW = false;
     }
+    if (eye < 2) {  // build 39: each eye keeps the pose it was drawn with (alternate eye sends a held eye)
+        Views& w = g_writing->views;
+        memcpy(w.local[eye], used.local[eye], sizeof w.local[eye]); memcpy(w.rot[eye], used.rot[eye], sizeof w.rot[eye]);
+        memcpy(w.pose[eye], used.pose[eye], sizeof w.pose[eye]); memcpy(w.fov[eye], used.fov[eye], sizeof w.fov[eye]);
+    }
     if (eye == 2) g_writing->hasHud = true;
     if (eye == 3) g_writing->hasHudW = true;
     int a = g_allocAt;

@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 38";
+static const char* kVersion = "build 39";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -518,6 +518,12 @@ static std::atomic<int> g_steady3d{0};  // draws in a row with a 3D camera (0 on
 // the mod draws once per tick.
 static std::atomic<int> g_singleDraws{0};
 static std::atomic<int> g_gsGuard{1};  // build 37, lab `gsguard`
+// Build 39 (RESTEREO_PLAN step 1, lab): plain alternate eye, one draw per tick, eyes in turn. g_drawOrder: 0 the tick's
+// first draw, 1 its second (native stereo's right eye); per-draw fixes key on it, not on left or right.
+static std::atomic<int> g_altEye{0};
+static int g_drawOrder = -1, g_altNext = 0;
+static wxr::Views g_altViews[2]; static bool g_altHave[2] = {false, false};
+static std::atomic<uint64_t> c_altDraws{0}, c_altHeldSent{0};
 // Eye size at start, no reset: the eye size of the last run is kept in the ini ([Settings] EyeW, EyeH). When the game
 // turns its resolution option into ids at start (the id setter exe+7e7e30, from the option load), the mod writes that
 // size into entry id 1 and points the ids at it, so the game creates its device at the eye size. A re-apply (device
@@ -793,8 +799,9 @@ static void UiAfterRaw(void** pair, uint64_t eye) {
     auto* res = *(ID3D12Resource**)(tex + 0x10);
     auto* statePtr = *(uint32_t**)(tex + 0x18);
     if (!res || !statePtr) { c_uiCallbackFail++; return; }
-    ID3D12Resource*& hudDst = eye == 0 ? g_hudTex : g_hudTexW;
-    bool takeHud = (eye == 0 || g_hudWhite) && EnsureTex(res, hudDst);
+    bool hud0 = eye == 0 || g_altEye;
+    ID3D12Resource*& hudDst = hud0 ? g_hudTex : g_hudTexW;
+    bool takeHud = (hud0 || g_hudWhite) && EnsureTex(res, hudDst);
     D3D12_RESOURCE_STATES st = (D3D12_RESOURCE_STATES)*statePtr;
     D3D12_RESOURCE_BARRIER b[2] = {};
     for (auto& x : b) { x.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; x.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; }
@@ -816,7 +823,7 @@ static void UiAfterRaw(void** pair, uint64_t eye) {
     list->ResourceBarrier(1, &b[1]);
     b[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST; b[0].Transition.StateAfter = st;
     if (st != D3D12_RESOURCE_STATE_COPY_DEST) list->ResourceBarrier(1, b);
-    if (takeHud) (eye == 0 ? g_hudSaved : g_hudSavedW) = (int)(g_drawNo.load() | 1);
+    if (takeHud) (hud0 ? g_hudSaved : g_hudSavedW) = (int)(g_drawNo.load() | 1);
 }
 static std::atomic<DWORD> g_cmdTid{0};
 static void UiCopyRaw(void** pair, uint64_t eye) {
@@ -869,7 +876,7 @@ static void UiCopyRaw(void** pair, uint64_t eye) {
             c.Transition.StateBefore = st; c.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
             if (st != D3D12_RESOURCE_STATE_RENDER_TARGET) list->ResourceBarrier(1, &c);
             const float zero[4] = {0, 0, 0, 0}, white[4] = {1, 1, 1, 1};
-            list->ClearRenderTargetView(h, (eye == 1 && g_hudWhite) ? white : zero, 0, nullptr);
+            list->ClearRenderTargetView(h, (eye == 1 && g_hudWhite && !g_altEye) ? white : zero, 0, nullptr);
             if (st != D3D12_RESOURCE_STATE_RENDER_TARGET) { std::swap(c.Transition.StateBefore, c.Transition.StateAfter); list->ResourceBarrier(1, &c); }
         }
     }
@@ -1144,13 +1151,13 @@ static uint64_t __fastcall H_shadowFit(void* a, void* b, void* c, void* d, void*
 using GetterFn = void*(__fastcall*)(void*);
 static GetterFn o_expoGet;
 static void* __fastcall H_expoWriteback(void* ctx) {
-    if ((g_fix8 & 2) && g_vrOn && g_drawEye == 0) { c_expoSkipped++; return nullptr; }
+    if ((g_fix8 & 2) && g_vrOn && g_drawOrder == 0 && !g_altEye) { c_expoSkipped++; return nullptr; }
     return o_expoGet(ctx);
 }
 using HairFn = uint64_t(__fastcall*)(void*, void*, float, void*);
 static HairFn o_hair;
 static uint64_t __fastcall H_hair(void* vd, void* engine, float dt, void* d) {
-    if ((g_fix8 & 8) && g_vrOn && g_drawEye == 1) { c_hairZeroed++; dt = 0.f; }
+    if ((g_fix8 & 8) && g_vrOn && g_drawOrder == 1) { c_hairZeroed++; dt = 0.f; }
     return o_hair(vd, engine, dt, d);
 }
 static void FogSwapBack() {
@@ -1269,7 +1276,7 @@ static uint8_t** g_freezeObj = nullptr;
 static std::atomic<uint64_t> c_cacheEntries{0}, c_cacheHeld{0}, c_freezePulses{0};
 static uint64_t __fastcall H_cacheEntry(void* a, void* b, void* c, void* d, void* e, void* f) {
     c_cacheEntries++;
-    if (g_cacheFix && g_vrOn && g_drawEye == 1) { f = (void*)((uintptr_t)f | 6); c_cacheHeld++; }
+    if (g_cacheFix && g_vrOn && g_drawOrder == 1) { f = (void*)((uintptr_t)f | 6); c_cacheHeld++; }
     return o_cacheEntry(a, b, c, d, e, f);
 }
 static void FreezePulseBeforeFirstDraw() {
@@ -1299,12 +1306,12 @@ static uint64_t __fastcall H_cacheStep(void* a, void* b, void* c, void* d, void*
     // one entry per mapper (a draw can step more than one: RigB showed two freeze sets per draw)
     struct FirstStep { uint8_t* mapper; uint8_t mtx[0x320]; uint32_t d38; };
     static FirstStep first[8]; static int firstNext = 0; static uint64_t c_newMapper = 0;
-    if (m && g_vrOn && (g_drawEye == 0 || g_drawEye == 1)) {
+    if (m && g_vrOn && (g_drawOrder == 0 || g_drawOrder == 1)) {
         int k = 0; while (k < 8 && first[k].mapper != m) k++;
-        if (k == 8 && g_drawEye == 0) { k = firstNext; firstNext = (firstNext + 1) & 7; first[k].mapper = m; if (c_newMapper++ < 16) Log("CACHE mapper %p in entry %d", m, k); }
+        if (k == 8 && g_drawOrder == 0) { k = firstNext; firstNext = (firstNext + 1) & 7; first[k].mapper = m; if (c_newMapper++ < 16) Log("CACHE mapper %p in entry %d", m, k); }
         if (k < 8) {
             FirstStep& f0 = first[k];
-            if (g_drawEye == 0) { memcpy(f0.mtx, m + 0x5d0, sizeof f0.mtx); f0.d38 = *(uint32_t*)(m + 0xd38) | *(uint32_t*)(m + 0xd50); }
+            if (g_drawOrder == 0) { memcpy(f0.mtx, m + 0x5d0, sizeof f0.mtx); f0.d38 = *(uint32_t*)(m + 0xd38) | *(uint32_t*)(m + 0xd50); }
             else if (g_cacheFix >= 2) {
                 if (*(uint32_t*)(m + 0xd50)) { *(uint32_t*)(m + 0xd50) = 0; c_cacheCleared++; }
                 if (g_cacheFix >= 3) { memcpy(m + 0x5d0, f0.mtx, sizeof f0.mtx); *(uint32_t*)(m + 0xd38) = f0.d38; c_cacheCopied++; }
@@ -1325,7 +1332,7 @@ static uint64_t __fastcall H_cacheStep(void* a, void* b, void* c, void* d, void*
 }
 static uint64_t __fastcall H_freezeDraw(void* a, void* b, void* c, void* d, void* e, void* f, void* g, void* h, void* i, void* j) {
     uint64_t r = o_freezeDraw(a, b, c, d, e, f, g, h, i, j);
-    c_freezeDraws++; c_freezeItems += (uint32_t)r; if (!(uint32_t)r) c_freezeEmpty++; if (g_drawEye == 1) c_freezeSecond++;
+    c_freezeDraws++; c_freezeItems += (uint32_t)r; if (!(uint32_t)r) c_freezeEmpty++; if (g_drawOrder == 1) c_freezeSecond++;
     if (g_cacheLog > 0 || g_cacheLog == -1) Log("FREEZE eye %d cascade %d items %u", g_drawEye, (int)(intptr_t)f, (uint32_t)r);
     return r;
 }
@@ -1511,7 +1518,11 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
     }
     { int64_t now = Qpc(); if (g_pairStart) { t_pairGap += (uint64_t)(now - g_pairStart); n_pairGap++; t_outside += (uint64_t)(now - g_pairEnd); } g_pairStart = now; }
     FreezePulseBeforeFirstDraw();
+    int altEye = g_altEye ? (g_altNext ^= 1) ^ 1 : -1;
     for (int eye = 0; eye < 2; eye++) {
+        if (altEye >= 0 && eye != altEye) continue;
+        g_drawOrder = altEye >= 0 ? 0 : eye;
+        if (altEye >= 0) c_altDraws++;
         memcpy(rec, save, sizeof save);
         if (g_eyeTest == 1) { /* lab: both eyes draw with the record's own camera (the one the shadows were fitted with) */ }
         else {
@@ -1554,10 +1565,10 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
         }
         g_drawEye = eye; g_drawViews = v; g_uiPhase = uiDraw ? 1 : 0;
         g_nodeIdx = 0;
-        g_tracing = split && eye == 1; g_traceN = 0;  // the right eye draw is traced (its layout run is skipped once a list exists)
+        g_tracing = split && g_drawOrder == 1; g_traceN = 0;  // the right eye draw is traced (its layout run is skipped once a list exists)
         int64_t q0 = Qpc();
         static uint8_t cacheKeep[4 * 0x560]; bool cacheSaved = false; int cacheN = std::min(4, std::max(1, g_cacheSlots.load()));
-        if (eye == 1 && g_cacheSlot && (g_cacheFix >= 2 || g_cacheDiff)) { memcpy(cacheKeep, g_cacheSlot, (g_cacheDiff ? 4 : cacheN) * 0x560); cacheSaved = true; }
+        if (g_drawOrder == 1 && g_cacheSlot && (g_cacheFix >= 2 || g_cacheDiff)) { memcpy(cacheKeep, g_cacheSlot, (g_cacheDiff ? 4 : cacheN) * 0x560); cacheSaved = true; }
         ret = (gpu::Begin(GameQueue()), o_exec(renderer, engine, list, frameId, vd));
         if (cacheSaved) {
             if (g_cacheDiff) {  // lab: which bytes of the first four view slots the second draw changed
@@ -1573,8 +1584,8 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
         }
         { uint64_t d = (uint64_t)(Qpc() - q0); t_exec[eye] += d; n_exec[eye]++; if (d > t_execMax[eye]) t_execMax[eye] = d; }
         HistAfter(eye, clean);
-        if (eye == 0 && g_eyeGap > 0) Sleep(g_eyeGap);  // lab: stretch the pair like a GPU-bound RigA
-        if (eye == 0) FogSwapBack();
+        if (g_drawOrder == 0 && altEye < 0 && g_eyeGap > 0) Sleep(g_eyeGap);  // lab: stretch the pair like a GPU-bound RigA
+        if (g_drawOrder == 0 && altEye < 0) FogSwapBack();
         if (g_tracing) {
             g_tracing = false;
             bool same = (int)g_keepShape.size() == g_traceN;
@@ -1587,7 +1598,7 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
     g_inPair = false;
     if (effHeld) g_effLock.unlock();
     if (g_device && g_cbTableOk) WriteCallback(g_device, 0x2ff);  // after the pair: draws that follow are not an eye's
-    g_drawEye = -1; g_uiPhase = 0;
+    g_drawEye = -1; g_uiPhase = 0; g_drawOrder = -1;
     return ret;
 }
 
@@ -1800,10 +1811,22 @@ static void SubmitDraw(uint8_t* dev) {
                 const wxr::Views& vEye = (g_viewsTravel && lag < 12) ? g_viewRing[no & 15] : viewsNow;
                 if (eyeNow == 0) (hud ? c_pHud : c_pNoHud)++;
                 c_pSaved++;
+                if (g_altEye) {
+                    bool hudA = g_hudPanel >= 2 && g_hudSaved && (int)(g_drawNo.load() - (uint32_t)g_hudSaved.load()) < 8 && g_hudTex;
+                    g_altViews[eyeNow] = vEye; g_altHave[eyeNow] = true;
+                    if (hudA) wxr::SubmitEye(q, g_hudTex, 2, vEye, true, D3D12_RESOURCE_STATE_COPY_DEST);
+                    for (int e = 0; e < 2; e++) {
+                        if (!g_altHave[e] || !g_saveTex[e]) continue;
+                        if (e != eyeNow) c_altHeldSent++;
+                        wxr::SubmitEye(q, g_saveTex[e], e, g_altViews[e], e == 0 && !hudA, D3D12_RESOURCE_STATE_COPY_DEST);
+                    }
+                    goto submitted;
+                }
                 if (hud) wxr::SubmitEye(q, g_hudTex, 2, vEye, true, D3D12_RESOURCE_STATE_COPY_DEST);  // HUD first
                 if (g_hudPanel >= 2 && eyeNow == 1 && g_hudWhite && g_hudSavedW && (int)(g_drawNo.load() - (uint32_t)g_hudSavedW.load()) < 8 && g_hudTexW)
                     wxr::SubmitEye(q, g_hudTexW, 3, vEye, false, D3D12_RESOURCE_STATE_COPY_DEST);  // the UI over white, before the pair closes
                 wxr::SubmitEye(q, g_saveTex[eyeNow], eyeNow, vEye, eyeNow == 0 && !hud, D3D12_RESOURCE_STATE_COPY_DEST);
+                submitted:;
             } else if (sizeOk && eyeNow == 4) { c_pMono++; wxr::SubmitEye(q, bb, 0, viewsNow, true); wxr::SubmitEye(q, bb, 1, viewsNow, false); }
             else if (sizeOk) { c_pDirect++; wxr::SubmitEye(q, bb, eyeNow, viewsNow, first); }
             bb->Release();
@@ -2065,6 +2088,7 @@ static void Command(const std::string& line) {
     else if (c == "cacheslots") g_cacheSlots = (int)a;
     else if (c == "cachediff") g_cacheDiff = 1;
     else if (c == "gsguard") g_gsGuard = (int)a;
+    else if (c == "alteye") { g_altEye = (int)a; g_altHave[0] = g_altHave[1] = false; Log("LAB alternate eye %s", a ? "on" : "off"); }
     else if (c == "dlsslive") { *(int*)(g_base + 0x4141fa8) = (int)a; if (uint8_t* ap = App()) ap[0x928] = 1; Log("LAB dlss mode option -> %d, re-apply asked", (int)a); }
     else if (c == "freezepulse") g_freezePulse = 1;
     else if (c == "fromgame") g_fromGame = (int)a;
