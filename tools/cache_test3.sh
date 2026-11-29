@@ -11,3 +11,4 @@ grep "CACHE shadow" $G | tail -1 | cut -c1-330
 $L cmd "cachefix 0" >/dev/null; run m0 12
 $L cmd "cachefix 3" >/dev/null; run m3b 10
 grep -E "CACHEDIFF" $G | tail -2 | cut -c1-400; grep "CPU pair" $G | tail -1 | cut -c1-90; grep -c "EXCEPTION c0" $G
+grep "CACHE mapper" $G | head -16 | cut -c1-80

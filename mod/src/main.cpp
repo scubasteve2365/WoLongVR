@@ -1297,11 +1297,11 @@ static uint64_t __fastcall H_cacheStep(void* a, void* b, void* c, void* d, void*
     // frozen pictures were not drawn with: the right eye lost the boulder's shadow in mode 2.
     // one entry per mapper (a draw can step more than one: RigB showed two freeze sets per draw)
     struct FirstStep { uint8_t* mapper; uint8_t mtx[0x320]; uint32_t d38; };
-    static FirstStep first[4]; static int firstN = 0;
+    static FirstStep first[8]; static int firstNext = 0; static uint64_t c_newMapper = 0;
     if (m && g_vrOn && (g_drawEye == 0 || g_drawEye == 1)) {
-        int k = 0; while (k < firstN && first[k].mapper != m) k++;
-        if (k == firstN && g_drawEye == 0) { if (firstN < 4) first[firstN++].mapper = m; else k = -1; }
-        if (k >= 0 && k < firstN) {
+        int k = 0; while (k < 8 && first[k].mapper != m) k++;
+        if (k == 8 && g_drawEye == 0) { k = firstNext; firstNext = (firstNext + 1) & 7; first[k].mapper = m; if (c_newMapper++ < 16) Log("CACHE mapper %p in entry %d", m, k); }
+        if (k < 8) {
             FirstStep& f0 = first[k];
             if (g_drawEye == 0) { memcpy(f0.mtx, m + 0x5d0, sizeof f0.mtx); f0.d38 = *(uint32_t*)(m + 0xd38) | *(uint32_t*)(m + 0xd50); }
             else if (g_cacheFix >= 2) {
