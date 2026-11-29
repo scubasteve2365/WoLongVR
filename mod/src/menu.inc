@@ -120,7 +120,7 @@ static void Build() {
             {"Decoupled pitch", Value, "On: tilting the game camera up or down does not tilt your view, the world stays level and you look up and down with your head. Off: the camera's tilt moves your view as in the flat game."},
             {"Picture", Value, "How flat panels (HUD, menus, cards) reach the headset. Auto picks for your headset software: Steady for Virtual Desktop, Panel for SteamVR. Steady draws them into the 3D picture; Panel sends them as a separate sharp layer. Takes effect at once."},
             {"Resolution", Value, nullptr},
-            {"DLSS", Value, "DLSS quality for VR, used from the next launch. Balanced is the default: the two eyes cost about twice a flat frame, and the game must keep up with the headset. Quality is sharper but slower; Performance is faster. Game's setting leaves the game's own choice alone. Off (test) turns DLSS off (plain scaling, slower): only to compare."},
+            {"DLSS", Value, "DLSS quality for VR. The value shows the mode running now. This row is applied at every launch; the game's own Graphics Settings (Resolution Scaling, Mode) change it at once while you play. Pick Game's setting to keep whatever you choose in the game. Quality is sharper but slower; Performance and Ultra Performance are faster. Off (test) turns DLSS off (slower): only to compare."},
             {"Close menu", Button, "Closes the mod menu. The menu key or both sticks held also close it."}}},
         {"HUD", {
             {"HUD", Value, "Fixed: the game's HUD stays in place in the room, ahead of where you recentered. Follows head: it stays in front of your eyes wherever you look."},
@@ -142,7 +142,15 @@ static void ValueText(const std::string& l, char* out, size_t n) {
         bool pending = g_eyeNowW > 0 && nw > 0 && (nw != g_eyeNowW || nh != g_eyeNowH);
         sprintf_s(out, n, pending ? "%d%% (restart the game to apply)" : "%d%%", (int)lroundf(g_set.resolution * 100));
     }
-    else if (l == "DLSS") sprintf_s(out, n, "%s (next launch)", kDlssNames[g_set.dlss]);
+    else if (l == "DLSS") {  // build 38: say which mode runs now (the game's own menu can change it live)
+        static const char* kLive[5] = {"Ultra Quality", "Quality", "Balanced", "Performance", "Ultra Performance"};
+        int up = *(int*)(g_base + 0x4141f90), md = *(int*)(g_base + 0x4141fa8);
+        const char* live = up != 4 ? "DLSS off" : (md >= 0 && md <= 4 ? kLive[md] : "?");
+        const char* want = kDlssNames[g_set.dlss];
+        if (g_set.dlss == 0) sprintf_s(out, n, "Game's setting (now %s)", live);
+        else if (strcmp(want, live) == 0 || (g_set.dlss == 5 && up != 4)) sprintf_s(out, n, "%s (running now)", want);
+        else sprintf_s(out, n, "%s next launch, now %s", want, live);
+    }
     else if (l == "World scale") sprintf_s(out, n, "%d%%", (int)lroundf(g_set.worldScale * 100));
     else if (l == "Navigation sound") { if (g_set.navVolume) sprintf_s(out, n, "%d%%", g_set.navVolume); else sprintf_s(out, n, "Off"); }
     else if (l == "Decoupled pitch") sprintf_s(out, n, "%s", g_set.decoupled ? "On" : "Off");
@@ -192,7 +200,7 @@ static void Change(const std::string& l, int dir) {
     else return;
     SaveSettings();
     NavSound(1);
-    char v[48]; ValueText(l, v, sizeof v);
+    char v[72]; ValueText(l, v, sizeof v);
     Log("MENU %s -> %s (saved)", l.c_str(), v);
 }
 

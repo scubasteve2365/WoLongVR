@@ -86,8 +86,16 @@ ID3D11ShaderResourceView* DrawMenu(ID3D11Device* dev, ID3D11DeviceContext* ctx, 
     }
     dl->AddRectFilled(ImVec2(30, 160), ImVec2((float)kW - 30, 162), Col(0.55f, 0.42f, 0.24f, 0.6f));
     // Rows: label left, value right with arrows; the chosen row on a burnt orange bar with a gold rim.
+    // Build 38: the rows scroll so the chosen one is never under the explanation box (it hid the DLSS row).
     float x0 = 50, x1 = (float)kW - 50, ry = 178;
-    for (int i = 0; i < m.rowCount; i++) {
+    const float ey = (float)kH - 200;
+    int fit = (int)((ey - 8 - ry) / 60.0f); if (fit < 1) fit = 1;
+    int first = 0;
+    if (m.rowCount > fit) { first = m.row - fit / 2; if (first < 0) first = 0; if (first > m.rowCount - fit) first = m.rowCount - fit; }
+    int last = m.rowCount < first + fit ? m.rowCount : first + fit;
+    if (first > 0) dl->AddTriangleFilled(ImVec2(kW * 0.5f - 14, 172), ImVec2(kW * 0.5f + 14, 172), ImVec2(kW * 0.5f, 163), gold);
+    if (last < m.rowCount) dl->AddTriangleFilled(ImVec2(kW * 0.5f - 14, ey - 8), ImVec2(kW * 0.5f + 14, ey - 8), ImVec2(kW * 0.5f, ey + 1), gold);
+    for (int i = first; i < last; i++) {
         bool on = i == m.row;
         ImVec2 a(x0 - 12, ry - 4), b(x1 + 12, ry + 50);
         if (on) {
@@ -96,18 +104,20 @@ ID3D11ShaderResourceView* DrawMenu(ID3D11Device* dev, ID3D11DeviceContext* ctx, 
         } else dl->AddRectFilled(a, b, rowBg);
         Text(dl, g_fText, x0, ry, m.rows[i].greyed ? dim : cream, m.rows[i].label);
         if (m.rows[i].value[0]) {
-            ImVec2 s = g_fText->CalcTextSizeA(g_fText->LegacySize, FLT_MAX, 0, m.rows[i].value);
-            float vx = x1 - 260 - s.x * 0.5f;
-            Text(dl, g_fText, vx, ry, m.rows[i].greyed ? dim : cream, m.rows[i].value);
+            ImFont* vf = g_fText;
+            ImVec2 s = vf->CalcTextSizeA(vf->LegacySize, FLT_MAX, 0, m.rows[i].value);
+            if (s.x > 380) { vf = g_fSmall; s = vf->CalcTextSizeA(vf->LegacySize, FLT_MAX, 0, m.rows[i].value); }  // long values: smaller
+            bool wide = s.x > 380;  // still too long: right-aligned before ">", no "<"
+            float vx = wide ? x1 - 80 - s.x : x1 - 260 - s.x * 0.5f;
+            Text(dl, vf, vx, ry + (vf == g_fText ? 0 : 6), m.rows[i].greyed ? dim : cream, m.rows[i].value);
             if (!m.rows[i].button) {
-                Text(dl, g_fText, x1 - 470, ry, on ? cream : dim, "<");
+                if (!wide) Text(dl, g_fText, x1 - 470, ry, on ? cream : dim, "<");
                 Text(dl, g_fText, x1 - 60, ry, on ? cream : dim, ">");
             }
         }
         ry += 60;
     }
     // Explanation box at the bottom.
-    float ey = (float)kH - 200;
     dl->AddRectFilled(ImVec2(30, ey), ImVec2((float)kW - 30, (float)kH - 70), panel, 4.0f);
     dl->AddText(g_fSmall, g_fSmall->LegacySize, ImVec2(50, ey + 12), cream, m.explain, nullptr, (float)(kW - 100));
     ImVec2 fs = g_fSmall->CalcTextSizeA(g_fSmall->LegacySize, FLT_MAX, 0, m.footer);

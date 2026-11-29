@@ -2,7 +2,7 @@
 #pragma once
 #include <d3d11.h>
 namespace wxr {
-struct MenuRow { char label[48]; char value[48]; bool button; bool greyed; };
+struct MenuRow { char label[48]; char value[72]; bool button; bool greyed; };
 struct MenuSnapshot {
     bool visible = false;
     int tabCount = 0, tab = 0;
