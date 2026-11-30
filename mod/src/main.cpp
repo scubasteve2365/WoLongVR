@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 44";
+static const char* kVersion = "build 45";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -899,6 +899,7 @@ static bool WriteCallback(uint8_t* device, uint64_t arg) {
     return true;
 }
 #include "rebuild.inc"
+#include "rebuild_gpu.inc"
 #include "hist.inc"
 // Record side, window thread: callback words, then (HUD panel mode) the clear.
 static bool InsertUiCopy(uint8_t* device, int eye) {
@@ -1524,6 +1525,13 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
         if (altEye >= 0 && eye != altEye) continue;
         g_drawOrder = altEye >= 0 ? 0 : eye;
         if (altEye >= 0) c_altDraws++;
+        if (g_rbMode >= 2 && g_drawOrder == 0) {  // rebuilt stereo step 3: the other eye's camera for this tick too
+            int other = eye ^ 1;
+            memcpy(rec, save, sizeof save);
+            if (g_fromGame) memcpy(rec + 0x10, gameCam, sizeof gameCam);
+            HeadCamera(rec, other, v);
+            memcpy(g_rbVP[other], rec + 0x100, 64);
+        }
         memcpy(rec, save, sizeof save);
         if (g_eyeTest == 1) { /* lab: both eyes draw with the record's own camera (the one the shadows were fitted with) */ }
         else {
@@ -1534,6 +1542,7 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
                 if (g_camUpdate) g_camUpdate(rec, true, false);
             }
         }
+        if (g_rbMode >= 2) { memcpy(g_rbVP[eye], rec + 0x100, 64); g_rbHaveVP = true; }
         alignas(16) uint8_t clean[0x148]; memcpy(clean, rec + 0x10, sizeof clean);
         int64_t qh = Qpc();
         HistBefore(eye, (uint8_t*)renderer, vd, rec, g_device);
@@ -1828,6 +1837,7 @@ static void SubmitDraw(uint8_t* dev) {
                     wxr::SubmitEye(q, g_hudTexW, 3, vEye, false, D3D12_RESOURCE_STATE_COPY_DEST);  // the UI over white, before the pair closes
                 wxr::SubmitEye(q, g_saveTex[eyeNow], eyeNow, vEye, eyeNow == 0 && !hud, D3D12_RESOURCE_STATE_COPY_DEST);
                 submitted:;
+                RbAfterEye(q, eyeNow);
             } else if (sizeOk && eyeNow == 4) { c_pMono++; wxr::SubmitEye(q, bb, 0, viewsNow, true); wxr::SubmitEye(q, bb, 1, viewsNow, false); }
             else if (sizeOk) { c_pDirect++; wxr::SubmitEye(q, bb, eyeNow, viewsNow, first); }
             bb->Release();
@@ -2091,6 +2101,7 @@ static void Command(const std::string& line) {
     else if (c == "gsguard") g_gsGuard = (int)a;
     else if (c == "sllog") g_slLog = (int)a;
     else if (c == "rebuild") { g_rbMode = (int)a; bool have; { std::lock_guard<std::mutex> lk(g_rbMx); have = g_rbTag[0].res && g_rbTag[1].res; } if (a && !have && g_slState) *g_slState = 0; Log("LAB rebuild mode %d%s", (int)a, a && !have ? " (DLSS setup run again to see its tags)" : ""); }
+    else if (c == "rbscore") { char b[300] = {}; sscanf_s(line.c_str(), "%*s %299s", b, (unsigned)sizeof b); g_rbScorePath = b; g_rbScoreStep = 1; }
     else if (c == "rbdump") { char b[300] = {}; sscanf_s(line.c_str(), "%*s %299s", b, (unsigned)sizeof b); g_rbDumpPath = b; g_rbDumpLeft = 3; }
     else if (c == "retag0") { if (g_slState) *g_slState = 0; Log("LAB DLSS state back to 0 (setup)"); }
     else if (c == "retag") { if (g_slState) *g_slState = 1; Log("LAB DLSS state back to 1: the game tags its resources again"); }

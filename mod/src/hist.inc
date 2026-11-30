@@ -154,5 +154,7 @@ static void HistLog() {
         (unsigned long long)c_slTag.exchange(0), (unsigned long long)c_slOpt.exchange(0), (unsigned long long)c_slFree.exchange(0),
         (unsigned long long)c_eyeMarks.exchange(0), g_jitterIdx, g_drawCount);
     RbDumpWrite();
+    RbScoreWrite();
+    if (g_rbMode >= 2) Log("REBUILD rebuilt %llu, ring busy %llu", (unsigned long long)c_rbRebuilds.exchange(0), (unsigned long long)c_rbBusy.exchange(0));
     if (g_rbMode) Log("REBUILD mode %d | per-eye copies %llu, without tags %llu | tags seen: depth %p motion %p", g_rbMode.load(), (unsigned long long)c_rbCopies.exchange(0), (unsigned long long)c_rbNoTag.exchange(0), (void*)g_rbTag[0].res, (void*)g_rbTag[1].res);
 }

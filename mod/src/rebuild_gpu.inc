@@ -1,0 +1,242 @@
+// WoLongVR. Copyright (c) 2026 scubasteve2365. MIT licence.
+// Rebuilt Stereo steps 3 and 4 (RESTEREO_PLAN.md), after Rift Apart VR's rebuild (same author, MIT). Included after rebuild.inc.
+
+// ---------------------------------------------------------------- step 3: both eyes' cameras every tick
+// World-to-clip (record +0x100, row vectors, reversed Z) of each eye for the tick being drawn, including an eye not drawn.
+static float g_rbVP[2][16];
+static bool g_rbHaveVP = false;
+
+// ---------------------------------------------------------------- step 4: rebuild one eye from the other (first version)
+// Guide step 5: clear a depth map, forward-splat every depth texel of the source eye into the target eye's view (nearest
+// wins, reversed Z so the larger value), then for each output pixel take the nearest depth of the 3x3 map texels around it,
+// put it back in the world from the target camera and fetch the source colour where that point lands. Sky (no depth):
+// treated as very far, so it only turns.
+static const char kRbHlsl[] =
+"cbuffer C : register(b0) {\n"
+"    row_major float4x4 srcInv; row_major float4x4 dstVP; row_major float4x4 dstInv; row_major float4x4 srcVP;\n"
+"    uint2 ds; uint2 os;\n"
+"};\n"
+"Texture2D<float4> srcColor : register(t0);\n"
+"Texture2D<float> srcDepth : register(t1);\n"
+"RWTexture2D<uint> map : register(u0);\n"
+"RWTexture2D<float4> outColor : register(u1);\n"
+"SamplerState lin : register(s0);\n"
+"[numthreads(16, 16, 1)] void Clear(uint2 id : SV_DispatchThreadID) { if (all(id < ds)) map[id] = 0; }\n"
+"[numthreads(16, 16, 1)] void Splat(uint2 id : SV_DispatchThreadID) {\n"
+"    if (any(id >= ds)) return;\n"
+"    float d = srcDepth[id];\n"
+"    if (d <= 0) return;\n"
+"    float2 n = (float2(id) + 0.5) / float2(ds) * 2 - 1; n.y = -n.y;\n"
+"    float4 w = mul(float4(n, d, 1), srcInv); w /= w.w;\n"
+"    float4 c = mul(w, dstVP);\n"
+"    if (c.w <= 0) return;\n"
+"    float3 q = c.xyz / c.w;\n"
+"    float2 p = float2(q.x * 0.5 + 0.5, -q.y * 0.5 + 0.5) * float2(ds);\n"
+"    if (p.x < 0 || p.y < 0 || p.x >= ds.x || p.y >= ds.y || q.z <= 0) return;\n"
+"    InterlockedMax(map[uint2(p)], asuint(q.z));\n"
+"}\n"
+"[numthreads(16, 16, 1)] void Resolve(uint2 id : SV_DispatchThreadID) {\n"
+"    if (any(id >= os)) return;\n"
+"    float2 uv = (float2(id) + 0.5) / float2(os);\n"
+"    int2 m = int2(uv * float2(ds));\n"
+"    uint best = 0;\n"
+"    [unroll] for (int y = -1; y <= 1; y++) [unroll] for (int x = -1; x <= 1; x++) {\n"
+"        int2 t = clamp(m + int2(x, y), int2(0, 0), int2(ds) - 1);\n"
+"        best = max(best, map[t]);\n"
+"    }\n"
+"    float dd = best ? asfloat(best) : 1e-7;\n"
+"    float2 n = uv * 2 - 1; n.y = -n.y;\n"
+"    float4 w = mul(float4(n, dd, 1), dstInv); w /= w.w;\n"
+"    float4 c = mul(w, srcVP);\n"
+"    float2 s = float2(c.x / c.w * 0.5 + 0.5, -c.y / c.w * 0.5 + 0.5);\n"
+"    outColor[id] = srcColor.SampleLevel(lin, s, 0);\n"
+"}\n";
+struct RbConst { float srcInv[16], dstVP[16], dstInv[16], srcVP[16]; uint32_t ds[2], os[2]; };
+static ID3D12Device* g_rbDev = nullptr;
+static ID3D12RootSignature* g_rbRoot = nullptr;
+static ID3D12PipelineState *g_rbPsoClear = nullptr, *g_rbPsoSplat = nullptr, *g_rbPsoResolve = nullptr;
+static ID3D12DescriptorHeap* g_rbHeap = nullptr; static UINT g_rbInc = 0;
+static ID3D12Resource *g_rbMap = nullptr, *g_rbOut = nullptr, *g_rbCb = nullptr; static uint8_t* g_rbCbMem = nullptr;
+static ID3D12CommandAllocator* g_rbAlloc[4] = {}; static ID3D12GraphicsCommandList* g_rbList = nullptr;
+static ID3D12Fence* g_rbFence = nullptr; static uint64_t g_rbFenceVal = 0, g_rbAllocDone[4] = {}; static int g_rbAt = 0;
+static bool g_rbGpuFailed = false;
+static std::atomic<uint64_t> c_rbRebuilds{0}, c_rbBusy{0};
+static bool RbInv(const float* m, float* o) {  // 4x4 inverse (general)
+    float inv[16];
+    inv[0] = m[5]*m[10]*m[15]-m[5]*m[11]*m[14]-m[9]*m[6]*m[15]+m[9]*m[7]*m[14]+m[13]*m[6]*m[11]-m[13]*m[7]*m[10];
+    inv[4] = -m[4]*m[10]*m[15]+m[4]*m[11]*m[14]+m[8]*m[6]*m[15]-m[8]*m[7]*m[14]-m[12]*m[6]*m[11]+m[12]*m[7]*m[10];
+    inv[8] = m[4]*m[9]*m[15]-m[4]*m[11]*m[13]-m[8]*m[5]*m[15]+m[8]*m[7]*m[13]+m[12]*m[5]*m[11]-m[12]*m[7]*m[9];
+    inv[12] = -m[4]*m[9]*m[14]+m[4]*m[10]*m[13]+m[8]*m[5]*m[14]-m[8]*m[6]*m[13]-m[12]*m[5]*m[10]+m[12]*m[6]*m[9];
+    inv[1] = -m[1]*m[10]*m[15]+m[1]*m[11]*m[14]+m[9]*m[2]*m[15]-m[9]*m[3]*m[14]-m[13]*m[2]*m[11]+m[13]*m[3]*m[10];
+    inv[5] = m[0]*m[10]*m[15]-m[0]*m[11]*m[14]-m[8]*m[2]*m[15]+m[8]*m[3]*m[14]+m[12]*m[2]*m[11]-m[12]*m[3]*m[10];
+    inv[9] = -m[0]*m[9]*m[15]+m[0]*m[11]*m[13]+m[8]*m[1]*m[15]-m[8]*m[3]*m[13]-m[12]*m[1]*m[11]+m[12]*m[3]*m[9];
+    inv[13] = m[0]*m[9]*m[14]-m[0]*m[10]*m[13]-m[8]*m[1]*m[14]+m[8]*m[2]*m[13]+m[12]*m[1]*m[10]-m[12]*m[2]*m[9];
+    inv[2] = m[1]*m[6]*m[15]-m[1]*m[7]*m[14]-m[5]*m[2]*m[15]+m[5]*m[3]*m[14]+m[13]*m[2]*m[7]-m[13]*m[3]*m[6];
+    inv[6] = -m[0]*m[6]*m[15]+m[0]*m[7]*m[14]+m[4]*m[2]*m[15]-m[4]*m[3]*m[14]-m[12]*m[2]*m[7]+m[12]*m[3]*m[6];
+    inv[10] = m[0]*m[5]*m[15]-m[0]*m[7]*m[13]-m[4]*m[1]*m[15]+m[4]*m[3]*m[13]+m[12]*m[1]*m[7]-m[12]*m[3]*m[5];
+    inv[14] = -m[0]*m[5]*m[14]+m[0]*m[6]*m[13]+m[4]*m[1]*m[14]-m[4]*m[2]*m[13]-m[12]*m[1]*m[6]+m[12]*m[2]*m[5];
+    inv[3] = -m[1]*m[6]*m[11]+m[1]*m[7]*m[10]+m[5]*m[2]*m[11]-m[5]*m[3]*m[10]-m[9]*m[2]*m[7]+m[9]*m[3]*m[6];
+    inv[7] = m[0]*m[6]*m[11]-m[0]*m[7]*m[10]-m[4]*m[2]*m[11]+m[4]*m[3]*m[10]+m[8]*m[2]*m[7]-m[8]*m[3]*m[6];
+    inv[11] = -m[0]*m[5]*m[11]+m[0]*m[7]*m[9]+m[4]*m[1]*m[11]-m[4]*m[3]*m[9]-m[8]*m[1]*m[7]+m[8]*m[3]*m[5];
+    inv[15] = m[0]*m[5]*m[10]-m[0]*m[6]*m[9]-m[4]*m[1]*m[10]+m[4]*m[2]*m[9]+m[8]*m[1]*m[6]-m[8]*m[2]*m[5];
+    float det = m[0]*inv[0]+m[1]*inv[4]+m[2]*inv[8]+m[3]*inv[12];
+    if (std::fabs(det) < 1e-30f) return false;
+    for (int i = 0; i < 16; i++) o[i] = inv[i] / det;
+    return true;
+}
+typedef HRESULT(WINAPI* D3DCompileFn)(LPCVOID, SIZE_T, LPCSTR, const void*, void*, LPCSTR, LPCSTR, UINT, UINT, ID3DBlob**, ID3DBlob**);
+static bool RbInitGpu(ID3D12Device* dev) {
+    if (g_rbRoot) return true;
+    if (g_rbGpuFailed || !dev) return false;
+    g_rbGpuFailed = true;  // until everything below worked
+    HMODULE dc = LoadLibraryW(L"d3dcompiler_47.dll");
+    auto compile = dc ? (D3DCompileFn)GetProcAddress(dc, "D3DCompile") : nullptr;
+    if (!compile) { Log("REBUILD d3dcompiler_47.dll missing"); return false; }
+    ID3DBlob* cs[3] = {}; const char* names[3] = {"Clear", "Splat", "Resolve"};
+    for (int i = 0; i < 3; i++) {
+        ID3DBlob* err = nullptr;
+        if (FAILED(compile(kRbHlsl, sizeof kRbHlsl - 1, "rebuild", nullptr, nullptr, names[i], "cs_5_0", 0, 0, &cs[i], &err))) {
+            Log("REBUILD shader %s: %s", names[i], err ? (const char*)err->GetBufferPointer() : "?"); return false; }
+    }
+    D3D12_DESCRIPTOR_RANGE r[2] = {};
+    r[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; r[0].NumDescriptors = 2; r[0].OffsetInDescriptorsFromTableStart = 0;
+    r[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV; r[1].NumDescriptors = 2; r[1].OffsetInDescriptorsFromTableStart = 2;
+    D3D12_ROOT_PARAMETER p[2] = {};
+    p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; p[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; p[1].DescriptorTable.NumDescriptorRanges = 2; p[1].DescriptorTable.pDescriptorRanges = r;
+    p[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    D3D12_STATIC_SAMPLER_DESC s{}; s.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR; s.AddressU = s.AddressV = s.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    s.MaxLOD = D3D12_FLOAT32_MAX; s.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    D3D12_ROOT_SIGNATURE_DESC rd{}; rd.NumParameters = 2; rd.pParameters = p; rd.NumStaticSamplers = 1; rd.pStaticSamplers = &s;
+    ID3DBlob *sig = nullptr, *err = nullptr;
+    auto ser = (HRESULT(WINAPI*)(const D3D12_ROOT_SIGNATURE_DESC*, D3D_ROOT_SIGNATURE_VERSION, ID3DBlob**, ID3DBlob**))GetProcAddress(GetModuleHandleW(L"d3d12.dll"), "D3D12SerializeRootSignature");
+    if (!ser || FAILED(ser(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err))) { Log("REBUILD root signature failed"); return false; }
+    if (FAILED(dev->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(), __uuidof(ID3D12RootSignature), (void**)&g_rbRoot))) return false;
+    ID3D12PipelineState** pso[3] = {&g_rbPsoClear, &g_rbPsoSplat, &g_rbPsoResolve};
+    for (int i = 0; i < 3; i++) {
+        D3D12_COMPUTE_PIPELINE_STATE_DESC pd{}; pd.pRootSignature = g_rbRoot; pd.CS.pShaderBytecode = cs[i]->GetBufferPointer(); pd.CS.BytecodeLength = cs[i]->GetBufferSize();
+        if (FAILED(dev->CreateComputePipelineState(&pd, __uuidof(ID3D12PipelineState), (void**)pso[i]))) { Log("REBUILD pipeline %s failed", names[i]); g_rbRoot = nullptr; return false; }
+    }
+    D3D12_DESCRIPTOR_HEAP_DESC hd{}; hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; hd.NumDescriptors = 4 * 4; hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    if (FAILED(dev->CreateDescriptorHeap(&hd, __uuidof(ID3D12DescriptorHeap), (void**)&g_rbHeap))) { g_rbRoot = nullptr; return false; }
+    g_rbInc = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    D3D12_HEAP_PROPERTIES up{}; up.Type = D3D12_HEAP_TYPE_UPLOAD;
+    D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = 512 * 4; bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1;
+    bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    if (FAILED(dev->CreateCommittedResource(&up, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, __uuidof(ID3D12Resource), (void**)&g_rbCb))) { g_rbRoot = nullptr; return false; }
+    D3D12_RANGE none{0, 0}; g_rbCb->Map(0, &none, (void**)&g_rbCbMem);
+    for (auto& a : g_rbAlloc) if (FAILED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, __uuidof(ID3D12CommandAllocator), (void**)&a))) { g_rbRoot = nullptr; return false; }
+    if (FAILED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, g_rbAlloc[0], nullptr, __uuidof(ID3D12GraphicsCommandList), (void**)&g_rbList))) { g_rbRoot = nullptr; return false; }
+    g_rbList->Close();
+    if (FAILED(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), (void**)&g_rbFence))) { g_rbRoot = nullptr; return false; }
+    g_rbDev = dev; g_rbDev->AddRef(); g_rbGpuFailed = false;
+    Log("REBUILD compute ready (3 passes)");
+    return true;
+}
+// Takes a free slot of the command ring, or -1.
+static int RbSlot() {
+    int a = g_rbAt;
+    if (g_rbFence->GetCompletedValue() < g_rbAllocDone[a]) { c_rbBusy++; return -1; }
+    g_rbAt = (a + 1) & 3;
+    g_rbAlloc[a]->Reset(); g_rbList->Reset(g_rbAlloc[a], nullptr);
+    return a;
+}
+static void RbSubmit(ID3D12CommandQueue* q, int a) {
+    g_rbList->Close(); ID3D12CommandList* ls[] = {g_rbList}; q->ExecuteCommandLists(1, ls);
+    q->Signal(g_rbFence, ++g_rbFenceVal); g_rbAllocDone[a] = g_rbFenceVal;
+}
+// Rebuild eye `dst` from eye `src`'s saved picture and depth, on the game's queue, after that eye's frame was submitted.
+static bool RbRun(ID3D12CommandQueue* q, int src, int dst) {
+    if (!g_rbHaveVP || !g_rbValid[src] || !g_saveTex[src] || !g_rbDepth[src]) return false;
+    ID3D12Device* dev = nullptr;
+    if (FAILED(g_saveTex[src]->GetDevice(__uuidof(ID3D12Device), (void**)&dev))) return false;
+    bool ok = RbInitGpu(dev);
+    D3D12_RESOURCE_DESC cd = g_saveTex[src]->GetDesc();
+    if (ok && (!g_rbOut || g_rbOut->GetDesc().Width != cd.Width || g_rbOut->GetDesc().Height != cd.Height || !g_rbMap || g_rbMap->GetDesc().Width != g_rbW)) {
+        g_rbOut = RbTexture(dev, (UINT)cd.Width, cd.Height, cd.Format, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        g_rbMap = RbTexture(dev, g_rbW, g_rbH, DXGI_FORMAT_R32_UINT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        Log("REBUILD output %llux%u format %u, map %ux%u", (unsigned long long)cd.Width, cd.Height, (unsigned)cd.Format, g_rbW, g_rbH);
+    }
+    dev->Release();
+    if (!ok || !g_rbOut || !g_rbMap) return false;
+    RbConst k{};
+    if (!RbInv(g_rbVP[src], k.srcInv) || !RbInv(g_rbVP[dst], k.dstInv)) return false;
+    int a = RbSlot();
+    if (a < 0) return false;
+    memcpy(k.dstVP, g_rbVP[dst], 64); memcpy(k.srcVP, g_rbVP[src], 64);
+    k.ds[0] = g_rbW; k.ds[1] = g_rbH; k.os[0] = (uint32_t)cd.Width; k.os[1] = cd.Height;
+    memcpy(g_rbCbMem + 512 * a, &k, sizeof k);
+    D3D12_CPU_DESCRIPTOR_HANDLE h = g_rbHeap->GetCPUDescriptorHandleForHeapStart(); h.ptr += (SIZE_T)g_rbInc * 4 * a;
+    D3D12_SHADER_RESOURCE_VIEW_DESC sv{}; sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D; sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; sv.Texture2D.MipLevels = 1;
+    sv.Format = cd.Format; g_rbDev->CreateShaderResourceView(g_saveTex[src], &sv, h); h.ptr += g_rbInc;
+    sv.Format = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS; g_rbDev->CreateShaderResourceView(g_rbDepth[src], &sv, h); h.ptr += g_rbInc;
+    D3D12_UNORDERED_ACCESS_VIEW_DESC uv{}; uv.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+    uv.Format = DXGI_FORMAT_R32_UINT; g_rbDev->CreateUnorderedAccessView(g_rbMap, nullptr, &uv, h); h.ptr += g_rbInc;
+    uv.Format = cd.Format; g_rbDev->CreateUnorderedAccessView(g_rbOut, nullptr, &uv, h);
+    auto* l = g_rbList;
+    RbBarrier(l, g_saveTex[src], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    RbBarrier(l, g_rbOut, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    l->SetComputeRootSignature(g_rbRoot); l->SetDescriptorHeaps(1, &g_rbHeap);
+    l->SetComputeRootConstantBufferView(0, g_rbCb->GetGPUVirtualAddress() + 512 * a);
+    D3D12_GPU_DESCRIPTOR_HANDLE gh = g_rbHeap->GetGPUDescriptorHandleForHeapStart(); gh.ptr += (UINT64)g_rbInc * 4 * a;
+    l->SetComputeRootDescriptorTable(1, gh);
+    D3D12_RESOURCE_BARRIER ub{}; ub.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; ub.UAV.pResource = g_rbMap;
+    l->SetPipelineState(g_rbPsoClear); l->Dispatch((g_rbW + 15) / 16, (g_rbH + 15) / 16, 1); l->ResourceBarrier(1, &ub);
+    l->SetPipelineState(g_rbPsoSplat); l->Dispatch((g_rbW + 15) / 16, (g_rbH + 15) / 16, 1); l->ResourceBarrier(1, &ub);
+    l->SetPipelineState(g_rbPsoResolve); l->Dispatch(((UINT)cd.Width + 15) / 16, (cd.Height + 15) / 16, 1);
+    RbBarrier(l, g_rbOut, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    RbBarrier(l, g_saveTex[src], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+    RbSubmit(q, a);
+    c_rbRebuilds++;
+    return true;
+}
+// Lab scoring (`rbscore <path>`): in native stereo, the right eye rebuilt from the left of the same tick, against the real
+// right eye and the unmoved left: raw files with a .txt (width height pitch format).
+static std::string g_rbScorePath; static int g_rbScoreStep = 0; static ULONGLONG g_rbScoreAt = 0;
+static ID3D12Resource* g_rbScoreRead[3] = {};
+static D3D12_PLACED_SUBRESOURCE_FOOTPRINT g_rbScoreFp;
+static void RbReadback(ID3D12CommandQueue* q, ID3D12Resource* src, uint32_t srcState, int slot) {
+    if (!g_rbDev || !src) return;
+    D3D12_RESOURCE_DESC d = src->GetDesc(); UINT64 total = 0;
+    g_rbDev->GetCopyableFootprints(&d, 0, 1, 0, &g_rbScoreFp, nullptr, nullptr, &total);
+    D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = total; bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1;
+    bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    if (!g_rbScoreRead[slot]) g_rbDev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, __uuidof(ID3D12Resource), (void**)&g_rbScoreRead[slot]);
+    if (!g_rbScoreRead[slot]) return;
+    int a = RbSlot();
+    if (a < 0) return;
+    RbBarrier(g_rbList, src, srcState, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    D3D12_TEXTURE_COPY_LOCATION x{}, y{};
+    x.pResource = g_rbScoreRead[slot]; x.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; x.PlacedFootprint = g_rbScoreFp;
+    y.pResource = src; y.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; y.SubresourceIndex = 0;
+    g_rbList->CopyTextureRegion(&x, 0, 0, 0, &y, nullptr);
+    RbBarrier(g_rbList, src, D3D12_RESOURCE_STATE_COPY_SOURCE, srcState);
+    RbSubmit(q, a);
+}
+static void RbScoreWrite() {
+    if (!g_rbScoreAt || GetTickCount64() < g_rbScoreAt) return;
+    g_rbScoreAt = 0;
+    const char* nm[3] = {"_rebuilt", "_real", "_src"};
+    for (int s = 0; s < 3; s++) {
+        ID3D12Resource* r = g_rbScoreRead[s]; if (!r) continue;
+        void* p = nullptr; D3D12_RANGE rg{0, (SIZE_T)r->GetDesc().Width};
+        if (FAILED(r->Map(0, &rg, &p))) continue;
+        FILE* o = nullptr; std::string f = g_rbScorePath + nm[s];
+        if (!fopen_s(&o, (f + ".raw").c_str(), "wb") && o) { fwrite(p, 1, (size_t)r->GetDesc().Width, o); fclose(o); }
+        if (!fopen_s(&o, (f + ".txt").c_str(), "w") && o) { fprintf(o, "%u %u %u %u\n", g_rbScoreFp.Footprint.Width, g_rbScoreFp.Footprint.Height, g_rbScoreFp.Footprint.RowPitch, (unsigned)g_rbScoreFp.Footprint.Format); fclose(o); }
+        D3D12_RANGE none{0, 0}; r->Unmap(0, &none);
+    }
+    Log("REBUILD score pictures written: %s_*", g_rbScorePath.c_str());
+}
+// After an eye's picture reached the saved texture and the game submitted its frame (Present hook, window thread).
+static void RbAfterEye(ID3D12CommandQueue* q, int eye) {
+    if (g_rbMode < 2 || !q || g_altEye) return;  // native lab: the right eye rebuilt from the left, for scoring
+    if (eye == 0) {
+        bool ok = RbRun(q, 0, 1);
+        if (ok && g_rbScoreStep == 1) { RbReadback(q, g_rbOut, D3D12_RESOURCE_STATE_COPY_SOURCE, 0); RbReadback(q, g_saveTex[0], D3D12_RESOURCE_STATE_COPY_DEST, 2); g_rbScoreStep = 2; }
+    } else if (eye == 1 && g_rbScoreStep == 2) {
+        RbReadback(q, g_saveTex[1], D3D12_RESOURCE_STATE_COPY_DEST, 1);
+        g_rbScoreStep = 0; g_rbScoreAt = GetTickCount64() + 1500;
+    }
+}
