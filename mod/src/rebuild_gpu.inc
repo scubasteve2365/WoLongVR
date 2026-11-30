@@ -19,7 +19,7 @@ static const char kRbHlsl[] =
 "    row_major float4x4 srcInv; row_major float4x4 dstVP; row_major float4x4 dstInv; row_major float4x4 srcVP;\n"
 "    uint2 ds; uint2 os;\n"
 "    row_major float4x4 heldInv; row_major float4x4 heldVP; uint own; float nearer; uint2 pad;\n"
-"    row_major float4x4 srcPrev; row_major float4x4 heldPrev; float moveThr; float3 pad2;\n"
+"    row_major float4x4 srcPrev; row_major float4x4 heldPrev; float moveThr; float lumThr; float2 pad2;\n"
 "};\n"
 "Texture2D<float4> srcColor : register(t0);\n"
 "Texture2D<float> srcDepth : register(t1);\n"
@@ -129,7 +129,21 @@ static const char kRbHlsl[] =
 "            float4 w2 = mul(float4(n, d2, 1), dstInv); w2 /= w2.w;\n"
 "            float4 c2 = mul(w2, heldVP);\n"
 "            float2 s2 = float2(c2.x / c2.w * 0.5 + 0.5, -c2.y / c2.w * 0.5 + 0.5);\n"
-"            outColor[id] = heldColor.SampleLevel(lin, s2, 0);\n"
+"            float4 oc = heldColor.SampleLevel(lin, s2, 0);\n"
+"            // own = 5 (build 56): a shadow or light that moved by itself changes a still surface's colour without moving\n"
+"            // its depth. Where the drawn eye sees the same surface (depth within 3 %) and its brightness differs a lot,\n"
+"            // the drawn eye's colour is this tick's. Highlights differ less between the eyes than that.\n"
+"            if (own >= 5 && best != 0 && !(best & 1)) {\n"
+"                float dd2 = PickDepth(false, uv, m, n, best);\n"
+"                if (dd2 > 0 && abs(dd2 - d2) <= d2 * 0.03) {\n"
+"                    float4 w3 = mul(float4(n, dd2, 1), dstInv); w3 /= w3.w;\n"
+"                    float4 c3 = mul(w3, srcVP);\n"
+"                    float4 dc = srcColor.SampleLevel(lin, float2(c3.x / c3.w * 0.5 + 0.5, -c3.y / c3.w * 0.5 + 0.5), 0);\n"
+"                    float lo = dot(oc.rgb, float3(0.299, 0.587, 0.114)), ld = dot(dc.rgb, float3(0.299, 0.587, 0.114));\n"
+"                    if (abs(lo - ld) > lumThr * max(max(lo, ld), 0.05)) oc = dc;\n"
+"                }\n"
+"            }\n"
+"            outColor[id] = oc;\n"
 "            return;\n"
 "        }\n"
 "    }\n"
@@ -140,7 +154,8 @@ static const char kRbHlsl[] =
 "    float2 s = float2(c.x / c.w * 0.5 + 0.5, -c.y / c.w * 0.5 + 0.5);\n"
 "    outColor[id] = srcColor.SampleLevel(lin, s, 0);\n"
 "}\n";
-struct RbConst { float srcInv[16], dstVP[16], dstInv[16], srcVP[16]; uint32_t ds[2], os[2]; float heldInv[16], heldVP[16]; uint32_t own; float nearer; uint32_t pad[2]; float srcPrev[16], heldPrev[16]; float moveThr; float pad2[3]; };
+struct RbConst { float srcInv[16], dstVP[16], dstInv[16], srcVP[16]; uint32_t ds[2], os[2]; float heldInv[16], heldVP[16]; uint32_t own; float nearer; uint32_t pad[2]; float srcPrev[16], heldPrev[16]; float moveThr; float lumThr; float pad2[2]; };
+static std::atomic<float> g_rbLumThr{0.35f};  // relative brightness change that counts as a moved shadow (lab `rblum`)
 static std::atomic<float> g_rbMoveThr{0.0015f};  // uv a draw: moving by itself above this (lab `rbmove`)
 static std::atomic<float> g_rbNearer{1.07f};  // drawn eye where it sees something this much nearer (reversed Z ratio); lab `rbnear`
 static ID3D12Device* g_rbDev = nullptr;
@@ -266,8 +281,8 @@ static bool RbRunAs(ID3D12CommandQueue* q, int src, int dst, int mode, bool seco
     // own held image of the target eye: its saved picture and depth, with the camera they were drawn with
     bool own = mode >= 3 && g_rbHeldOk[dst] && g_rbValid[dst] && g_saveTex[dst] && g_rbDepth[dst] && RbInv(g_rbHeldVP[dst], k.heldInv);
     if (own) memcpy(k.heldVP, g_rbHeldVP[dst], 64);
-    k.own = own ? (mode >= 6 ? 4 : mode >= 5 ? 3 : mode >= 4 ? 2 : 1) : 0;
-    memcpy(k.srcPrev, g_rbPrevVP[src], 64); memcpy(k.heldPrev, g_rbPrevVP[dst], 64); k.moveThr = g_rbMoveThr.load(); k.nearer = g_rbNearer.load();
+    k.own = own ? (mode >= 7 ? 5 : mode >= 6 ? 4 : mode >= 5 ? 3 : mode >= 4 ? 2 : 1) : 0;
+    memcpy(k.srcPrev, g_rbPrevVP[src], 64); memcpy(k.heldPrev, g_rbPrevVP[dst], 64); k.moveThr = g_rbMoveThr.load(); k.lumThr = g_rbLumThr.load(); k.nearer = g_rbNearer.load();
     static_assert(sizeof(RbConst) <= 768, "constants"); memcpy(g_rbCbMem + 768 * a, &k, sizeof k);
     D3D12_CPU_DESCRIPTOR_HANDLE h = g_rbHeap->GetCPUDescriptorHandleForHeapStart(); h.ptr += (SIZE_T)g_rbInc * 12 * a;
     D3D12_SHADER_RESOURCE_VIEW_DESC sv{}; sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D; sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; sv.Texture2D.MipLevels = 1;
