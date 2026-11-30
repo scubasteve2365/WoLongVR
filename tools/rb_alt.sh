@@ -4,7 +4,7 @@ cd /c/VRLab; L="py -3.12 tools/lab.py WoLongVR"; G=/d/SteamLibrary/steamapps/com
 bash games/WoLongVR/tools/fort_start.sh >/dev/null 2>&1 || exit 1
 show() { grep -E "STAT 5|GPU per draw,|CPU pair|REBUILD rebuilt|XRSTAT" $G | tail -5 | sed -E 's/^ *[0-9.]+ //' | cut -c1-150; }
 sleep 8; echo "== native"; show
-$L cmd "rebuild 2;alteye 1" >/dev/null; sleep 12; echo "== rebuilt stereo"; show; $L cmd "eyes $E/rs_still" >/dev/null; sleep 4
+$L cmd "rebuild 5;alteye 1" >/dev/null; sleep 12; echo "== rebuilt stereo"; show; $L cmd "eyes $E/rs_still" >/dev/null; sleep 4
 $L pad "rs:1,0:1500" >/dev/null; $L cmd "eyes $E/rs_turn" >/dev/null; sleep 4
 $L pad "ls:0,1:2500" >/dev/null; sleep 6; echo "== rebuilt stereo after moving"; show
 $L cmd "rebuild 1" >/dev/null; sleep 12; echo "== plain alternate eye"; show

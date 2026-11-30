@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 53";
+static const char* kVersion = "build 54";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -907,7 +907,7 @@ static bool DevRebuilt() { return g_altEye && g_rbMode >= 2; }
 static void DevSetRebuilt(bool on) {
     bool have; { std::lock_guard<std::mutex> lk(g_rbMx); have = g_rbTag[0].res && g_rbTag[1].res; }
     if (on && !have && g_slState) *g_slState = 0;  // DLSS setup again, so its depth and motion tags are seen
-    g_rbMode = on ? 2 : 0; g_altEye = on ? 1 : 0; g_altHave[0] = g_altHave[1] = false;
+    g_rbMode = on ? 5 : 0;  // build 54: own held image first and moving things from the drawn eye g_altEye = on ? 1 : 0; g_altHave[0] = g_altHave[1] = false;
     WritePrivateProfileStringW(L"Settings", L"StereoMode", on ? L"1" : L"0", (g_dir + L"\\WoLongVR.ini").c_str());
     Log("STEREO %s", on ? "Rebuilt Stereo" : "Native");
 }
@@ -2364,7 +2364,7 @@ static void InitThread() {
     g_slLog = Ini(L"SlLog", 0);  // lab: log Streamline tags and evaluate inputs  // build 36: shadow sync off for good (Test tab removed)
     g_castAll = 0;  // build 32: test switch retired (lab `castall` only)
     g_cacheFix = 3;  // build 36: baked in (Test tab removed); lab `cachefix`
-    if (GetPrivateProfileIntW(L"Settings", L"StereoMode", 0, (g_dir + L"\\WoLongVR.ini").c_str())) { g_rbMode = 2; g_altEye = 1; Log("STEREO Rebuilt Stereo (from the ini)"); }
+    if (GetPrivateProfileIntW(L"Settings", L"StereoMode", 0, (g_dir + L"\\WoLongVR.ini").c_str())) { g_rbMode = 5; g_altEye = 1; Log("STEREO Rebuilt Stereo (from the ini)"); }
     g_shadowFlat = 1;  // build 36: baked in; lab `shadowflat`
     g_shadowNear = 0;  // build 32: retired (it feeds the shadow cache's still-inside test); lab `shadownear` only
     g_nearExtra = (float)GetPrivateProfileIntW(L"Settings", L"ShadowNearExtra", 500, (g_dir + L"\\WoLongVR.ini").c_str());
