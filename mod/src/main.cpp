@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 54";
+static const char* kVersion = "build 55";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
