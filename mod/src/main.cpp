@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 52";
+static const char* kVersion = "build 53";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -2116,6 +2116,7 @@ static void Command(const std::string& line) {
     else if (c == "sllog") g_slLog = (int)a;
     else if (c == "rebuild") { g_rbMode = (int)a; bool have; { std::lock_guard<std::mutex> lk(g_rbMx); have = g_rbTag[0].res && g_rbTag[1].res; } if (a && !have && g_slState) *g_slState = 0; Log("LAB rebuild mode %d%s", (int)a, a && !have ? " (DLSS setup run again to see its tags)" : ""); }
     else if (c == "rbnear") g_rbNearer = a;
+    else if (c == "rbmove") g_rbMoveThr = a;
     else if (c == "rbpair") { char b[300] = {}; int ma = 3, mb = 4; sscanf_s(line.c_str(), "%*s %299s %d %d", b, (unsigned)sizeof b, &ma, &mb); g_rbScorePath = b; g_rbPairA = ma; g_rbPairB = mb; g_rbScoreStep = 1; }
     else if (c == "rbscore1") g_rbPairA = -1;
     else if (c == "rbscore") { char b[300] = {}; sscanf_s(line.c_str(), "%*s %299s", b, (unsigned)sizeof b); g_rbScorePath = b; g_rbScoreStep = 1; g_rbPairA = -1; }
