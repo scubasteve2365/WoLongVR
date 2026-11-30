@@ -98,8 +98,9 @@ static ID3D12RootSignature* g_rbRoot = nullptr;
 static ID3D12PipelineState *g_rbPsoClear = nullptr, *g_rbPsoSplat = nullptr, *g_rbPsoResolve = nullptr, *g_rbPsoSplatOwn = nullptr;
 static ID3D12DescriptorHeap* g_rbHeap = nullptr; static UINT g_rbInc = 0;
 static ID3D12Resource *g_rbOwnMap = nullptr, *g_rbMap = nullptr, *g_rbOut = nullptr, *g_rbCb = nullptr; static uint8_t* g_rbCbMem = nullptr;
-static ID3D12CommandAllocator* g_rbAlloc[4] = {}; static ID3D12GraphicsCommandList* g_rbList = nullptr;
-static ID3D12Fence* g_rbFence = nullptr; static uint64_t g_rbFenceVal = 0, g_rbAllocDone[4] = {}; static int g_rbAt = 0;
+static const int kRbRing = 16;  // build 51: 4 was too few for paired scoring (a busy slot skipped a readback)
+static ID3D12CommandAllocator* g_rbAlloc[kRbRing] = {}; static ID3D12GraphicsCommandList* g_rbList = nullptr;
+static ID3D12Fence* g_rbFence = nullptr; static uint64_t g_rbFenceVal = 0, g_rbAllocDone[kRbRing] = {}; static int g_rbAt = 0;
 static bool g_rbGpuFailed = false;
 static std::atomic<uint64_t> c_rbRebuilds{0}, c_rbBusy{0}, c_rbOwn{0};
 static bool RbInv(const float* m, float* o) {  // 4x4 inverse (general)
@@ -158,11 +159,11 @@ static bool RbInitGpu(ID3D12Device* dev) {
         D3D12_COMPUTE_PIPELINE_STATE_DESC pd{}; pd.pRootSignature = g_rbRoot; pd.CS.pShaderBytecode = cs[i]->GetBufferPointer(); pd.CS.BytecodeLength = cs[i]->GetBufferSize();
         if (FAILED(dev->CreateComputePipelineState(&pd, __uuidof(ID3D12PipelineState), (void**)pso[i]))) { Log("REBUILD pipeline %s failed", names[i]); g_rbRoot = nullptr; return false; }
     }
-    D3D12_DESCRIPTOR_HEAP_DESC hd{}; hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; hd.NumDescriptors = 8 * 4; hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    D3D12_DESCRIPTOR_HEAP_DESC hd{}; hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; hd.NumDescriptors = 8 * kRbRing; hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     if (FAILED(dev->CreateDescriptorHeap(&hd, __uuidof(ID3D12DescriptorHeap), (void**)&g_rbHeap))) { g_rbRoot = nullptr; return false; }
     g_rbInc = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     D3D12_HEAP_PROPERTIES up{}; up.Type = D3D12_HEAP_TYPE_UPLOAD;
-    D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = 512 * 4; bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1;
+    D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = 512 * kRbRing; bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1;
     bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
     if (FAILED(dev->CreateCommittedResource(&up, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, __uuidof(ID3D12Resource), (void**)&g_rbCb))) { g_rbRoot = nullptr; return false; }
     D3D12_RANGE none{0, 0}; g_rbCb->Map(0, &none, (void**)&g_rbCbMem);
@@ -178,7 +179,7 @@ static bool RbInitGpu(ID3D12Device* dev) {
 static int RbSlot() {
     int a = g_rbAt;
     if (g_rbFence->GetCompletedValue() < g_rbAllocDone[a]) { c_rbBusy++; return -1; }
-    g_rbAt = (a + 1) & 3;
+    g_rbAt = (a + 1) % kRbRing;
     g_rbAlloc[a]->Reset(); g_rbList->Reset(g_rbAlloc[a], nullptr);
     return a;
 }

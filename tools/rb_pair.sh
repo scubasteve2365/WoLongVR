@@ -7,5 +7,5 @@ $L cmd "rebuild $1" >/dev/null; sleep 6; k=0
 for mv in "rs:0.35,0:6000" "ls:0,0.7:6000" "rs:-0.35,0:6000" "ls:0,-0.7:6000" "ls:0.7,0:6000" "ls:-0.7,0:6000"; do
   k=$((k+1)); ($L pad "$mv" >/dev/null &); sleep 3; $L cmd "rbpair $E/p$k $1 $2" >/dev/null; sleep 5
 done
-$L stop >/dev/null; $L release >/dev/null
+sleep 4; $L stop >/dev/null; $L release >/dev/null
 for k in 1 2 3 4 5 6; do echo "== p$k"; py -3.12 -I games/WoLongVR/tools/rb_score.py $E/p$k | grep rebuilt; done
