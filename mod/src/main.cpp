@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 42";
+static const char* kVersion = "build 43";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -2088,6 +2088,7 @@ static void Command(const std::string& line) {
     else if (c == "cacheslots") g_cacheSlots = (int)a;
     else if (c == "cachediff") g_cacheDiff = 1;
     else if (c == "gsguard") g_gsGuard = (int)a;
+    else if (c == "sllog") g_slLog = (int)a;
     else if (c == "alteye") { g_altEye = (int)a; g_altHave[0] = g_altHave[1] = false; Log("LAB alternate eye %s", a ? "on" : "off"); }
     else if (c == "dlsslive") { *(int*)(g_base + 0x4141fa8) = (int)a; if (uint8_t* ap = App()) ap[0x928] = 1; Log("LAB dlss mode option -> %d, re-apply asked", (int)a); }
     else if (c == "freezepulse") g_freezePulse = 1;
@@ -2325,7 +2326,8 @@ static void InitThread() {
     g_freePresent = Ini(L"FreePresent", 1);
     g_hist = Ini(L"Hist", 15);
     g_gpuCull = Ini(L"GpuCull", 0);
-    g_fix8 = Ini(L"Fix8", 30) & ~32;  // build 36: shadow sync off for good (Test tab removed)
+    g_fix8 = Ini(L"Fix8", 30) & ~32;
+    g_slLog = Ini(L"SlLog", 0);  // lab: log Streamline tags and evaluate inputs  // build 36: shadow sync off for good (Test tab removed)
     g_castAll = 0;  // build 32: test switch retired (lab `castall` only)
     g_cacheFix = 3;  // build 36: baked in (Test tab removed); lab `cachefix`
     g_shadowFlat = 1;  // build 36: baked in; lab `shadowflat`

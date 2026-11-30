@@ -36,7 +36,30 @@ static int __cdecl H_slConst(const void* values, const void* frame, const void* 
     alignas(8) uint8_t c[0x28]; VpCopy(vp, c, (uint32_t)n);
     return o_slConst(values, frame, c);
 }
+// Build 43 (RESTEREO_PLAN step 2, probe): Streamline structures from sl_core_types.h (layout as Rift Apart VR read them).
+struct SlBase { void* next; uint8_t type[16]; size_t version; };
+struct SlResource : SlBase { uint32_t kind; void* native; void* memory; void* view; uint32_t state, width, height, nativeFormat; };
+struct SlExtent { uint32_t top, left, width, height; };
+struct SlTag : SlBase { SlResource* resource; uint32_t bufferType; uint32_t lifecycle; SlExtent extent; };
+static std::atomic<int> g_slLog{0};
+static void LogTag(const char* where, int vp, const SlTag& t) {
+    D3D12_RESOURCE_DESC d{};
+    if (t.resource && t.resource->native) d = ((ID3D12Resource*)t.resource->native)->GetDesc();
+    Log("%s vp %d type %u native %p state %#x lifecycle %u extent %u %u %ux%u | resource %llux%u format %u flags %#x", where, vp, t.bufferType,
+        t.resource ? t.resource->native : nullptr, t.resource ? t.resource->state : 0, t.lifecycle, t.extent.left, t.extent.top, t.extent.width, t.extent.height,
+        (unsigned long long)d.Width, d.Height, (unsigned)d.Format, (unsigned)d.Flags);
+}
 static int __cdecl H_slEval(uint32_t feature, const void* frame, const void** inputs, uint32_t count, void* cmd) {
+    if (g_slLog > 0 && inputs && count <= 16) {
+        g_slLog--;
+        int vpn = EyeViewport();
+        Log("SLEVAL vp %d feature %u inputs %u cmd %p", vpn, feature, count, cmd);
+        for (uint32_t i = 0; i < count; i++) {
+            const SlBase* b = (const SlBase*)inputs[i]; if (!b) continue;
+            uint32_t g; memcpy(&g, b->type, 4);
+            if (g == 0x4c6a5aad) LogTag("SLEVAL  tag", vpn, *(const SlTag*)b); else Log("SLEVAL  input %u guid %08x version %zu", i, g, b->version);
+        }
+    }
     int n = EyeViewport();
     c_slEval[n]++;
     if (!n || !inputs || count == 0 || count > 8) return o_slEval(feature, frame, inputs, count, cmd);
@@ -50,6 +73,7 @@ static int __cdecl H_slEval(uint32_t feature, const void* frame, const void** in
 // Tags, options and freeing go to the game's viewport and both eye viewports: the eyes use the same engine textures in turn.
 static int __cdecl H_slTag(const void* vp, const void* tags, uint32_t n, void* cmd) {
     c_slTag++;
+    if (g_slLog > 0 && tags) for (uint32_t i = 0; i < n && i < 16; i++) LogTag("SLTAG", EyeViewport(), ((const SlTag*)tags)[i]);
     int r = o_slTag(vp, tags, n, cmd);
     alignas(8) uint8_t c[0x28];
     for (uint32_t e = 1; e <= 2; e++) { VpCopy(vp, c, e); o_slTag(c, tags, n, cmd); }
