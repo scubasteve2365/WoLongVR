@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 47";
+static const char* kVersion = "build 48";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -1552,7 +1552,7 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
                 if (g_camUpdate) g_camUpdate(rec, true, false);
             }
         }
-        if (g_rbMode >= 2) { memcpy(g_rbVP[eye], rec + 0x100, 64); g_rbHaveVP = true; }
+        if (g_rbMode >= 2) { memcpy(g_rbVP[eye], rec + 0x100, 64); g_rbHaveVP = true; memcpy(g_rbHeldVP[eye], rec + 0x100, 64); g_rbHeldOk[eye] = true; }
         alignas(16) uint8_t clean[0x148]; memcpy(clean, rec + 0x10, sizeof clean);
         int64_t qh = Qpc();
         HistBefore(eye, (uint8_t*)renderer, vd, rec, g_device);
@@ -2114,6 +2114,7 @@ static void Command(const std::string& line) {
     else if (c == "gsguard") g_gsGuard = (int)a;
     else if (c == "sllog") g_slLog = (int)a;
     else if (c == "rebuild") { g_rbMode = (int)a; bool have; { std::lock_guard<std::mutex> lk(g_rbMx); have = g_rbTag[0].res && g_rbTag[1].res; } if (a && !have && g_slState) *g_slState = 0; Log("LAB rebuild mode %d%s", (int)a, a && !have ? " (DLSS setup run again to see its tags)" : ""); }
+    else if (c == "rbnear") g_rbNearer = a;
     else if (c == "rbscore") { char b[300] = {}; sscanf_s(line.c_str(), "%*s %299s", b, (unsigned)sizeof b); g_rbScorePath = b; g_rbScoreStep = 1; }
     else if (c == "rbdump") { char b[300] = {}; sscanf_s(line.c_str(), "%*s %299s", b, (unsigned)sizeof b); g_rbDumpPath = b; g_rbDumpLeft = 3; }
     else if (c == "retag0") { if (g_slState) *g_slState = 0; Log("LAB DLSS state back to 0 (setup)"); }

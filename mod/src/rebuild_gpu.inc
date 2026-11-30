@@ -5,6 +5,9 @@
 // World-to-clip (record +0x100, row vectors, reversed Z) of each eye for the tick being drawn, including an eye not drawn.
 static float g_rbVP[2][16];
 static bool g_rbHaveVP = false;
+// Guide step 6 (build 48): the camera each eye's saved picture and depth were drawn with (its "held" image).
+static float g_rbHeldVP[2][16];
+static bool g_rbHeldOk[2] = {false, false};
 
 // ---------------------------------------------------------------- step 4: rebuild one eye from the other (first version)
 // Guide step 5: clear a depth map, forward-splat every depth texel of the source eye into the target eye's view (nearest
@@ -15,13 +18,30 @@ static const char kRbHlsl[] =
 "cbuffer C : register(b0) {\n"
 "    row_major float4x4 srcInv; row_major float4x4 dstVP; row_major float4x4 dstInv; row_major float4x4 srcVP;\n"
 "    uint2 ds; uint2 os;\n"
+"    row_major float4x4 heldInv; row_major float4x4 heldVP; uint own; float nearer; uint2 pad;\n"
 "};\n"
 "Texture2D<float4> srcColor : register(t0);\n"
 "Texture2D<float> srcDepth : register(t1);\n"
 "RWTexture2D<uint> map : register(u0);\n"
 "RWTexture2D<float4> outColor : register(u1);\n"
+"Texture2D<float4> heldColor : register(t2);\n"
+"Texture2D<float> heldDepth : register(t3);\n"
+"RWTexture2D<uint> ownMap : register(u2);\n"
 "SamplerState lin : register(s0);\n"
-"[numthreads(16, 16, 1)] void Clear(uint2 id : SV_DispatchThreadID) { if (all(id < ds)) map[id] = 0; }\n"
+"[numthreads(16, 16, 1)] void Clear(uint2 id : SV_DispatchThreadID) { if (all(id < ds)) { map[id] = 0; ownMap[id] = 0; } }\n"
+"[numthreads(16, 16, 1)] void SplatOwn(uint2 id : SV_DispatchThreadID) {\n"
+"    if (!own || any(id >= ds)) return;\n"
+"    float d = heldDepth[id];\n"
+"    if (d <= 0) return;\n"
+"    float2 n = (float2(id) + 0.5) / float2(ds) * 2 - 1; n.y = -n.y;\n"
+"    float4 w = mul(float4(n, d, 1), heldInv); w /= w.w;\n"
+"    float4 c = mul(w, dstVP);\n"
+"    if (c.w <= 0) return;\n"
+"    float3 q = c.xyz / c.w;\n"
+"    float2 p = float2(q.x * 0.5 + 0.5, -q.y * 0.5 + 0.5) * float2(ds);\n"
+"    if (p.x < 0 || p.y < 0 || p.x >= ds.x || p.y >= ds.y || q.z <= 0) return;\n"
+"    InterlockedMax(ownMap[uint2(p)], asuint(q.z));\n"
+"}\n"
 "[numthreads(16, 16, 1)] void Splat(uint2 id : SV_DispatchThreadID) {\n"
 "    if (any(id >= ds)) return;\n"
 "    float d = srcDepth[id];\n"
@@ -44,23 +64,41 @@ static const char kRbHlsl[] =
 "        int2 t = clamp(m + int2(x, y), int2(0, 0), int2(ds) - 1);\n"
 "        best = max(best, map[t]);\n"
 "    }\n"
-"    float dd = best ? asfloat(best) : 1e-7;\n"
 "    float2 n = uv * 2 - 1; n.y = -n.y;\n"
+"    if (own) {\n"
+"        uint ob = 0;\n"
+"        [unroll] for (int y2 = -1; y2 <= 1; y2++) [unroll] for (int x2 = -1; x2 <= 1; x2++) {\n"
+"            int2 t = clamp(m + int2(x2, y2), int2(0, 0), int2(ds) - 1);\n"
+"            ob = max(ob, ownMap[t]);\n"
+"        }\n"
+"        float od = ob ? asfloat(ob) : 0, cd = best ? asfloat(best) : 0;\n"
+"        bool useOwn = ob != 0 ? !(cd > od * nearer) : best == 0;\n"
+"        if (useOwn) {\n"
+"            float d2 = ob ? od : 1e-7;\n"
+"            float4 w2 = mul(float4(n, d2, 1), dstInv); w2 /= w2.w;\n"
+"            float4 c2 = mul(w2, heldVP);\n"
+"            float2 s2 = float2(c2.x / c2.w * 0.5 + 0.5, -c2.y / c2.w * 0.5 + 0.5);\n"
+"            outColor[id] = heldColor.SampleLevel(lin, s2, 0);\n"
+"            return;\n"
+"        }\n"
+"    }\n"
+"    float dd = best ? asfloat(best) : 1e-7;\n"
 "    float4 w = mul(float4(n, dd, 1), dstInv); w /= w.w;\n"
 "    float4 c = mul(w, srcVP);\n"
 "    float2 s = float2(c.x / c.w * 0.5 + 0.5, -c.y / c.w * 0.5 + 0.5);\n"
 "    outColor[id] = srcColor.SampleLevel(lin, s, 0);\n"
 "}\n";
-struct RbConst { float srcInv[16], dstVP[16], dstInv[16], srcVP[16]; uint32_t ds[2], os[2]; };
+struct RbConst { float srcInv[16], dstVP[16], dstInv[16], srcVP[16]; uint32_t ds[2], os[2]; float heldInv[16], heldVP[16]; uint32_t own; float nearer; uint32_t pad[2]; };
+static std::atomic<float> g_rbNearer{1.07f};  // drawn eye where it sees something this much nearer (reversed Z ratio); lab `rbnear`
 static ID3D12Device* g_rbDev = nullptr;
 static ID3D12RootSignature* g_rbRoot = nullptr;
-static ID3D12PipelineState *g_rbPsoClear = nullptr, *g_rbPsoSplat = nullptr, *g_rbPsoResolve = nullptr;
+static ID3D12PipelineState *g_rbPsoClear = nullptr, *g_rbPsoSplat = nullptr, *g_rbPsoResolve = nullptr, *g_rbPsoSplatOwn = nullptr;
 static ID3D12DescriptorHeap* g_rbHeap = nullptr; static UINT g_rbInc = 0;
-static ID3D12Resource *g_rbMap = nullptr, *g_rbOut = nullptr, *g_rbCb = nullptr; static uint8_t* g_rbCbMem = nullptr;
+static ID3D12Resource *g_rbOwnMap = nullptr, *g_rbMap = nullptr, *g_rbOut = nullptr, *g_rbCb = nullptr; static uint8_t* g_rbCbMem = nullptr;
 static ID3D12CommandAllocator* g_rbAlloc[4] = {}; static ID3D12GraphicsCommandList* g_rbList = nullptr;
 static ID3D12Fence* g_rbFence = nullptr; static uint64_t g_rbFenceVal = 0, g_rbAllocDone[4] = {}; static int g_rbAt = 0;
 static bool g_rbGpuFailed = false;
-static std::atomic<uint64_t> c_rbRebuilds{0}, c_rbBusy{0};
+static std::atomic<uint64_t> c_rbRebuilds{0}, c_rbBusy{0}, c_rbOwn{0};
 static bool RbInv(const float* m, float* o) {  // 4x4 inverse (general)
     float inv[16];
     inv[0] = m[5]*m[10]*m[15]-m[5]*m[11]*m[14]-m[9]*m[6]*m[15]+m[9]*m[7]*m[14]+m[13]*m[6]*m[11]-m[13]*m[7]*m[10];
@@ -92,15 +130,15 @@ static bool RbInitGpu(ID3D12Device* dev) {
     HMODULE dc = LoadLibraryW(L"d3dcompiler_47.dll");
     auto compile = dc ? (D3DCompileFn)GetProcAddress(dc, "D3DCompile") : nullptr;
     if (!compile) { Log("REBUILD d3dcompiler_47.dll missing"); return false; }
-    ID3DBlob* cs[3] = {}; const char* names[3] = {"Clear", "Splat", "Resolve"};
-    for (int i = 0; i < 3; i++) {
+    ID3DBlob* cs[4] = {}; const char* names[4] = {"Clear", "Splat", "Resolve", "SplatOwn"};
+    for (int i = 0; i < 4; i++) {
         ID3DBlob* err = nullptr;
         if (FAILED(compile(kRbHlsl, sizeof kRbHlsl - 1, "rebuild", nullptr, nullptr, names[i], "cs_5_0", 0, 0, &cs[i], &err))) {
             Log("REBUILD shader %s: %s", names[i], err ? (const char*)err->GetBufferPointer() : "?"); return false; }
     }
     D3D12_DESCRIPTOR_RANGE r[2] = {};
-    r[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; r[0].NumDescriptors = 2; r[0].OffsetInDescriptorsFromTableStart = 0;
-    r[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV; r[1].NumDescriptors = 2; r[1].OffsetInDescriptorsFromTableStart = 2;
+    r[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; r[0].NumDescriptors = 4; r[0].OffsetInDescriptorsFromTableStart = 0;
+    r[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV; r[1].NumDescriptors = 3; r[1].OffsetInDescriptorsFromTableStart = 4;
     D3D12_ROOT_PARAMETER p[2] = {};
     p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; p[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; p[1].DescriptorTable.NumDescriptorRanges = 2; p[1].DescriptorTable.pDescriptorRanges = r;
@@ -112,12 +150,12 @@ static bool RbInitGpu(ID3D12Device* dev) {
     auto ser = (HRESULT(WINAPI*)(const D3D12_ROOT_SIGNATURE_DESC*, D3D_ROOT_SIGNATURE_VERSION, ID3DBlob**, ID3DBlob**))GetProcAddress(GetModuleHandleW(L"d3d12.dll"), "D3D12SerializeRootSignature");
     if (!ser || FAILED(ser(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err))) { Log("REBUILD root signature failed"); return false; }
     if (FAILED(dev->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(), __uuidof(ID3D12RootSignature), (void**)&g_rbRoot))) return false;
-    ID3D12PipelineState** pso[3] = {&g_rbPsoClear, &g_rbPsoSplat, &g_rbPsoResolve};
-    for (int i = 0; i < 3; i++) {
+    ID3D12PipelineState** pso[4] = {&g_rbPsoClear, &g_rbPsoSplat, &g_rbPsoResolve, &g_rbPsoSplatOwn};
+    for (int i = 0; i < 4; i++) {
         D3D12_COMPUTE_PIPELINE_STATE_DESC pd{}; pd.pRootSignature = g_rbRoot; pd.CS.pShaderBytecode = cs[i]->GetBufferPointer(); pd.CS.BytecodeLength = cs[i]->GetBufferSize();
         if (FAILED(dev->CreateComputePipelineState(&pd, __uuidof(ID3D12PipelineState), (void**)pso[i]))) { Log("REBUILD pipeline %s failed", names[i]); g_rbRoot = nullptr; return false; }
     }
-    D3D12_DESCRIPTOR_HEAP_DESC hd{}; hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; hd.NumDescriptors = 4 * 4; hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    D3D12_DESCRIPTOR_HEAP_DESC hd{}; hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; hd.NumDescriptors = 8 * 4; hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     if (FAILED(dev->CreateDescriptorHeap(&hd, __uuidof(ID3D12DescriptorHeap), (void**)&g_rbHeap))) { g_rbRoot = nullptr; return false; }
     g_rbInc = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     D3D12_HEAP_PROPERTIES up{}; up.Type = D3D12_HEAP_TYPE_UPLOAD;
@@ -130,7 +168,7 @@ static bool RbInitGpu(ID3D12Device* dev) {
     g_rbList->Close();
     if (FAILED(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), (void**)&g_rbFence))) { g_rbRoot = nullptr; return false; }
     g_rbDev = dev; g_rbDev->AddRef(); g_rbGpuFailed = false;
-    Log("REBUILD compute ready (3 passes)");
+    Log("REBUILD compute ready (4 passes)");
     return true;
 }
 // Takes a free slot of the command ring, or -1.
@@ -155,38 +193,52 @@ static bool RbRun(ID3D12CommandQueue* q, int src, int dst) {
     if (ok && (!g_rbOut || g_rbOut->GetDesc().Width != cd.Width || g_rbOut->GetDesc().Height != cd.Height || !g_rbMap || g_rbMap->GetDesc().Width != g_rbW)) {
         g_rbOut = RbTexture(dev, (UINT)cd.Width, cd.Height, cd.Format, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
         g_rbMap = RbTexture(dev, g_rbW, g_rbH, DXGI_FORMAT_R32_UINT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        g_rbOwnMap = RbTexture(dev, g_rbW, g_rbH, DXGI_FORMAT_R32_UINT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         Log("REBUILD output %llux%u format %u, map %ux%u", (unsigned long long)cd.Width, cd.Height, (unsigned)cd.Format, g_rbW, g_rbH);
     }
     dev->Release();
-    if (!ok || !g_rbOut || !g_rbMap) return false;
+    if (!ok || !g_rbOut || !g_rbMap || !g_rbOwnMap) return false;
     RbConst k{};
     if (!RbInv(g_rbVP[src], k.srcInv) || !RbInv(g_rbVP[dst], k.dstInv)) return false;
     int a = RbSlot();
     if (a < 0) return false;
     memcpy(k.dstVP, g_rbVP[dst], 64); memcpy(k.srcVP, g_rbVP[src], 64);
     k.ds[0] = g_rbW; k.ds[1] = g_rbH; k.os[0] = (uint32_t)cd.Width; k.os[1] = cd.Height;
+    // own held image of the target eye: its saved picture and depth, with the camera they were drawn with
+    bool own = g_rbMode >= 3 && g_rbHeldOk[dst] && g_rbValid[dst] && g_saveTex[dst] && g_rbDepth[dst] && RbInv(g_rbHeldVP[dst], k.heldInv);
+    if (own) memcpy(k.heldVP, g_rbHeldVP[dst], 64);
+    k.own = own ? 1 : 0; k.nearer = g_rbNearer.load();
     memcpy(g_rbCbMem + 512 * a, &k, sizeof k);
-    D3D12_CPU_DESCRIPTOR_HANDLE h = g_rbHeap->GetCPUDescriptorHandleForHeapStart(); h.ptr += (SIZE_T)g_rbInc * 4 * a;
+    D3D12_CPU_DESCRIPTOR_HANDLE h = g_rbHeap->GetCPUDescriptorHandleForHeapStart(); h.ptr += (SIZE_T)g_rbInc * 8 * a;
     D3D12_SHADER_RESOURCE_VIEW_DESC sv{}; sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D; sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; sv.Texture2D.MipLevels = 1;
     sv.Format = cd.Format; g_rbDev->CreateShaderResourceView(g_saveTex[src], &sv, h); h.ptr += g_rbInc;
     sv.Format = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS; g_rbDev->CreateShaderResourceView(g_rbDepth[src], &sv, h); h.ptr += g_rbInc;
+    sv.Format = cd.Format; g_rbDev->CreateShaderResourceView(own ? g_saveTex[dst] : g_saveTex[src], &sv, h); h.ptr += g_rbInc;
+    sv.Format = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS; g_rbDev->CreateShaderResourceView(own ? g_rbDepth[dst] : g_rbDepth[src], &sv, h); h.ptr += g_rbInc;
     D3D12_UNORDERED_ACCESS_VIEW_DESC uv{}; uv.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
     uv.Format = DXGI_FORMAT_R32_UINT; g_rbDev->CreateUnorderedAccessView(g_rbMap, nullptr, &uv, h); h.ptr += g_rbInc;
-    uv.Format = cd.Format; g_rbDev->CreateUnorderedAccessView(g_rbOut, nullptr, &uv, h);
+    uv.Format = cd.Format; g_rbDev->CreateUnorderedAccessView(g_rbOut, nullptr, &uv, h); h.ptr += g_rbInc;
+    uv.Format = DXGI_FORMAT_R32_UINT; g_rbDev->CreateUnorderedAccessView(g_rbOwnMap, nullptr, &uv, h);
     auto* l = g_rbList;
     RbBarrier(l, g_saveTex[src], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    if (own) RbBarrier(l, g_saveTex[dst], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     RbBarrier(l, g_rbOut, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     l->SetComputeRootSignature(g_rbRoot); l->SetDescriptorHeaps(1, &g_rbHeap);
     l->SetComputeRootConstantBufferView(0, g_rbCb->GetGPUVirtualAddress() + 512 * a);
-    D3D12_GPU_DESCRIPTOR_HANDLE gh = g_rbHeap->GetGPUDescriptorHandleForHeapStart(); gh.ptr += (UINT64)g_rbInc * 4 * a;
+    D3D12_GPU_DESCRIPTOR_HANDLE gh = g_rbHeap->GetGPUDescriptorHandleForHeapStart(); gh.ptr += (UINT64)g_rbInc * 8 * a;
     l->SetComputeRootDescriptorTable(1, gh);
     D3D12_RESOURCE_BARRIER ub{}; ub.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; ub.UAV.pResource = g_rbMap;
-    l->SetPipelineState(g_rbPsoClear); l->Dispatch((g_rbW + 15) / 16, (g_rbH + 15) / 16, 1); l->ResourceBarrier(1, &ub);
-    l->SetPipelineState(g_rbPsoSplat); l->Dispatch((g_rbW + 15) / 16, (g_rbH + 15) / 16, 1); l->ResourceBarrier(1, &ub);
+    D3D12_RESOURCE_BARRIER ub2[2] = {ub, ub}; ub2[1].UAV.pResource = g_rbOwnMap;
+    l->SetPipelineState(g_rbPsoClear); l->Dispatch((g_rbW + 15) / 16, (g_rbH + 15) / 16, 1); l->ResourceBarrier(2, ub2);
+    l->SetPipelineState(g_rbPsoSplat); l->Dispatch((g_rbW + 15) / 16, (g_rbH + 15) / 16, 1);
+    if (own) { l->SetPipelineState(g_rbPsoSplatOwn); l->Dispatch((g_rbW + 15) / 16, (g_rbH + 15) / 16, 1); }
+    l->ResourceBarrier(2, ub2);
     l->SetPipelineState(g_rbPsoResolve); l->Dispatch(((UINT)cd.Width + 15) / 16, (cd.Height + 15) / 16, 1);
     RbBarrier(l, g_rbOut, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
     RbBarrier(l, g_saveTex[src], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+    if (own) RbBarrier(l, g_saveTex[dst], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
     RbSubmit(q, a);
+    if (own) c_rbOwn++;
     c_rbRebuilds++;
     return true;
 }
