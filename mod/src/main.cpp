@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 59";
+static const char* kVersion = "build 60";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -907,7 +907,10 @@ static bool DevRebuilt() { return g_altEye && g_rbMode >= 2; }
 static void DevSetRebuilt(bool on) {
     bool have; { std::lock_guard<std::mutex> lk(g_rbMx); have = g_rbTag[0].res && g_rbTag[1].res; }
     if (on && !have && g_slState) *g_slState = 0;  // DLSS setup again, so its depth and motion tags are seen
-    g_rbMode = on ? 6 : 0;  // build 54: own held image first and moving things from the drawn eye g_altEye = on ? 1 : 0; g_altHave[0] = g_altHave[1] = false;
+    // Build 60: build 54's edit put its comment in front of the g_altEye line, so the row turned on the rebuild but not the
+    // one-eye-per-tick drawing: the value stayed "Native" and nothing changed (Steve, build 59).
+    g_rbMode = on ? 6 : 0;  // own held image first, moving things from the drawn eye, edges and gaps
+    g_altEye = on ? 1 : 0; g_altHave[0] = g_altHave[1] = false;
     WritePrivateProfileStringW(L"Settings", L"StereoMode", on ? L"1" : L"0", (g_dir + L"\\WoLongVR.ini").c_str());
     Log("STEREO %s", on ? "Rebuilt Stereo" : "Native");
 }
