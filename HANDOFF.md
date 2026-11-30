@@ -1,12 +1,12 @@
 # Wo Long VR: handoff
 
-Updated 2026-11-29. Phase 2 (gate passed on build 13). Build 42 handed to RigA: menu tabs General, Performance, HUD, Mod Menu (no scrolling). Build 41: mod menu drawn with the game's own row art and title band (read from the install). Rebuilt stereo RESUMED by Steve 2026-11-30 (RESTEREO_PLAN.md): step 1 `alteye` (build 39), step 2 per-eye depth and motion copies `rebuild 1` (build 44) done in the lab; next steps 3 and 4. Next: more menu art (panel, tab icons, font), then the rest of Phase 2 (Steve 2026-11-29: go, from the Rift Apart guide and Enshrouded notes): VR-only hard shadow edge at the fort (RE_NOTES 2026-11-28 and 2026-11-29). Test tab "Shadow reach toward the sun" now holds the whole cascade range (x, y, z). Lab: `eyegap ms`, `tools/shadow_gap.sh`. Next if not fixed: Fable pass on a character-centred shadow source (Steve's capsule observation). Sections below are older.
+Updated 2026-11-29. Phase 2 (gate passed on build 13). Build 47 handed to RigA: Performance > Stereo row, Native (default) or Rebuilt Stereo (first version, guide step 5 only). Build 42: menu tabs General, Performance, HUD, Mod Menu (no scrolling). Build 41: mod menu drawn with the game's own row art and title band (read from the install). Rebuilt stereo RESUMED by Steve 2026-11-30 (RESTEREO_PLAN.md): step 1 `alteye` (build 39), step 2 per-eye depth and motion copies `rebuild 1` (build 44) done in the lab; next steps 3 and 4. Next: more menu art (panel, tab icons, font), then the rest of Phase 2 (Steve 2026-11-29: go, from the Rift Apart guide and Enshrouded notes): VR-only hard shadow edge at the fort (RE_NOTES 2026-11-28 and 2026-11-29). Test tab "Shadow reach toward the sun" now holds the whole cascade range (x, y, z). Lab: `eyegap ms`, `tools/shadow_gap.sh`. Next if not fixed: Fable pass on a character-centred shadow source (Steve's capsule observation). Sections below are older.
 
 ## Steve's test rule (2026-11-29, standing)
 Ship every build with every Test-tab setting preset (ini defaults) the way the test needs it, and in the test instructions name every toggle Steve should flip and when. Steve does not touch any setting the instructions do not name.
 
-## Build 36 presets
-No Test tab: every shadow setting is baked in (cache fix 3, flat-lens fit, detail by flat view on, shadow sync off). Lab only: `cachefix`, `shadowflat`, `cullfov`, `fix8`, `shadownear`, `castall`, ini ShadowProbes=1 for the probe hooks.
+## Build 47 presets
+No Test tab. Performance > Stereo preset Native (ini StereoMode 0); Steve flips it to Rebuilt Stereo for the test and back. Shadow settings baked in as in build 36.
 
 ## Where things stand
 - Render twice (one tick drawn once per eye) runs at the headset rate, speed 1.000, stereo by script OK. Eye size written at start from WoLongVR.ini (EyeW/EyeH).

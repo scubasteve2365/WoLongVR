@@ -2359,7 +2359,7 @@ static void InitThread() {
     g_slLog = Ini(L"SlLog", 0);  // lab: log Streamline tags and evaluate inputs  // build 36: shadow sync off for good (Test tab removed)
     g_castAll = 0;  // build 32: test switch retired (lab `castall` only)
     g_cacheFix = 3;  // build 36: baked in (Test tab removed); lab `cachefix`
-    if (Ini(L"StereoMode", 0)) { g_rbMode = 2; g_altEye = 1; Log("STEREO Rebuilt Stereo (from the ini)"); }
+    if (GetPrivateProfileIntW(L"Settings", L"StereoMode", 0, (g_dir + L"\\WoLongVR.ini").c_str())) { g_rbMode = 2; g_altEye = 1; Log("STEREO Rebuilt Stereo (from the ini)"); }
     g_shadowFlat = 1;  // build 36: baked in; lab `shadowflat`
     g_shadowNear = 0;  // build 32: retired (it feeds the shadow cache's still-inside test); lab `shadownear` only
     g_nearExtra = (float)GetPrivateProfileIntW(L"Settings", L"ShadowNearExtra", 500, (g_dir + L"\\WoLongVR.ini").c_str());
