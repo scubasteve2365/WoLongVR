@@ -15,6 +15,9 @@ static bool g_rbValid[2] = {false, false};
 static uint32_t g_rbW = 0, g_rbH = 0;
 static std::atomic<uint64_t> c_rbCopies{0}, c_rbNoTag{0};
 static std::mutex g_rbMx;
+// Each eye's camera at its last draw and the draw before (world-to-clip, record +0x100), for the motion vectors (build 52).
+static float g_rbCurVP[2][16], g_rbPrevVP[2][16];
+static float g_rbDumpVP[2][2][16];
 
 static void RbNoteTag(uint32_t type, ID3D12Resource* r, uint32_t state) {
     if (type > 4 || !r) return;
@@ -104,6 +107,7 @@ static void RbDumpAtDlss(int eye, ID3D12GraphicsCommandList* list) {
         RbBarrier(list, src, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
     dev->Release();
+    memcpy(g_rbDumpVP[eye][0], g_rbCurVP[eye], 64); memcpy(g_rbDumpVP[eye][1], g_rbPrevVP[eye], 64);
     g_rbDumpLeft &= ~(1 << eye);
     if (!g_rbDumpLeft) g_rbDumpAt = GetTickCount64() + 2000;
 }
@@ -117,7 +121,11 @@ static void RbDumpWrite() {
         std::string f = g_rbDumpPath + (k == 0 ? "_d" : "_m") + std::to_string(e);
         FILE* o = nullptr;
         if (!fopen_s(&o, (f + ".raw").c_str(), "wb") && o) { fwrite(p, 1, (size_t)r->GetDesc().Width, o); fclose(o); }
-        if (!fopen_s(&o, (f + ".txt").c_str(), "w") && o) { fprintf(o, "%u %u %u %u\n", g_rbFp[e][k].Footprint.Width, g_rbFp[e][k].Footprint.Height, g_rbFp[e][k].Footprint.RowPitch, (unsigned)g_rbFp[e][k].Footprint.Format); fclose(o); }
+        if (!fopen_s(&o, (f + ".txt").c_str(), "w") && o) {
+            fprintf(o, "%u %u %u %u\n", g_rbFp[e][k].Footprint.Width, g_rbFp[e][k].Footprint.Height, g_rbFp[e][k].Footprint.RowPitch, (unsigned)g_rbFp[e][k].Footprint.Format);
+            for (int m = 0; m < 2; m++) { for (int i = 0; i < 16; i++) fprintf(o, "%.9g ", g_rbDumpVP[e][m][i]); fprintf(o, "\n"); }
+            fclose(o);
+        }
         D3D12_RANGE none{0, 0}; r->Unmap(0, &none);
     }
     Log("REBUILD dump written: %s_*", g_rbDumpPath.c_str());

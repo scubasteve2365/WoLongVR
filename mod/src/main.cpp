@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 51";
+static const char* kVersion = "build 52";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -1552,6 +1552,7 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
                 if (g_camUpdate) g_camUpdate(rec, true, false);
             }
         }
+        if (g_rbMode >= 1) { memcpy(g_rbPrevVP[eye], g_rbCurVP[eye], 64); memcpy(g_rbCurVP[eye], rec + 0x100, 64); }
         if (g_rbMode >= 2) { memcpy(g_rbVP[eye], rec + 0x100, 64); g_rbHaveVP = true; memcpy(g_rbHeldVP[eye], rec + 0x100, 64); g_rbHeldOk[eye] = true; }
         alignas(16) uint8_t clean[0x148]; memcpy(clean, rec + 0x10, sizeof clean);
         int64_t qh = Qpc();
