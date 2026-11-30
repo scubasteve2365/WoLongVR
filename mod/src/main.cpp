@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 43";
+static const char* kVersion = "build 44";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -898,6 +898,7 @@ static bool WriteCallback(uint8_t* device, uint64_t arg) {
     *(uint32_t**)(device + 0x25d0) = w + 6;
     return true;
 }
+#include "rebuild.inc"
 #include "hist.inc"
 // Record side, window thread: callback words, then (HUD panel mode) the clear.
 static bool InsertUiCopy(uint8_t* device, int eye) {
@@ -2089,6 +2090,10 @@ static void Command(const std::string& line) {
     else if (c == "cachediff") g_cacheDiff = 1;
     else if (c == "gsguard") g_gsGuard = (int)a;
     else if (c == "sllog") g_slLog = (int)a;
+    else if (c == "rebuild") { g_rbMode = (int)a; bool have; { std::lock_guard<std::mutex> lk(g_rbMx); have = g_rbTag[0].res && g_rbTag[1].res; } if (a && !have && g_slState) *g_slState = 0; Log("LAB rebuild mode %d%s", (int)a, a && !have ? " (DLSS setup run again to see its tags)" : ""); }
+    else if (c == "rbdump") { char b[300] = {}; sscanf_s(line.c_str(), "%*s %299s", b, (unsigned)sizeof b); g_rbDumpPath = b; g_rbDumpLeft = 3; }
+    else if (c == "retag0") { if (g_slState) *g_slState = 0; Log("LAB DLSS state back to 0 (setup)"); }
+    else if (c == "retag") { if (g_slState) *g_slState = 1; Log("LAB DLSS state back to 1: the game tags its resources again"); }
     else if (c == "alteye") { g_altEye = (int)a; g_altHave[0] = g_altHave[1] = false; Log("LAB alternate eye %s", a ? "on" : "off"); }
     else if (c == "dlsslive") { *(int*)(g_base + 0x4141fa8) = (int)a; if (uint8_t* ap = App()) ap[0x928] = 1; Log("LAB dlss mode option -> %d, re-apply asked", (int)a); }
     else if (c == "freezepulse") g_freezePulse = 1;

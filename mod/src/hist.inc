@@ -62,6 +62,7 @@ static int __cdecl H_slEval(uint32_t feature, const void* frame, const void** in
     }
     int n = EyeViewport();
     c_slEval[n]++;
+    if (feature == 0) RbCopyAtDlss(n, cmd);
     if (!n || !inputs || count == 0 || count > 8) return o_slEval(feature, frame, inputs, count, cmd);
     const void* in[8]; alignas(8) uint8_t c[0x28];
     for (uint32_t i = 0; i < count; i++) {
@@ -74,6 +75,7 @@ static int __cdecl H_slEval(uint32_t feature, const void* frame, const void** in
 static int __cdecl H_slTag(const void* vp, const void* tags, uint32_t n, void* cmd) {
     c_slTag++;
     if (g_slLog > 0 && tags) for (uint32_t i = 0; i < n && i < 16; i++) LogTag("SLTAG", EyeViewport(), ((const SlTag*)tags)[i]);
+    if (tags) for (uint32_t i = 0; i < n && i < 16; i++) { const SlTag& t = ((const SlTag*)tags)[i]; if (t.resource) RbNoteTag(t.bufferType, (ID3D12Resource*)t.resource->native, t.resource->state); }
     int r = o_slTag(vp, tags, n, cmd);
     alignas(8) uint8_t c[0x28];
     for (uint32_t e = 1; e <= 2; e++) { VpCopy(vp, c, e); o_slTag(c, tags, n, cmd); }
@@ -151,4 +153,6 @@ static void HistLog() {
         (unsigned long long)c_slEval[0].exchange(0), (unsigned long long)c_slEval[1].exchange(0), (unsigned long long)c_slEval[2].exchange(0),
         (unsigned long long)c_slTag.exchange(0), (unsigned long long)c_slOpt.exchange(0), (unsigned long long)c_slFree.exchange(0),
         (unsigned long long)c_eyeMarks.exchange(0), g_jitterIdx, g_drawCount);
+    RbDumpWrite();
+    if (g_rbMode) Log("REBUILD mode %d | per-eye copies %llu, without tags %llu | tags seen: depth %p motion %p", g_rbMode.load(), (unsigned long long)c_rbCopies.exchange(0), (unsigned long long)c_rbNoTag.exchange(0), (void*)g_rbTag[0].res, (void*)g_rbTag[1].res);
 }
