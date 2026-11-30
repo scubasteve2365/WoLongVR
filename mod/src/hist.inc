@@ -63,6 +63,7 @@ static int __cdecl H_slEval(uint32_t feature, const void* frame, const void** in
     int n = EyeViewport();
     c_slEval[n]++;
     if (feature == 0) RbCopyAtDlss(n, cmd);
+    if (feature == 0) RbMvFixAtDlss(n, cmd);
     if (!n || !inputs || count == 0 || count > 8) return o_slEval(feature, frame, inputs, count, cmd);
     const void* in[8]; alignas(8) uint8_t c[0x28];
     for (uint32_t i = 0; i < count; i++) {
@@ -155,6 +156,6 @@ static void HistLog() {
         (unsigned long long)c_eyeMarks.exchange(0), g_jitterIdx, g_drawCount);
     RbDumpWrite();
     RbScoreWrite();
-    if (g_rbMode >= 2) Log("REBUILD rebuilt %llu (own held image first %llu), ring busy %llu", (unsigned long long)c_rbRebuilds.exchange(0), (unsigned long long)c_rbOwn.exchange(0), (unsigned long long)c_rbBusy.exchange(0));
+    if (g_rbMode >= 2) Log("REBUILD rebuilt %llu (own held image first %llu), ring busy %llu, DLSS vectors fixed %llu", (unsigned long long)c_rbRebuilds.exchange(0), (unsigned long long)c_rbOwn.exchange(0), (unsigned long long)c_rbBusy.exchange(0), (unsigned long long)c_rbMvFix.exchange(0));
     if (g_rbMode) Log("REBUILD mode %d | per-eye copies %llu, without tags %llu | tags seen: depth %p motion %p", g_rbMode.load(), (unsigned long long)c_rbCopies.exchange(0), (unsigned long long)c_rbNoTag.exchange(0), (void*)g_rbTag[0].res, (void*)g_rbTag[1].res);
 }
