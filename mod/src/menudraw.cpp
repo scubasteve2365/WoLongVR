@@ -94,7 +94,14 @@ ID3D11ShaderResourceView* DrawMenu(ID3D11Device* dev, ID3D11DeviceContext* ctx, 
     // Panel: dark ink, a thin gold rim, a dark red title band.
     dl->AddRectFilled(ImVec2(0, 0), ImVec2((float)kW, (float)kH), ink, 6.0f);
     dl->AddRect(ImVec2(3, 3), ImVec2((float)kW - 3, (float)kH - 3), Col(0.55f, 0.42f, 0.24f, 0.9f), 6.0f, 0, 3.0f);
-    if (uiart::Ready()) Img(dl, uiart::TitleBand, ImVec2(6, 6), ImVec2(760, 90));
+    if (uiart::Ready()) {
+        // Build 58 (Steve: the title bar's colour looked off): the game's own header band is a warm red-brown, brighter at
+        // the left (about 63, 23, 7 there, 39, 4, 1 at the right end, sampled from its Graphics Settings screen on RigB).
+        // That gradient first, the game's brush band over it, faint, for its grain.
+        dl->AddRectFilledMultiColor(ImVec2(6, 6), ImVec2(760, 90), Col(0.27f, 0.10f, 0.035f, 1.0f), Col(0.15f, 0.02f, 0.005f, 1.0f),
+                                    Col(0.15f, 0.02f, 0.005f, 1.0f), Col(0.27f, 0.10f, 0.035f, 1.0f));
+        Img(dl, uiart::TitleBand, ImVec2(6, 6), ImVec2(760, 90), IM_COL32(255, 190, 150, 90));
+    }
     else dl->AddRectFilledMultiColor(ImVec2(6, 6), ImVec2(700, 86), Col(0.42f, 0.08f, 0.06f, 0.95f), Col(0.42f, 0.08f, 0.06f, 0.0f), Col(0.42f, 0.08f, 0.06f, 0.0f), Col(0.42f, 0.08f, 0.06f, 0.95f));
     Text(dl, g_fTitle, 40, 18, cream, "Wo Long VR");
     ImVec2 vs = g_fSmall->CalcTextSizeA(g_fSmall->LegacySize, FLT_MAX, 0, m.version);
