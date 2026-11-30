@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 45";
+static const char* kVersion = "build 46";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -1824,8 +1824,11 @@ static void SubmitDraw(uint8_t* dev) {
                 if (g_altEye) {
                     bool hudA = g_hudPanel >= 2 && g_hudSaved && (int)(g_drawNo.load() - (uint32_t)g_hudSaved.load()) < 8 && g_hudTex;
                     g_altViews[eyeNow] = vEye; g_altHave[eyeNow] = true;
+                    // Rebuilt Stereo (build 46): the eye not drawn is rebuilt for this tick from the drawn one, at its own camera.
+                    bool rebuilt = g_rbMode >= 2 && RbRun(q, eyeNow, eyeNow ^ 1);
                     if (hudA) wxr::SubmitEye(q, g_hudTex, 2, vEye, true, D3D12_RESOURCE_STATE_COPY_DEST);
                     for (int e = 0; e < 2; e++) {
+                        if (e != eyeNow && rebuilt) { wxr::SubmitEye(q, g_rbOut, e, vEye, e == 0 && !hudA, D3D12_RESOURCE_STATE_COPY_SOURCE); continue; }
                         if (!g_altHave[e] || !g_saveTex[e]) continue;
                         if (e != eyeNow) c_altHeldSent++;
                         wxr::SubmitEye(q, g_saveTex[e], e, g_altViews[e], e == 0 && !hudA, D3D12_RESOURCE_STATE_COPY_DEST);

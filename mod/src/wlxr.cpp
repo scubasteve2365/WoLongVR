@@ -640,11 +640,13 @@ void SubmitEye(ID3D12CommandQueue* queue, ID3D12Resource* image, int eye, const 
     b[0].Transition.StateBefore = (D3D12_RESOURCE_STATES)imageState; b[0].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
     b[1] = b[0]; b[1].Transition.pResource = g_writing->gameTex[eye];
     b[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON; b[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
-    g_list->ResourceBarrier(2, b);
+    bool already = imageState == D3D12_RESOURCE_STATE_COPY_SOURCE;  // build 46: the rebuilt eye waits in COPY_SOURCE; no barrier to itself
+    if (already) b[0] = b[1];
+    g_list->ResourceBarrier(already ? 1 : 2, b);
     g_list->CopyResource(g_writing->gameTex[eye], image);
     std::swap(b[0].Transition.StateBefore, b[0].Transition.StateAfter);
     std::swap(b[1].Transition.StateBefore, b[1].Transition.StateAfter);
-    g_list->ResourceBarrier(2, b);
+    g_list->ResourceBarrier(already ? 1 : 2, b);
     g_list->Close();
     queue->Wait(g_xrFence12, g_writing->releaseValue);  // GPU waits for the XR side to finish reading this slot
     ID3D12CommandList* lists[] = {g_list};
