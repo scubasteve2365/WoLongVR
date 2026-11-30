@@ -92,6 +92,7 @@ static bool DevCullFov(); static void DevSetCullFov(bool on);
 static bool DevShadowFlat(); static void DevSetShadowFlat(bool on);
 static bool DevCastAll(); static void DevSetCastAll(bool on);
 static bool DevCacheFix(); static void DevSetCacheFix(bool on);
+static bool DevRebuilt(); static void DevSetRebuilt(bool on);
 static bool DevShadowNear(); static void DevSetShadowNear(bool on);
 
 namespace menu {
@@ -119,6 +120,7 @@ static void Build() {
             {"Decoupled pitch", Value, "On: tilting the game camera up or down does not tilt your view, the world stays level and you look up and down with your head. Off: the camera's tilt moves your view as in the flat game."},
             {"Close menu", Button, "Closes the mod menu. The menu key or both sticks held also close it."}}},
         {"Performance", {
+            {"Stereo", Value, "Native: both eyes are drawn by the game every frame (best picture, about twice the work of the flat game). Rebuilt Stereo: the game draws one eye per frame, taking turns, and the other eye is rebuilt from the drawn one's depth (close to twice the frame rate; edges and shiny or moving things can be slightly off). Takes effect at once. Saved."},
             {"Resolution", Value, nullptr},
             {"DLSS", Value, "DLSS quality for VR. The value shows the mode running now. This row is applied at every launch; the game's own Graphics Settings (Resolution Scaling, Mode) change it at once while you play. Pick Game's setting to keep whatever you choose in the game. Quality is sharper but slower; Performance and Ultra Performance are faster. Off (test) turns DLSS off (slower): only to compare."},
             {"Picture", Value, "How flat panels (HUD, menus, cards) reach the headset. Auto picks for your headset software: Steady for Virtual Desktop, Panel for SteamVR. Steady draws them into the 3D picture; Panel sends them as a separate sharp layer. Takes effect at once."}}},
@@ -157,6 +159,7 @@ static void ValueText(const std::string& l, char* out, size_t n) {
     else if (l == "Decoupled pitch") sprintf_s(out, n, "%s", g_set.decoupled ? "On" : "Off");
     else if (l == "Picture") { static const char* k[3] = {"Auto", "Steady", "Panel"}; sprintf_s(out, n, "%s", k[g_set.picture]); }
     else if (l == "HUD") sprintf_s(out, n, "%s", g_set.hudMode ? "Follows head" : "Fixed");
+    else if (l == "Stereo") sprintf_s(out, n, "%s", DevRebuilt() ? "Rebuilt Stereo" : "Native");
     else if (l == "Shadow cache fix") sprintf_s(out, n, "%s", DevCacheFix() ? "On" : "Off");
     else if (l == "Shadow sync") sprintf_s(out, n, "%s", DevShadowLock() ? "On" : "Off");
     else if (l == "Shadows fitted to flat view") sprintf_s(out, n, "%s", DevShadowFlat() ? "On" : "Off");
@@ -186,6 +189,7 @@ static void Change(const std::string& l, int dir) {
     else if (l == "HUD") g_set.hudMode = g_set.hudMode ? 0 : 1;
     else if (l == "Shadows fitted to flat view") { DevSetShadowFlat(!DevShadowFlat()); Log("MENU Shadows fitted to flat view -> %s", DevShadowFlat() ? "On" : "Off"); return; }
     else if (l == "Shadow distance") g_set.shadowDist = (g_set.shadowDist + dir + 4) % 4;
+    else if (l == "Stereo") { DevSetRebuilt(!DevRebuilt()); return; }
     else if (l == "Shadow cache fix") { DevSetCacheFix(!DevCacheFix()); Log("MENU Shadow cache fix -> %s", DevCacheFix() ? "On" : "Off"); return; }
     else if (l == "Shadow sync") { DevSetShadowLock(!DevShadowLock()); Log("MENU Shadow sync -> %s", DevShadowLock() ? "On" : "Off"); return; }
     else if (l == "Detail by flat view") { DevSetCullFov(!DevCullFov()); Log("MENU Detail by flat view -> %s", DevCullFov() ? "On" : "Off"); return; }

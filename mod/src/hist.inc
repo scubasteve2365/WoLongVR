@@ -109,7 +109,7 @@ static void HistHookStreamline() {
     // Tags are sent once, in DLSS state 1, maybe before this point: the state goes back to 1 so the next draw tags again,
     // now for all three viewports, then moves on to evaluating as usual.
     int st = g_slState ? *g_slState : -1;
-    if (g_slState && *g_slState >= 2) *g_slState = 1;
+    if (g_slState && *g_slState >= 2) *g_slState = g_rbMode ? 0 : 1;  // Rebuilt Stereo needs the setup step's depth and motion tags
     Log("HIST Streamline calls taken over in the wrapper (game viewport %u, DLSS state %d -> %d): eyes get viewports 1 and 2", vpNow, st, g_slState ? *g_slState : -1);
 }
 
