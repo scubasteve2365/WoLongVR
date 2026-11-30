@@ -73,6 +73,9 @@ static const char kRbHlsl[] =
 "        }\n"
 "        float od = ob ? asfloat(ob) : 0, cd = best ? asfloat(best) : 0;\n"
 "        bool useOwn = ob != 0 ? !(cd > od * nearer) : best == 0;\n"
+"        // own = 2 (build 49): where the own image is clearly nearer than what the drawn eye sees here, the thing it\n"
+"        // held has moved away (a still thing would splat to the same place from both eyes): take the drawn eye.\n"
+"        if (own == 2 && ob != 0 && best != 0 && od > cd * nearer) useOwn = false;\n"
 "        if (useOwn) {\n"
 "            float d2 = ob ? od : 1e-7;\n"
 "            float4 w2 = mul(float4(n, d2, 1), dstInv); w2 /= w2.w;\n"
@@ -184,7 +187,10 @@ static void RbSubmit(ID3D12CommandQueue* q, int a) {
     q->Signal(g_rbFence, ++g_rbFenceVal); g_rbAllocDone[a] = g_rbFenceVal;
 }
 // Rebuild eye `dst` from eye `src`'s saved picture and depth, on the game's queue, after that eye's frame was submitted.
-static bool RbRun(ID3D12CommandQueue* q, int src, int dst) {
+static ID3D12Resource* g_rbOut2 = nullptr;  // lab: a second resolve of the same frame (paired scoring)
+static bool RbRunAs(ID3D12CommandQueue* q, int src, int dst, int mode, bool second);
+static bool RbRun(ID3D12CommandQueue* q, int src, int dst) { return RbRunAs(q, src, dst, g_rbMode.load(), false); }
+static bool RbRunAs(ID3D12CommandQueue* q, int src, int dst, int mode, bool second) {
     if (!g_rbHaveVP || !g_rbValid[src] || !g_saveTex[src] || !g_rbDepth[src]) return false;
     ID3D12Device* dev = nullptr;
     if (FAILED(g_saveTex[src]->GetDevice(__uuidof(ID3D12Device), (void**)&dev))) return false;
@@ -192,12 +198,14 @@ static bool RbRun(ID3D12CommandQueue* q, int src, int dst) {
     D3D12_RESOURCE_DESC cd = g_saveTex[src]->GetDesc();
     if (ok && (!g_rbOut || g_rbOut->GetDesc().Width != cd.Width || g_rbOut->GetDesc().Height != cd.Height || !g_rbMap || g_rbMap->GetDesc().Width != g_rbW)) {
         g_rbOut = RbTexture(dev, (UINT)cd.Width, cd.Height, cd.Format, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        g_rbOut2 = RbTexture(dev, (UINT)cd.Width, cd.Height, cd.Format, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
         g_rbMap = RbTexture(dev, g_rbW, g_rbH, DXGI_FORMAT_R32_UINT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         g_rbOwnMap = RbTexture(dev, g_rbW, g_rbH, DXGI_FORMAT_R32_UINT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         Log("REBUILD output %llux%u format %u, map %ux%u", (unsigned long long)cd.Width, cd.Height, (unsigned)cd.Format, g_rbW, g_rbH);
     }
     dev->Release();
-    if (!ok || !g_rbOut || !g_rbMap || !g_rbOwnMap) return false;
+    ID3D12Resource* out = second ? g_rbOut2 : g_rbOut;
+    if (!ok || !out || !g_rbMap || !g_rbOwnMap) return false;
     RbConst k{};
     if (!RbInv(g_rbVP[src], k.srcInv) || !RbInv(g_rbVP[dst], k.dstInv)) return false;
     int a = RbSlot();
@@ -205,9 +213,9 @@ static bool RbRun(ID3D12CommandQueue* q, int src, int dst) {
     memcpy(k.dstVP, g_rbVP[dst], 64); memcpy(k.srcVP, g_rbVP[src], 64);
     k.ds[0] = g_rbW; k.ds[1] = g_rbH; k.os[0] = (uint32_t)cd.Width; k.os[1] = cd.Height;
     // own held image of the target eye: its saved picture and depth, with the camera they were drawn with
-    bool own = g_rbMode >= 3 && g_rbHeldOk[dst] && g_rbValid[dst] && g_saveTex[dst] && g_rbDepth[dst] && RbInv(g_rbHeldVP[dst], k.heldInv);
+    bool own = mode >= 3 && g_rbHeldOk[dst] && g_rbValid[dst] && g_saveTex[dst] && g_rbDepth[dst] && RbInv(g_rbHeldVP[dst], k.heldInv);
     if (own) memcpy(k.heldVP, g_rbHeldVP[dst], 64);
-    k.own = own ? 1 : 0; k.nearer = g_rbNearer.load();
+    k.own = own ? (mode >= 4 ? 2 : 1) : 0; k.nearer = g_rbNearer.load();
     memcpy(g_rbCbMem + 512 * a, &k, sizeof k);
     D3D12_CPU_DESCRIPTOR_HANDLE h = g_rbHeap->GetCPUDescriptorHandleForHeapStart(); h.ptr += (SIZE_T)g_rbInc * 8 * a;
     D3D12_SHADER_RESOURCE_VIEW_DESC sv{}; sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D; sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; sv.Texture2D.MipLevels = 1;
@@ -217,12 +225,12 @@ static bool RbRun(ID3D12CommandQueue* q, int src, int dst) {
     sv.Format = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS; g_rbDev->CreateShaderResourceView(own ? g_rbDepth[dst] : g_rbDepth[src], &sv, h); h.ptr += g_rbInc;
     D3D12_UNORDERED_ACCESS_VIEW_DESC uv{}; uv.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
     uv.Format = DXGI_FORMAT_R32_UINT; g_rbDev->CreateUnorderedAccessView(g_rbMap, nullptr, &uv, h); h.ptr += g_rbInc;
-    uv.Format = cd.Format; g_rbDev->CreateUnorderedAccessView(g_rbOut, nullptr, &uv, h); h.ptr += g_rbInc;
+    uv.Format = cd.Format; g_rbDev->CreateUnorderedAccessView(out, nullptr, &uv, h); h.ptr += g_rbInc;
     uv.Format = DXGI_FORMAT_R32_UINT; g_rbDev->CreateUnorderedAccessView(g_rbOwnMap, nullptr, &uv, h);
     auto* l = g_rbList;
     RbBarrier(l, g_saveTex[src], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     if (own) RbBarrier(l, g_saveTex[dst], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    RbBarrier(l, g_rbOut, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    RbBarrier(l, out, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     l->SetComputeRootSignature(g_rbRoot); l->SetDescriptorHeaps(1, &g_rbHeap);
     l->SetComputeRootConstantBufferView(0, g_rbCb->GetGPUVirtualAddress() + 512 * a);
     D3D12_GPU_DESCRIPTOR_HANDLE gh = g_rbHeap->GetGPUDescriptorHandleForHeapStart(); gh.ptr += (UINT64)g_rbInc * 8 * a;
@@ -234,7 +242,7 @@ static bool RbRun(ID3D12CommandQueue* q, int src, int dst) {
     if (own) { l->SetPipelineState(g_rbPsoSplatOwn); l->Dispatch((g_rbW + 15) / 16, (g_rbH + 15) / 16, 1); }
     l->ResourceBarrier(2, ub2);
     l->SetPipelineState(g_rbPsoResolve); l->Dispatch(((UINT)cd.Width + 15) / 16, (cd.Height + 15) / 16, 1);
-    RbBarrier(l, g_rbOut, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    RbBarrier(l, out, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
     RbBarrier(l, g_saveTex[src], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
     if (own) RbBarrier(l, g_saveTex[dst], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
     RbSubmit(q, a);
@@ -245,7 +253,8 @@ static bool RbRun(ID3D12CommandQueue* q, int src, int dst) {
 // Lab scoring (`rbscore <path>`): in native stereo, the right eye rebuilt from the left of the same tick, against the real
 // right eye and the unmoved left: raw files with a .txt (width height pitch format).
 static std::string g_rbScorePath; static int g_rbScoreStep = 0; static ULONGLONG g_rbScoreAt = 0;
-static ID3D12Resource* g_rbScoreRead[3] = {};
+static ID3D12Resource* g_rbScoreRead[4] = {};
+static int g_rbPairA = -1, g_rbPairB = -1;  // lab `rbpair <path> <mode A> <mode B>`
 static D3D12_PLACED_SUBRESOURCE_FOOTPRINT g_rbScoreFp;
 static void RbReadback(ID3D12CommandQueue* q, ID3D12Resource* src, uint32_t srcState, int slot) {
     if (!g_rbDev || !src) return;
@@ -269,8 +278,8 @@ static void RbReadback(ID3D12CommandQueue* q, ID3D12Resource* src, uint32_t srcS
 static void RbScoreWrite() {
     if (!g_rbScoreAt || GetTickCount64() < g_rbScoreAt) return;
     g_rbScoreAt = 0;
-    const char* nm[3] = {"_rebuilt", "_real", "_src"};
-    for (int s = 0; s < 3; s++) {
+    const char* nm[4] = {"_rebuilt", "_real", "_src", "_rebuiltB"};
+    for (int s = 0; s < 4; s++) {
         ID3D12Resource* r = g_rbScoreRead[s]; if (!r) continue;
         void* p = nullptr; D3D12_RANGE rg{0, (SIZE_T)r->GetDesc().Width};
         if (FAILED(r->Map(0, &rg, &p))) continue;
@@ -285,8 +294,13 @@ static void RbScoreWrite() {
 static void RbAfterEye(ID3D12CommandQueue* q, int eye) {
     if (g_rbMode < 2 || !q || g_altEye) return;  // native lab: the right eye rebuilt from the left, for scoring
     if (eye == 0) {
-        bool ok = RbRun(q, 0, 1);
-        if (ok && g_rbScoreStep == 1) { RbReadback(q, g_rbOut, D3D12_RESOURCE_STATE_COPY_SOURCE, 0); RbReadback(q, g_saveTex[0], D3D12_RESOURCE_STATE_COPY_DEST, 2); g_rbScoreStep = 2; }
+        bool pair = g_rbScoreStep == 1 && g_rbPairA >= 0;
+        bool ok = pair ? RbRunAs(q, 0, 1, g_rbPairA, false) && RbRunAs(q, 0, 1, g_rbPairB, true) : RbRun(q, 0, 1);
+        if (ok && g_rbScoreStep == 1) {
+            RbReadback(q, g_rbOut, D3D12_RESOURCE_STATE_COPY_SOURCE, 0); RbReadback(q, g_saveTex[0], D3D12_RESOURCE_STATE_COPY_DEST, 2);
+            if (pair) RbReadback(q, g_rbOut2, D3D12_RESOURCE_STATE_COPY_SOURCE, 3);
+            g_rbScoreStep = 2;
+        }
     } else if (eye == 1 && g_rbScoreStep == 2) {
         RbReadback(q, g_saveTex[1], D3D12_RESOURCE_STATE_COPY_DEST, 1);
         g_rbScoreStep = 0; g_rbScoreAt = GetTickCount64() + 1500;
