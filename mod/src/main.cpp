@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 58";
+static const char* kVersion = "build 59";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -1348,7 +1348,8 @@ static uint64_t __fastcall H_freezeDraw(void* a, void* b, void* c, void* d, void
     if (g_cacheLog > 0 || g_cacheLog == -1) Log("FREEZE eye %d cascade %d items %u", g_drawEye, (int)(intptr_t)f, (uint32_t)r);
     return r;
 }
-static std::atomic<uint64_t> c_aimCalls{0}; static std::atomic<int> g_aimLog{0};  // build 58: aim mode seen at all, lab `aimlog N`
+static std::atomic<uint64_t> c_aimCalls{0}; static std::atomic<int> g_aimLog{0};
+static std::atomic<int> g_aimPitchAbs{1}; static std::atomic<uint64_t> c_aimPitchSet{0};  // lab `aimpitchabs`  // build 58: aim mode seen at all, lab `aimlog N`
 static Gen6Fn o_aimInput;
 static uint64_t __fastcall H_aimInput(void* mode, void* b, void* c, void* d, void* e, void* f) {
     static float lastYaw = 0, lastPitch = 0, comp = 0;
@@ -1364,7 +1365,13 @@ static uint64_t __fastcall H_aimInput(void* mode, void* b, void* c, void* d, voi
             float dy = yaw - lastYaw, dp = pitch - lastPitch;
             if (dy > 3.14159f) dy -= 6.28318f; if (dy < -3.14159f) dy += 6.28318f;
             *(float*)((uint8_t*)mode + 0x168) += g_aimYawSign * dy;
-            *(float*)((uint8_t*)mode + 0x16c) += g_aimPitchSign * dp;
+            // Build 59: with Decoupled pitch the view shows the head's own pitch, not the game camera's. The game sets its aim
+            // pitch when the aim starts (about -8 degrees on RigB), so the arrow went that much below the reticle (Steve:
+            // arrows go where the character points). Once the game's entry blend is over, the aim pitch is the head's.
+            uint8_t* m = (uint8_t*)mode;
+            bool blending = m[0x1a0] && *(int*)(m + 0x1a4) > 0;
+            if (g_decoupled && g_aimPitchAbs && !blending) { *(float*)(m + 0x16c) = g_aimPitchSign * pitch; c_aimPitchSet++; }
+            else *(float*)(m + 0x16c) += g_aimPitchSign * dp;
             comp += dy;
         }
         lastYaw = yaw; lastPitch = pitch;
@@ -1966,7 +1973,7 @@ static void __fastcall StatsMaybe() {
         (unsigned long long)c_uiCallbacks.exchange(0), (unsigned long long)c_uiCallbackFail.exchange(0));
     { uint64_t n = c_lagN.exchange(0), sum = c_lagSum.exchange(0), mx = c_lagMax.exchange(0);
       HistLog();
-      Log("HEADAIM %s | aim ticks %llu (aim mode ticks %llu) | view turned back %.1f deg", g_headAimOn ? "on (HUD Follows head)" : "off", (unsigned long long)c_aimTicks.exchange(0), (unsigned long long)c_aimCalls.exchange(0), g_aimComp.load() * 57.2958f);
+      Log("HEADAIM %s | aim ticks %llu (aim mode ticks %llu, pitch set to the head's %llu) | view turned back %.1f deg", g_headAimOn ? "on (HUD Follows head)" : "off", (unsigned long long)c_aimTicks.exchange(0), (unsigned long long)c_aimCalls.exchange(0), (unsigned long long)c_aimPitchSet.exchange(0), g_aimComp.load() * 57.2958f);
       {   // Build 24: CPU busy of the game's window and command threads (per 5 s) and GPU busy per draw with idle gaps
           // removed, to find what holds a pair when fpsVR (which only sees the mod's own XR device) shows headroom.
           static uint64_t lastWin = 0, lastCmd = 0; static ULONGLONG lastT = 0;
@@ -2123,6 +2130,7 @@ static void Command(const std::string& line) {
     else if (c == "rblum") g_rbLumThr = a;
     else if (c == "rbobj") g_rbObjScale = a;
     else if (c == "aimlog") g_aimLog = (int)a;
+    else if (c == "aimpitchabs") g_aimPitchAbs = (int)a;
     else if (c == "rbmvfix") g_rbMvFixOn = (int)a;
     else if (c == "rbpair") { char b[300] = {}; int ma = 3, mb = 4; sscanf_s(line.c_str(), "%*s %299s %d %d", b, (unsigned)sizeof b, &ma, &mb); g_rbScorePath = b; g_rbPairA = ma; g_rbPairB = mb; g_rbScoreStep = 1; }
     else if (c == "rbscore1") g_rbPairA = -1;
