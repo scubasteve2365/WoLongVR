@@ -153,6 +153,15 @@ static const char kRbHlsl[] =
 "    float4 w = mul(float4(n, dd, 1), dstInv); w /= w.w;\n"
 "    float4 c = mul(w, srcVP);\n"
 "    float2 s = float2(c.x / c.w * 0.5 + 0.5, -c.y / c.w * 0.5 + 0.5);\n"
+"    // Build 64: outside the drawn eye's picture (the outer edge of each eye's view) its edge texels were smeared in\n"
+"    // (Steve's snapshot: streaks down the left edge of the left eye). Take the eye's own last picture there instead.\n"
+"    if (own && (s.x < 0 || s.x > 1 || s.y < 0 || s.y > 1)) {\n"
+"        float4 w4 = mul(float4(n, dd, 1), dstInv); w4 /= w4.w;\n"
+"        float4 c4 = mul(w4, heldVP);\n"
+"        float2 s4 = float2(c4.x / c4.w * 0.5 + 0.5, -c4.y / c4.w * 0.5 + 0.5);\n"
+"        outColor[id] = heldColor.SampleLevel(lin, s4, 0);\n"
+"        return;\n"
+"    }\n"
 "    outColor[id] = srcColor.SampleLevel(lin, s, 0);\n"
 "}\n";
 // Guide step 10 (build 57): in Rebuilt Stereo each eye's DLSS history is two ticks old. The camera part of the game's
@@ -182,7 +191,7 @@ static const char kRbMvHlsl[] =
 "    float4 c = mul(w, prevVP);\n"
 "    float2 pc = float2(c.x / c.w * 0.5 + 0.5, -c.y / c.w * 0.5 + 0.5);\n"
 "    float2 cam = 2 * (uv - pc);\n"
-"    mvOut[id] = cam + (g - cam) * objScale;\n"
+"    mvOut[id] = own == 2 ? cam : own == 3 ? g * objScale : cam + (g - cam) * objScale;\n"
 "}\n";
 static std::atomic<float> g_rbObjScale{2.0f};  // lab `rbobj` (1 = the game's vectors unchanged)
 static std::atomic<int> g_rbMvFixOn{1};       // lab `rbmvfix`
@@ -441,6 +450,7 @@ static void RbMvFixAtDlss(int vp, void* cmd) {
     *(float*)((uint8_t*)&k + offsetof(RbConst, nearer)) = g_rbObjScale.load();  // objScale sits where "nearer" is
     memcpy(k.srcPrev, g_rbPrevVP[eye], 64);  // prevVP sits where srcPrev is
     memcpy(k.srcJit, g_rbJitDepth[eye], 8); k.jitSign = g_rbJitSign.load();
+    k.own = (uint32_t)g_rbMvFixOn.load();  // 1 object part doubled, 2 camera motion only, 3 the game's vectors scaled by objScale
     (void)f;
     memcpy(g_rbCbMem + 768 * a, &k, sizeof k);
     D3D12_CPU_DESCRIPTOR_HANDLE h = g_rbHeap->GetCPUDescriptorHandleForHeapStart(); h.ptr += (SIZE_T)g_rbInc * 12 * a;

@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 63";
+static const char* kVersion = "build 64";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -905,6 +905,9 @@ static bool WriteCallback(uint8_t* device, uint64_t arg) {
 #include "hist.inc"
 // Menu row Performance > Stereo (build 47): Native (both eyes drawn every tick) or Rebuilt Stereo (one eye drawn per tick
 // in turn, the other rebuilt from its depth). Saved (ini StereoMode), default Native.
+// Test row "Rebuilt motion" (build 64): 0 the game's vectors, 1 object part doubled, 2 camera motion only, 3 the game's x2.
+static int DevRbMotion() { return g_rbMvFixOn.load(); }
+static void DevSetRbMotion(int v) { g_rbMvFixOn = v; g_rbObjScale = 2.0f; }
 static bool DevRebuilt() { return g_altEye && g_rbMode >= 2; }
 static void DevSetRebuilt(bool on) {
     bool have; { std::lock_guard<std::mutex> lk(g_rbMx); have = g_rbTag[0].res && g_rbTag[1].res; }

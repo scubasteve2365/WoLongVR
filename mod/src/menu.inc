@@ -93,6 +93,7 @@ static bool DevShadowFlat(); static void DevSetShadowFlat(bool on);
 static bool DevCastAll(); static void DevSetCastAll(bool on);
 static bool DevCacheFix(); static void DevSetCacheFix(bool on);
 static bool DevRebuilt(); static void DevSetRebuilt(bool on);
+static int DevRbMotion(); static void DevSetRbMotion(int v);
 static bool DevShadowNear(); static void DevSetShadowNear(bool on);
 
 namespace menu {
@@ -130,6 +131,8 @@ static void Build() {
             {"HUD left / right", Value, "Moves the HUD panel left or right, in metres."},
             {"HUD up / down", Value, "Moves the HUD panel up or down from eye height, in metres."},
             {"HUD distance", Value, "How far the HUD panel stands in front of you, in metres."}}},
+        {"Test", {
+            {"Rebuilt motion", Value, "Test for the jitter in Rebuilt Stereo (only does something there). How DLSS is told things moved, since each eye's DLSS now runs every other frame. Game's: the game's own vectors. Fix: things that move by themselves doubled. Camera only: camera motion worked out by the mod, the game's vectors ignored. Doubled: the game's vectors times two. Takes effect at once. Not saved."}}},
         {"Mod Menu", {
             {"Menu size", Value, "Size of this menu. It has its own place, separate from the HUD."},
             {"Menu left / right", Value, "Moves this menu left or right, in metres."},
@@ -160,6 +163,7 @@ static void ValueText(const std::string& l, char* out, size_t n) {
     else if (l == "Picture") { static const char* k[3] = {"Auto", "Steady", "Panel"}; sprintf_s(out, n, "%s", k[g_set.picture]); }
     else if (l == "HUD") sprintf_s(out, n, "%s", g_set.hudMode ? "Follows head" : "Fixed");
     else if (l == "Stereo") sprintf_s(out, n, "%s", DevRebuilt() ? "Rebuilt Stereo" : "Native");
+    else if (l == "Rebuilt motion") { static const char* k[4] = {"Game's", "Fix", "Camera only", "Doubled"}; sprintf_s(out, n, "%s", k[DevRbMotion() & 3]); }
     else if (l == "Shadow cache fix") sprintf_s(out, n, "%s", DevCacheFix() ? "On" : "Off");
     else if (l == "Shadow sync") sprintf_s(out, n, "%s", DevShadowLock() ? "On" : "Off");
     else if (l == "Shadows fitted to flat view") sprintf_s(out, n, "%s", DevShadowFlat() ? "On" : "Off");
@@ -190,6 +194,7 @@ static void Change(const std::string& l, int dir) {
     else if (l == "Shadows fitted to flat view") { DevSetShadowFlat(!DevShadowFlat()); Log("MENU Shadows fitted to flat view -> %s", DevShadowFlat() ? "On" : "Off"); return; }
     else if (l == "Shadow distance") g_set.shadowDist = (g_set.shadowDist + dir + 4) % 4;
     else if (l == "Stereo") { DevSetRebuilt(!DevRebuilt()); return; }
+    else if (l == "Rebuilt motion") { DevSetRbMotion((DevRbMotion() + dir + 4) % 4); Log("MENU Rebuilt motion -> %d", DevRbMotion()); return; }
     else if (l == "Shadow cache fix") { DevSetCacheFix(!DevCacheFix()); Log("MENU Shadow cache fix -> %s", DevCacheFix() ? "On" : "Off"); return; }
     else if (l == "Shadow sync") { DevSetShadowLock(!DevShadowLock()); Log("MENU Shadow sync -> %s", DevShadowLock() ? "On" : "Off"); return; }
     else if (l == "Detail by flat view") { DevSetCullFov(!DevCullFov()); Log("MENU Detail by flat view -> %s", DevCullFov() ? "On" : "Off"); return; }
