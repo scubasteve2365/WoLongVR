@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 62";
+static const char* kVersion = "build 63";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -522,6 +522,7 @@ static std::atomic<int> g_gsGuard{1};  // build 37, lab `gsguard`
 // Build 39 (RESTEREO_PLAN step 1, lab): plain alternate eye, one draw per tick, eyes in turn. g_drawOrder: 0 the tick's
 // first draw, 1 its second (native stereo's right eye); per-draw fixes key on it, not on left or right.
 static std::atomic<int> g_altEye{0};
+static std::atomic<int> g_rbOtherCam{1};  // lab `rbothercam`
 static int g_drawOrder = -1, g_altNext = 0;
 static wxr::Views g_altViews[2]; static bool g_altHave[2] = {false, false};
 static std::atomic<uint64_t> c_altDraws{0}, c_altHeldSent{0};
@@ -1549,7 +1550,7 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
         if (altEye >= 0 && eye != altEye) continue;
         g_drawOrder = altEye >= 0 ? 0 : eye;
         if (altEye >= 0) c_altDraws++;
-        if (g_rbMode >= 2 && g_drawOrder == 0) {  // rebuilt stereo step 3: the other eye's camera for this tick too
+        if (g_rbMode >= 2 && g_drawOrder == 0 && g_rbOtherCam) {  // rebuilt stereo step 3: the other eye's camera for this tick too
             int other = eye ^ 1;
             memcpy(rec, save, sizeof save);
             if (g_fromGame) memcpy(rec + 0x10, gameCam, sizeof gameCam);
@@ -2139,6 +2140,8 @@ static void Command(const std::string& line) {
     else if (c == "rbobj") g_rbObjScale = a;
     else if (c == "aimlog") g_aimLog = (int)a;
     else if (c == "rbjit") g_rbJitSign = a;
+    else if (c == "rbothercam") g_rbOtherCam = (int)a;
+    else if (c == "slconst") g_slConstLog = (int)a;
     else if (c == "jitlog") Log("JIT left %.3f %.3f right %.3f %.3f (depth copies: left %.3f %.3f right %.3f %.3f)", g_rbJitNow[0][0], g_rbJitNow[0][1], g_rbJitNow[1][0], g_rbJitNow[1][1], g_rbJitDepth[0][0], g_rbJitDepth[0][1], g_rbJitDepth[1][0], g_rbJitDepth[1][1]);
     else if (c == "aimpitchabs") g_aimPitchAbs = (int)a;
     else if (c == "rbmvfix") g_rbMvFixOn = (int)a;

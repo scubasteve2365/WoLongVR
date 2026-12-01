@@ -26,6 +26,7 @@ static void VpCopy(const void* vp, uint8_t* out, uint32_t n) { memcpy(out, vp, 0
 static int EyeViewport() { int e = g_cmdEye.load(); return ((g_hist & 1) && (e == 0 || e == 1)) ? e + 1 : 0; }
 static bool g_resetPending[3];
 
+static std::atomic<int> g_slConstLog{0};
 static int __cdecl H_slConst(const void* values, const void* frame, const void* vp) {
     int n = EyeViewport();
     c_slConst[n]++;
@@ -34,6 +35,12 @@ static int __cdecl H_slConst(const void* values, const void* frame, const void* 
     if (blk[0x1bf]) { g_resetPending[n == 1 ? 2 : 1] = true; g_resetPending[n] = false; }
     else if (g_resetPending[n]) { blk[0x1bf] = 1; g_resetPending[n] = false; }
     { const float* j = (const float*)(blk + 32 + 5 * 64); g_rbJitNow[n - 1][0] = j[0]; g_rbJitNow[n - 1][1] = j[1]; }  // after five 4x4 matrices
+    if (g_slConstLog > 0) {  // lab `slconst N`: the DLSS constants of the next N eye calls (build 63)
+        g_slConstLog--;
+        const float* f = (const float*)(blk + 32);
+        Log("SLCONST vp %d jitter %.3f %.3f mvscale %.4f %.4f | flags depthInv %u camMotionIncl %u mv3D %u reset %u | clipToPrevClip row0 %.4f %.4f %.4f %.4f row3 %.4f %.4f %.4f %.4f",
+            n, f[80], f[81], f[82], f[83], blk[0x1bc], blk[0x1bd], blk[0x1be], blk[0x1bf], f[48], f[49], f[50], f[51], f[60], f[61], f[62], f[63]);
+    }
     alignas(8) uint8_t c[0x28]; VpCopy(vp, c, (uint32_t)n);
     return o_slConst(values, frame, c);
 }
