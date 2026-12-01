@@ -16,7 +16,8 @@ struct Settings {
     int decoupled = 1;                // decoupled pitch, Steve 2026-11-26: default On (live)
     int hudAim = 1;                   // Fixed HUD tilts with the camera's aim when Decoupled pitch is on (reticle on the aim line)
     int navVolume = 40;               // navigation sound, 0 = Off (Phase 2)
-    int shadowDist = 0;               // 0 game's setting, 1 Low, 2 Normal, 3 High (graphics_option.json, next launch)
+    int shadowDist = 0;
+    int rbEdgeMargin = 1;             // Rebuilt Stereo edge margin: 0 Off, 1 Small 2 %, 2 Medium 4 % (next launch)               // 0 game's setting, 1 Low, 2 Normal, 3 High (graphics_option.json, next launch)
     int dlss = 2;                     // 0 the game's own, 1 Quality, 2 Balanced, 3 Performance, 4 Ultra Performance (next launch)
 };
 static const char* kDlssNames[6] = {"Game's setting", "Quality", "Balanced", "Performance", "Ultra Performance", "Off (test)"};
@@ -54,9 +55,11 @@ static void SaveSettings() {
     SaveF(L"MenuSize", g_set.menuSize); SaveF(L"MenuAcross", g_set.menuAcross); SaveF(L"MenuHeight", g_set.menuHeight); SaveF(L"MenuDistance", g_set.menuDistance);
 }
 static int g_eyeNowW = 0, g_eyeNowH = 0;  // eye image size running now
+static bool DevRebuilt();
 static void NextEyeSize(int* w, int* h) {
-    *w = ((int)(wxr::RecommendedWidth() * g_set.resolution) + 1) & ~1;
-    *h = ((int)(wxr::RecommendedHeight() * g_set.resolution) + 1) & ~1;  // square default; Eye169=1 in the ini makes it 16:9
+    float sc = g_set.resolution * (1.f + (DevRebuilt() ? g_set.rbEdgeMargin * 0.02f : 0.f));
+    *w = ((int)(wxr::RecommendedWidth() * sc) + 1) & ~1;
+    *h = ((int)(wxr::RecommendedHeight() * sc) + 1) & ~1;  // square default; Eye169=1 in the ini makes it 16:9
 }
 
 // Navigation sound (Phase 2): short soft tones made here (no game audio), a low wooden tap and a higher bell for
@@ -122,6 +125,7 @@ static void Build() {
             {"Close menu", Button, "Closes the mod menu. The menu key or both sticks held also close it."}}},
         {"Performance", {
             {"Stereo", Value, "Native: both eyes are drawn by the game every frame (best picture, about twice the work of the flat game). Rebuilt Stereo: the game draws one eye per frame, taking turns, and the other eye is rebuilt from the drawn one's depth (close to twice the frame rate; edges and shiny or moving things can be slightly off). Takes effect at once. Saved."},
+            {"Rebuilt edge margin", Value, "Rebuilt Stereo only: each eye is drawn this much wider than your lens, with as many more pixels (sharpness stays the same, a little slower), so the rebuilt eye has picture past the edge when your head moves. Off, Small (2 %), Medium (4 %). From the next launch. Saved."},
             {"Resolution", Value, nullptr},
             {"DLSS", Value, "DLSS quality for VR. The value shows the mode running now. This row is applied at every launch; the game's own Graphics Settings (Resolution Scaling, Mode) change it at once while you play. Pick Game's setting to keep whatever you choose in the game. Quality is sharper but slower; Performance and Ultra Performance are faster. Off (test) turns DLSS off (slower): only to compare."},
             {"Picture", Value, "How flat panels (HUD, menus, cards) reach the headset. Auto picks for your headset software: Steady for Virtual Desktop, Panel for SteamVR. Steady draws them into the 3D picture; Panel sends them as a separate sharp layer. Takes effect at once."}}},
@@ -163,6 +167,7 @@ static void ValueText(const std::string& l, char* out, size_t n) {
     else if (l == "Picture") { static const char* k[3] = {"Auto", "Steady", "Panel"}; sprintf_s(out, n, "%s", k[g_set.picture]); }
     else if (l == "HUD") sprintf_s(out, n, "%s", g_set.hudMode ? "Follows head" : "Fixed");
     else if (l == "Stereo") sprintf_s(out, n, "%s", DevRebuilt() ? "Rebuilt Stereo" : "Native");
+    else if (l == "Rebuilt edge margin") { static const char* k[3] = {"Off", "Small", "Medium"}; sprintf_s(out, n, "%s (next launch)", k[g_set.rbEdgeMargin]); }
     else if (l == "Rebuilt motion") { static const char* k[4] = {"Game's", "Fix", "Camera only", "Doubled"}; sprintf_s(out, n, "%s", k[DevRbMotion() & 3]); }
     else if (l == "Shadow cache fix") sprintf_s(out, n, "%s", DevCacheFix() ? "On" : "Off");
     else if (l == "Shadow sync") sprintf_s(out, n, "%s", DevShadowLock() ? "On" : "Off");
@@ -194,6 +199,7 @@ static void Change(const std::string& l, int dir) {
     else if (l == "Shadows fitted to flat view") { DevSetShadowFlat(!DevShadowFlat()); Log("MENU Shadows fitted to flat view -> %s", DevShadowFlat() ? "On" : "Off"); return; }
     else if (l == "Shadow distance") g_set.shadowDist = (g_set.shadowDist + dir + 4) % 4;
     else if (l == "Stereo") { DevSetRebuilt(!DevRebuilt()); return; }
+    else if (l == "Rebuilt edge margin") { g_set.rbEdgeMargin = (g_set.rbEdgeMargin + dir + 3) % 3; wchar_t b[8]; swprintf_s(b, L"%d", g_set.rbEdgeMargin); WritePrivateProfileStringW(L"Settings", L"RbEdgeMargin", b, (g_dir + L"\\WoLongVR.ini").c_str()); Log("MENU Rebuilt edge margin -> %d", g_set.rbEdgeMargin); return; }
     else if (l == "Rebuilt motion") { DevSetRbMotion((DevRbMotion() + dir + 4) % 4); Log("MENU Rebuilt motion -> %d", DevRbMotion()); return; }
     else if (l == "Shadow cache fix") { DevSetCacheFix(!DevCacheFix()); Log("MENU Shadow cache fix -> %s", DevCacheFix() ? "On" : "Off"); return; }
     else if (l == "Shadow sync") { DevSetShadowLock(!DevShadowLock()); Log("MENU Shadow sync -> %s", DevShadowLock() ? "On" : "Off"); return; }

@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 65";
+static const char* kVersion = "build 66";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -337,6 +337,11 @@ static ID3D12CommandQueue* GameQueue() { return g_presentDev ? *(ID3D12CommandQu
 static uint8_t* g_resTable = nullptr;   // exe+2f6f7a0
 static uint8_t* g_resIdRender = nullptr; // exe+4141ecc; output id is the next byte
 static int g_eyeTargetW = 0, g_eyeTargetH = 0;
+// Build 66 (Steve: no sharpness cost for the edges): Rebuilt Stereo edge margin as Enshrouded did it, the eye drawn wider
+// AND with that many more pixels, so sharpness stays. Chosen at launch (the eye size is set then): ini [Settings]
+// RbEdgeMargin 0 Off, 1 Small 2 %, 2 Medium 4 %, used when the game starts in Rebuilt Stereo.
+static float g_rbMarginLaunch = 0.f;
+static float EyeScale();
 static bool g_eyeSizeAsked = false;
 static int g_eyeSizeMode = 1;           // ini EyeSize: 1 on, 0 the game's own size
 static int g_eyeSizeWindowId = 0;
@@ -523,7 +528,7 @@ static std::atomic<int> g_gsGuard{1};  // build 37, lab `gsguard`
 // first draw, 1 its second (native stereo's right eye); per-draw fixes key on it, not on left or right.
 static std::atomic<int> g_altEye{0};
 static std::atomic<int> g_rbOtherCam{1};
-static std::atomic<float> g_rbMargin{0.08f};  // Rebuilt Stereo edge margin (tangent scale - 1); lab `rbmargin`  // lab `rbothercam`
+static std::atomic<float> g_rbMargin{0.0f};  // Rebuilt Stereo edge margin (tangent scale - 1); lab `rbmargin`  // lab `rbothercam`
 static int g_drawOrder = -1, g_altNext = 0;
 static wxr::Views g_altViews[2]; static bool g_altHave[2] = {false, false};
 static std::atomic<uint64_t> c_altDraws{0}, c_altHeldSent{0};
@@ -557,6 +562,14 @@ static uint64_t __fastcall H_idSetter(uint64_t flag) {
         int rw = wxr::RecommendedWidth(), rh = wxr::RecommendedHeight();
         if (rw > 0) {
             float res = IniF(L"Resolution", 1.0f);
+            {   // build 66: Rebuilt Stereo edge margin, with as many more pixels (read here too: this runs at the game's start)
+                std::wstring ini = g_dir + L"\\WoLongVR.ini";
+                if (GetPrivateProfileIntW(L"Settings", L"StereoMode", 0, ini.c_str())) {
+                    int em = GetPrivateProfileIntW(L"Settings", L"RbEdgeMargin", 1, ini.c_str());
+                    if (em < 0 || em > 2) em = 1;
+                    g_rbMarginLaunch = em * 0.02f; res *= 1.f + g_rbMarginLaunch;
+                }
+            }
             int w = (((int)(rw * res)) + 1) & ~1, h = g_eye169 ? (((w * 9 / 16) + 1) & ~1) : ((((int)(rh * res)) + 1) & ~1);
             if (w > 8192) w = 8192; if (h > 8192) h = 8192;
             if (w != g_startW || h != g_startH) Log("RENDERSIZE headset asks %dx%d now (Resolution %d%%): eyes %dx%d this launch (last run %dx%d), waited %llu ms", rw, rh, (int)lroundf(res * 100), w, h, g_startW, g_startH, (unsigned long long)(GetTickCount64() - t0));
@@ -586,10 +599,10 @@ static void ApplyEyeSize(uint8_t* app) {
     if (!g_eyeTargetW) {
         int rw = wxr::RecommendedWidth(), rh = wxr::RecommendedHeight();
         if (rw <= 0) return;
-        g_eyeTargetW = (((int)(rw * g_set.resolution)) + 1) & ~1;
+        g_eyeTargetW = (((int)(rw * EyeScale())) + 1) & ~1;
         // 16:9 eye pictures (Steve, 2026-11-20): the game's UI only lays out at 16:9 and wider, so each eye is rendered
         // 16:9 at the headset's width and stretched over the eye's view by the projection layer (fewer rows than asked).
-        g_eyeTargetH = g_eye169 ? (((g_eyeTargetW * 9 / 16) + 1) & ~1) : ((((int)(rh * g_set.resolution)) + 1) & ~1);
+        g_eyeTargetH = g_eye169 ? (((g_eyeTargetW * 9 / 16) + 1) & ~1) : ((((int)(rh * EyeScale())) + 1) & ~1);
         if (g_eyeTargetW > 8192) g_eyeTargetW = 8192;
         if (g_eyeTargetH > 8192) g_eyeTargetH = 8192;
         { wchar_t b[32]; std::wstring ini = g_dir + L"\\WoLongVR.ini";
@@ -909,6 +922,7 @@ static bool WriteCallback(uint8_t* device, uint64_t arg) {
 // Test row "Rebuilt motion" (build 64): 0 the game's vectors, 1 object part doubled, 2 camera motion only, 3 the game's x2.
 static int DevRbMotion() { return g_rbMvFixOn.load(); }
 static void DevSetRbMotion(int v) { g_rbMvFixOn = v; g_rbObjScale = 2.0f; }
+static float EyeScale() { return g_set.resolution * (1.f + g_rbMarginLaunch); }
 static bool DevRebuilt() { return g_altEye && g_rbMode >= 2; }
 static void DevSetRebuilt(bool on) {
     bool have; { std::lock_guard<std::mutex> lk(g_rbMx); have = g_rbTag[0].res && g_rbTag[1].res; }
@@ -2405,6 +2419,10 @@ static void InitThread() {
     g_castAll = 0;  // build 32: test switch retired (lab `castall` only)
     g_cacheFix = 3;  // build 36: baked in (Test tab removed); lab `cachefix`
     if (GetPrivateProfileIntW(L"Settings", L"StereoMode", 0, (g_dir + L"\\WoLongVR.ini").c_str())) { g_rbMode = 6; g_altEye = 1; Log("STEREO Rebuilt Stereo (from the ini)"); }
+    { int em = GetPrivateProfileIntW(L"Settings", L"RbEdgeMargin", 1, (g_dir + L"\\WoLongVR.ini").c_str());
+      g_set.rbEdgeMargin = em < 0 || em > 2 ? 1 : em;
+      if (g_altEye) { g_rbMarginLaunch = g_set.rbEdgeMargin * 0.02f; g_rbMargin = g_rbMarginLaunch; }
+      Log("STEREO edge margin %d%% this launch (setting %d)", (int)lroundf(g_rbMarginLaunch * 100), g_set.rbEdgeMargin); }
     g_shadowFlat = 1;  // build 36: baked in; lab `shadowflat`
     g_shadowNear = 0;  // build 32: retired (it feeds the shadow cache's still-inside test); lab `shadownear` only
     g_nearExtra = (float)GetPrivateProfileIntW(L"Settings", L"ShadowNearExtra", 500, (g_dir + L"\\WoLongVR.ini").c_str());
