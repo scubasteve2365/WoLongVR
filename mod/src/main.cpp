@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 61";
+static const char* kVersion = "build 62";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -200,6 +200,7 @@ static std::atomic<int> g_fromGame{1};       // ini EyeFromGame (lab `fromgame`)
 static std::atomic<float> g_cullWide{1.05f};  // lab `cullwide`: culling lens over both eyes, times this
 static std::atomic<int> g_eyeTest{0};  // lab `eyetest`: 1 eyes use the record camera, 2 record lens
 static std::atomic<float> g_fakePitch{0.f};  // lab: head tilted up by this many degrees (negative: looking down)
+static std::atomic<float> g_swayAmp{0.f}, g_swayHz{0.5f};  // lab `headsway`
 static std::atomic<float> g_fakeYaw{0.f};    // lab: head turned by this many degrees (camera only)
 static std::atomic<bool> g_eyeDump{false}, g_effDump{false};
 // game[]: the game's own eye, target and up (record +0x10..+0x3c) before the culling camera was put in. The eye cameras
@@ -1762,7 +1763,10 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
         if ((int)g_frame.load() - g_aimTick.load() > 3) g_aimComp = 0;
         wxr::SetHudPitch(g_decoupled ? g_camPitch.load() : 0.f);  // Fixed HUD: reticle on the aim line (no setting, Steve 2026-11-26)
         { wxr::HudPlacement hp; hp.mode = g_set.hudMode; hp.size = g_set.hudSize; hp.across = g_set.hudAcross; hp.height = g_set.hudHeight; hp.distance = g_set.hudDistance; wxr::SetHud(hp); }
-        if (float fy = g_fakeYaw.load()) {  // lab: as if the head turned left by fy degrees about the point between the eyes
+        // Lab `headsway A F` (build 62): the head yaw swings A degrees at F Hz, like a real head that never stands quite still
+        // (Steve: Rebuilt Stereo jitters even standing still; RigB's null headset never moves).
+        float sway = g_swayAmp.load() ? g_swayAmp.load() * std::sin(6.28318f * g_swayHz.load() * (float)std::fmod(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), 1000.0)) : 0.f;
+        if (float fy = g_fakeYaw.load() + sway) {  // lab: as if the head turned left by fy degrees about the point between the eyes
             float h = fy * 0.0087266f, q[4] = {0, std::sin(h), 0, std::cos(h)};
             float mid[3]; for (int i = 0; i < 3; i++) mid[i] = (v.local[0][i] + v.local[1][i]) * 0.5f;
             for (int e = 0; e < 2; e++) {
@@ -2114,6 +2118,7 @@ static void Command(const std::string& line) {
     else if (c == "castall") g_castAll = (int)a;
     else if (c == "decoupled") g_set.decoupled = (int)a;
     else if (c == "fakeyaw") g_fakeYaw = a;
+    else if (c == "headsway") { g_swayAmp = a; g_swayHz = b > 0 ? b : 0.5f; }
     else if (c == "fakepitch") g_fakePitch = a;
     else if (c == "eyetest") g_eyeTest = (int)a;
     else if (c == "cullwide") g_cullWide = a;
