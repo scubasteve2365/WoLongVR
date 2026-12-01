@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 64";
+static const char* kVersion = "build 65";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -522,7 +522,8 @@ static std::atomic<int> g_gsGuard{1};  // build 37, lab `gsguard`
 // Build 39 (RESTEREO_PLAN step 1, lab): plain alternate eye, one draw per tick, eyes in turn. g_drawOrder: 0 the tick's
 // first draw, 1 its second (native stereo's right eye); per-draw fixes key on it, not on left or right.
 static std::atomic<int> g_altEye{0};
-static std::atomic<int> g_rbOtherCam{1};  // lab `rbothercam`
+static std::atomic<int> g_rbOtherCam{1};
+static std::atomic<float> g_rbMargin{0.08f};  // Rebuilt Stereo edge margin (tangent scale - 1); lab `rbmargin`  // lab `rbothercam`
 static int g_drawOrder = -1, g_altNext = 0;
 static wxr::Views g_altViews[2]; static bool g_altHave[2] = {false, false};
 static std::atomic<uint64_t> c_altDraws{0}, c_altHeldSent{0};
@@ -1791,6 +1792,13 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
                 memcpy(r, o, sizeof o);
             }
         }
+        // Build 65 (Rebuilt Stereo, Enshrouded's "edge margin"): each eye is drawn and sent a little wider than the lens, so
+        // when the head moves the held picture still has something past the edge (Steve: a flickering band at the left and
+        // right edges of view). The headset shows only its lens, so the extra is cropped by the runtime.
+        if (g_altEye && g_rbMode >= 2) {
+            float mg = 1.f + g_rbMargin.load();
+            for (int e = 0; e < 2; e++) for (int k = 0; k < 4; k++) v.fov[e][k] = std::atan(std::tan(v.fov[e][k]) * mg);
+        }
         if (g_mode == 1) { g_pairViews = v; g_parity = 0; }
         else {
             g_parity = (int)(f & 1);
@@ -2144,6 +2152,7 @@ static void Command(const std::string& line) {
     else if (c == "aimlog") g_aimLog = (int)a;
     else if (c == "rbjit") g_rbJitSign = a;
     else if (c == "rbothercam") g_rbOtherCam = (int)a;
+    else if (c == "rbmargin") g_rbMargin = a;
     else if (c == "slconst") g_slConstLog = (int)a;
     else if (c == "jitlog") Log("JIT left %.3f %.3f right %.3f %.3f (depth copies: left %.3f %.3f right %.3f %.3f)", g_rbJitNow[0][0], g_rbJitNow[0][1], g_rbJitNow[1][0], g_rbJitNow[1][1], g_rbJitDepth[0][0], g_rbJitDepth[0][1], g_rbJitDepth[1][0], g_rbJitDepth[1][1]);
     else if (c == "aimpitchabs") g_aimPitchAbs = (int)a;

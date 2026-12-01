@@ -194,7 +194,7 @@ static const char kRbMvHlsl[] =
 "    mvOut[id] = own == 2 ? cam : own == 3 ? g * objScale : cam + (g - cam) * objScale;\n"
 "}\n";
 static std::atomic<float> g_rbObjScale{2.0f};  // lab `rbobj` (1 = the game's vectors unchanged)
-static std::atomic<int> g_rbMvFixOn{1};       // lab `rbmvfix`
+static std::atomic<int> g_rbMvFixOn{0};       // lab `rbmvfix`; build 65: Game's (Steve: by far the steadiest)
 static ID3D12Resource* g_rbMvFixTex = nullptr;
 static int g_rbMvAt = 0;
 static std::atomic<uint64_t> c_rbMvFix{0};
