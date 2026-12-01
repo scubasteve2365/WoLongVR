@@ -18,6 +18,9 @@ static std::mutex g_rbMx;
 // Each eye's camera at its last draw and the draw before (world-to-clip, record +0x100), for the motion vectors (build 52).
 static float g_rbCurVP[2][16], g_rbPrevVP[2][16];
 static float g_rbDumpVP[2][2][16];
+// DLSS jitter (scene pixels) of each eye's constants, and the one its depth copy was drawn with (build 61).
+static float g_rbJitNow[2][2], g_rbJitDepth[2][2];
+static std::atomic<float> g_rbJitSign{1.f};  // lab `rbjit`
 
 static void RbNoteTag(uint32_t type, ID3D12Resource* r, uint32_t state) {
     if (type > 4 || !r) return;
@@ -74,6 +77,7 @@ static void RbCopyAtDlss(int vp, void* cmd) {
     tr(b[n++], g_rbMv[eye], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
     list->ResourceBarrier(n, b);
     list->CopyResource(g_rbDepth[eye], dt.res);
+    g_rbJitDepth[eye][0] = g_rbJitNow[eye][0]; g_rbJitDepth[eye][1] = g_rbJitNow[eye][1];
     list->CopyResource(g_rbMv[eye], mt.res);
     for (int i = 0; i < n; i++) std::swap(b[i].Transition.StateBefore, b[i].Transition.StateAfter);
     list->ResourceBarrier(n, b);

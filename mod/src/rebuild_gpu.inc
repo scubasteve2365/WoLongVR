@@ -19,7 +19,8 @@ static const char kRbHlsl[] =
 "    row_major float4x4 srcInv; row_major float4x4 dstVP; row_major float4x4 dstInv; row_major float4x4 srcVP;\n"
 "    uint2 ds; uint2 os;\n"
 "    row_major float4x4 heldInv; row_major float4x4 heldVP; uint own; float nearer; uint2 pad;\n"
-"    row_major float4x4 srcPrev; row_major float4x4 heldPrev; float moveThr; float lumThr; float2 pad2;\n"
+"    row_major float4x4 srcPrev; row_major float4x4 heldPrev; float moveThr; float lumThr; float2 srcJit;\n"
+"    float2 heldJit; float jitSign; float pad3;\n"
 "};\n"
 "Texture2D<float4> srcColor : register(t0);\n"
 "Texture2D<float> srcDepth : register(t1);\n"
@@ -45,7 +46,7 @@ static const char kRbHlsl[] =
 "    if (!own || any(id >= ds)) return;\n"
 "    float d = heldDepth[id];\n"
 "    if (d <= 0) return;\n"
-"    float2 n = (float2(id) + 0.5) / float2(ds) * 2 - 1; n.y = -n.y;\n"
+"    float2 n = (float2(id) + 0.5 + heldJit * jitSign) / float2(ds) * 2 - 1; n.y = -n.y;\n"
 "    float4 w = mul(float4(n, d, 1), heldInv); w /= w.w;\n"
 "    float4 c = mul(w, dstVP);\n"
 "    if (c.w <= 0) return;\n"
@@ -53,14 +54,14 @@ static const char kRbHlsl[] =
 "    float2 p = float2(q.x * 0.5 + 0.5, -q.y * 0.5 + 0.5) * float2(ds);\n"
 "    if (p.x < 0 || p.y < 0 || p.x >= ds.x || p.y >= ds.y || q.z <= 0) return;\n"
 "    uint v = asuint(q.z) & ~1u;\n"
-"    if (own >= 3 && ObjMove((float2(id) + 0.5) / float2(ds), d, heldInv, heldPrev, heldMv[id]) > moveThr) v |= 1;\n"
+"    if (own >= 3 && ObjMove((float2(id) + 0.5 + heldJit * jitSign) / float2(ds), d, heldInv, heldPrev, heldMv[id]) > moveThr) v |= 1;\n"
 "    InterlockedMax(ownMap[uint2(p)], v);\n"
 "}\n"
 "[numthreads(16, 16, 1)] void Splat(uint2 id : SV_DispatchThreadID) {\n"
 "    if (any(id >= ds)) return;\n"
 "    float d = srcDepth[id];\n"
 "    if (d <= 0) return;\n"
-"    float2 n = (float2(id) + 0.5) / float2(ds) * 2 - 1; n.y = -n.y;\n"
+"    float2 n = (float2(id) + 0.5 + srcJit * jitSign) / float2(ds) * 2 - 1; n.y = -n.y;\n"
 "    float4 w = mul(float4(n, d, 1), srcInv); w /= w.w;\n"
 "    float4 c = mul(w, dstVP);\n"
 "    if (c.w <= 0) return;\n"
@@ -68,7 +69,7 @@ static const char kRbHlsl[] =
 "    float2 p = float2(q.x * 0.5 + 0.5, -q.y * 0.5 + 0.5) * float2(ds);\n"
 "    if (p.x < 0 || p.y < 0 || p.x >= ds.x || p.y >= ds.y || q.z <= 0) return;\n"
 "    uint v = asuint(q.z) & ~1u;\n"
-"    if (own >= 3 && ObjMove((float2(id) + 0.5) / float2(ds), d, srcInv, srcPrev, srcMv[id]) > moveThr) v |= 1;\n"
+"    if (own >= 3 && ObjMove((float2(id) + 0.5 + srcJit * jitSign) / float2(ds), d, srcInv, srcPrev, srcMv[id]) > moveThr) v |= 1;\n"
 "    InterlockedMax(map[uint2(p)], v);\n"
 "}\n"
 "// Build 55 (guide step 9): which depth for this output pixel. Edges: of the four map texels around it (and the 3x3\n"
@@ -85,7 +86,7 @@ static const char kRbHlsl[] =
 "        float4 w = mul(float4(n, d, 1), dstInv); w /= w.w;\n"
 "        float4 c = mul(w, fromOwn ? heldVP : srcVP);\n"
 "        float3 q = c.xyz / c.w;\n"
-"        int2 st = clamp(int2(float2(q.x * 0.5 + 0.5, -q.y * 0.5 + 0.5) * float2(ds)), int2(0, 0), int2(ds) - 1);\n"
+"        int2 st = clamp(int2(float2(q.x * 0.5 + 0.5, -q.y * 0.5 + 0.5) * float2(ds) - (fromOwn ? heldJit : srcJit) * jitSign), int2(0, 0), int2(ds) - 1);\n"
 "        float sd = fromOwn ? heldDepth[st] : srcDepth[st];\n"
 "        float err = abs(sd - q.z) / max(q.z, 1e-7);\n"
 "        if (err < bestErr) { bestErr = err; bestD = d; }\n"
@@ -165,6 +166,7 @@ static const char kRbMvHlsl[] =
 "    uint2 ds; uint2 os;\n"
 "    row_major float4x4 p4; row_major float4x4 p5; uint own; float objScale; uint2 pad;\n"
 "    row_major float4x4 prevVP;\n"
+"    row_major float4x4 p6; float2 q0; float2 jit; float2 q1; float jitSign; float q2;\n"
 "};\n"
 "Texture2D<float> depth : register(t1);\n"
 "Texture2D<float2> mv : register(t4);\n"
@@ -175,7 +177,7 @@ static const char kRbMvHlsl[] =
 "    float d = depth[id];\n"
 "    if (d <= 0) { mvOut[id] = g; return; }\n"
 "    float2 uv = (float2(id) + 0.5) / float2(ds);\n"
-"    float2 n = uv * 2 - 1; n.y = -n.y;\n"
+"    float2 n = (float2(id) + 0.5 + jit * jitSign) / float2(ds) * 2 - 1; n.y = -n.y;\n"
 "    float4 w = mul(float4(n, d, 1), curInv); w /= w.w;\n"
 "    float4 c = mul(w, prevVP);\n"
 "    float2 pc = float2(c.x / c.w * 0.5 + 0.5, -c.y / c.w * 0.5 + 0.5);\n"
@@ -187,7 +189,7 @@ static std::atomic<int> g_rbMvFixOn{1};       // lab `rbmvfix`
 static ID3D12Resource* g_rbMvFixTex = nullptr;
 static int g_rbMvAt = 0;
 static std::atomic<uint64_t> c_rbMvFix{0};
-struct RbConst { float srcInv[16], dstVP[16], dstInv[16], srcVP[16]; uint32_t ds[2], os[2]; float heldInv[16], heldVP[16]; uint32_t own; float nearer; uint32_t pad[2]; float srcPrev[16], heldPrev[16]; float moveThr; float lumThr; float pad2[2]; };
+struct RbConst { float srcInv[16], dstVP[16], dstInv[16], srcVP[16]; uint32_t ds[2], os[2]; float heldInv[16], heldVP[16]; uint32_t own; float nearer; uint32_t pad[2]; float srcPrev[16], heldPrev[16]; float moveThr; float lumThr; float srcJit[2]; float heldJit[2]; float jitSign; float pad3; };
 static std::atomic<float> g_rbLumThr{0.35f};  // relative brightness change that counts as a moved shadow (lab `rblum`)
 static std::atomic<float> g_rbMoveThr{0.0015f};  // uv a draw: moving by itself above this (lab `rbmove`)
 static std::atomic<float> g_rbNearer{1.07f};  // drawn eye where it sees something this much nearer (reversed Z ratio); lab `rbnear`
@@ -321,8 +323,12 @@ static bool RbRunAs(ID3D12CommandQueue* q, int src, int dst, int mode, bool seco
     // own held image of the target eye: its saved picture and depth, with the camera they were drawn with
     bool own = mode >= 3 && g_rbHeldOk[dst] && g_rbValid[dst] && g_saveTex[dst] && g_rbDepth[dst] && RbInv(g_rbHeldVP[dst], k.heldInv);
     if (own) memcpy(k.heldVP, g_rbHeldVP[dst], 64);
-    k.own = own ? (mode >= 7 ? 5 : mode >= 6 ? 4 : mode >= 5 ? 3 : mode >= 4 ? 2 : 1) : 0;
-    memcpy(k.srcPrev, g_rbPrevVP[src], 64); memcpy(k.heldPrev, g_rbPrevVP[dst], 64); k.moveThr = g_rbMoveThr.load(); k.lumThr = g_rbLumThr.load(); k.nearer = g_rbNearer.load();
+    k.own = own ? (mode == 7 ? 5 : mode >= 6 ? 4 : mode >= 5 ? 3 : mode >= 4 ? 2 : 1) : 0;
+    memcpy(k.srcPrev, g_rbPrevVP[src], 64); memcpy(k.heldPrev, g_rbPrevVP[dst], 64); k.moveThr = g_rbMoveThr.load(); k.lumThr = g_rbLumThr.load();
+    // build 61: the depth pictures were drawn with DLSS's sub-pixel jitter; without it every rebuilt texel was off by up to
+    // half a scene pixel, a different way each tick (Steve: the whole screen jitters in Rebuilt Stereo)
+    memcpy(k.srcJit, g_rbJitDepth[src], 8); memcpy(k.heldJit, g_rbJitDepth[dst], 8);
+    k.jitSign = mode == 8 ? 1.f : mode == 9 ? -1.f : g_rbJitSign.load(); k.nearer = g_rbNearer.load();
     static_assert(sizeof(RbConst) <= 768, "constants"); memcpy(g_rbCbMem + 768 * a, &k, sizeof k);
     D3D12_CPU_DESCRIPTOR_HANDLE h = g_rbHeap->GetCPUDescriptorHandleForHeapStart(); h.ptr += (SIZE_T)g_rbInc * 12 * a;
     D3D12_SHADER_RESOURCE_VIEW_DESC sv{}; sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D; sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; sv.Texture2D.MipLevels = 1;
@@ -434,6 +440,7 @@ static void RbMvFixAtDlss(int vp, void* cmd) {
     k.ds[0] = (uint32_t)md.Width; k.ds[1] = md.Height;
     *(float*)((uint8_t*)&k + offsetof(RbConst, nearer)) = g_rbObjScale.load();  // objScale sits where "nearer" is
     memcpy(k.srcPrev, g_rbPrevVP[eye], 64);  // prevVP sits where srcPrev is
+    memcpy(k.srcJit, g_rbJitDepth[eye], 8); k.jitSign = g_rbJitSign.load();
     (void)f;
     memcpy(g_rbCbMem + 768 * a, &k, sizeof k);
     D3D12_CPU_DESCRIPTOR_HANDLE h = g_rbHeap->GetCPUDescriptorHandleForHeapStart(); h.ptr += (SIZE_T)g_rbInc * 12 * a;

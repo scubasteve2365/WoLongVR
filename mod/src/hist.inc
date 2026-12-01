@@ -33,6 +33,7 @@ static int __cdecl H_slConst(const void* values, const void* frame, const void* 
     uint8_t* blk = (uint8_t*)values;  // a reset reaches only the eye drawn next: carry it to the other eye too
     if (blk[0x1bf]) { g_resetPending[n == 1 ? 2 : 1] = true; g_resetPending[n] = false; }
     else if (g_resetPending[n]) { blk[0x1bf] = 1; g_resetPending[n] = false; }
+    { const float* j = (const float*)(blk + 32 + 5 * 64); g_rbJitNow[n - 1][0] = j[0]; g_rbJitNow[n - 1][1] = j[1]; }  // after five 4x4 matrices
     alignas(8) uint8_t c[0x28]; VpCopy(vp, c, (uint32_t)n);
     return o_slConst(values, frame, c);
 }
