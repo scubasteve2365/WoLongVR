@@ -6,6 +6,7 @@
 // 4 the engine's previous cameras per eye (view data A and B), 8 jitter and draw counter once per pair.
 
 static int g_hist = 15;
+static std::atomic<int> g_histB{0};  // lab `histb` (1 made it worse: RigB 2026-12-03)
 static uint8_t* g_slWrapper = nullptr;     // exe+417c5e0
 static uint8_t* g_slReset = nullptr;       // exe+2f7ba1c: reset history at the next evaluate
 static int32_t* g_drawCounter = nullptr;   // exe+414c2b8
@@ -141,7 +142,10 @@ static void HistBefore(int eye, uint8_t* renderer, uint8_t* vd, uint8_t* rec, ui
     if ((g_hist & 4) && vd) {
         const uint8_t* now = rec + 0x10;
         memcpy(vd + 0x870, h.bodies >= 1 ? h.body[0] : now, 0x148);
-        memcpy(vd + 0x9c0, h.bodies >= 2 ? h.body[1] : (h.bodies >= 1 ? h.body[0] : now), 0x148);
+        // Build 67: the velocity pass reads B instead of A when packet +0x256 is not 0 (a tick was skipped; RigB 144 Hz often,
+        // RigA rarely). Each eye's DLSS history is its own last draw either way, so B holds that too (lab `histb 0`: old way).
+        bool bOwn = g_histB.load() != 0;
+        memcpy(vd + 0x9c0, bOwn ? (h.bodies >= 1 ? h.body[0] : now) : (h.bodies >= 2 ? h.body[1] : (h.bodies >= 1 ? h.body[0] : now)), 0x148);
     }
     if (g_hist & 8) {
         if (eye == 0) { g_jitterIdx = *(int32_t*)(renderer + 0xd98); if (g_drawCounter) g_drawCount = *g_drawCounter; }

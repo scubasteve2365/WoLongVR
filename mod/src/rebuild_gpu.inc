@@ -4,6 +4,9 @@
 // ---------------------------------------------------------------- step 3: both eyes' cameras every tick
 // World-to-clip (record +0x100, row vectors, reversed Z) of each eye for the tick being drawn, including an eye not drawn.
 static float g_rbVP[2][16];
+static std::atomic<int> g_rbFilter{0};  // build 67 lab `rbfilter`: 1 Catmull-Rom colour fetch (scored 0.1-0.3 dB worse than bilinear on RigB), 0 bilinear
+static int g_rbFiltB = -1; static bool g_rbVizB = true;  // lab `rbpairf F`: the paired second picture uses filter F instead of the source map
+static int g_pktNow = 0, g_pktPrev = 0;  // packet +0x256 of this pair and the one before (lab, build 67)
 static bool g_rbHaveVP = false;
 // Guide step 6 (build 48): the camera each eye's saved picture and depth were drawn with (its "held" image).
 static float g_rbHeldVP[2][16];
@@ -18,9 +21,9 @@ static const char kRbHlsl[] =
 "cbuffer C : register(b0) {\n"
 "    row_major float4x4 srcInv; row_major float4x4 dstVP; row_major float4x4 dstInv; row_major float4x4 srcVP;\n"
 "    uint2 ds; uint2 os;\n"
-"    row_major float4x4 heldInv; row_major float4x4 heldVP; uint own; float nearer; uint2 pad;\n"
+"    row_major float4x4 heldInv; row_major float4x4 heldVP; uint own; float nearer; uint filt; uint pad1;\n"
 "    row_major float4x4 srcPrev; row_major float4x4 heldPrev; float moveThr; float lumThr; float2 srcJit;\n"
-"    float2 heldJit; float jitSign; float pad3;\n"
+"    float2 heldJit; float jitSign; float viz;\n"
 "};\n"
 "Texture2D<float4> srcColor : register(t0);\n"
 "Texture2D<float> srcDepth : register(t1);\n"
@@ -41,6 +44,23 @@ static const char kRbHlsl[] =
 "    return length(pc - (uv - mv * 0.5));\n"
 "}\n"
 "SamplerState lin : register(s0);\n"
+"// Build 67: Catmull-Rom (9 bilinear taps) instead of one bilinear tap. Bilinear softens every edge by a different amount\n"
+"// each frame the picture moves by part of a pixel, so the rebuilt frames were softer than the drawn ones and edges\n"
+"// flickered while the head moved (Steve, build 66). Kept inside the 2x2 texels around it, so it cannot ring.\n"
+"float4 Fetch(Texture2D<float4> t, float2 uv) {\n"
+"    if (!filt) return t.SampleLevel(lin, uv, 0);\n"
+"    float2 sz = float2(os), sp = uv * sz, t1 = floor(sp - 0.5) + 0.5, f = sp - t1;\n"
+"    float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f);\n"
+"    float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);\n"
+"    float2 w12 = w1 + w2, o12 = w2 / w12;\n"
+"    float2 p0 = (t1 - 1) / sz, p3 = (t1 + 2) / sz, p12 = (t1 + o12) / sz;\n"
+"    float4 r = t.SampleLevel(lin, float2(p0.x, p0.y), 0) * w0.x * w0.y + t.SampleLevel(lin, float2(p12.x, p0.y), 0) * w12.x * w0.y + t.SampleLevel(lin, float2(p3.x, p0.y), 0) * w3.x * w0.y\n"
+"             + t.SampleLevel(lin, float2(p0.x, p12.y), 0) * w0.x * w12.y + t.SampleLevel(lin, float2(p12.x, p12.y), 0) * w12.x * w12.y + t.SampleLevel(lin, float2(p3.x, p12.y), 0) * w3.x * w12.y\n"
+"             + t.SampleLevel(lin, float2(p0.x, p3.y), 0) * w0.x * w3.y + t.SampleLevel(lin, float2(p12.x, p3.y), 0) * w12.x * w3.y + t.SampleLevel(lin, float2(p3.x, p3.y), 0) * w3.x * w3.y;\n"
+"    int2 b = clamp(int2(t1 - 0.5), int2(0, 0), int2(os) - 2);\n"
+"    float4 a0 = t[b], a1 = t[b + int2(1, 0)], a2 = t[b + int2(0, 1)], a3 = t[b + int2(1, 1)];\n"
+"    return clamp(r, min(min(a0, a1), min(a2, a3)), max(max(a0, a1), max(a2, a3)));\n"
+"}\n"
 "[numthreads(16, 16, 1)] void Clear(uint2 id : SV_DispatchThreadID) { if (all(id < ds)) { map[id] = 0; ownMap[id] = 0; } }\n"
 "[numthreads(16, 16, 1)] void SplatOwn(uint2 id : SV_DispatchThreadID) {\n"
 "    if (!own || any(id >= ds)) return;\n"
@@ -133,7 +153,7 @@ static const char kRbHlsl[] =
 "            // build 66: past the edge of the own picture (the head turned), the drawn eye if it has something there\n"
 "            bool out2 = s2.x < 0 || s2.x > 1 || s2.y < 0 || s2.y > 1;\n"
 "            if (!out2 || best == 0) {\n"
-"            float4 oc = heldColor.SampleLevel(lin, s2, 0);\n"
+"            float4 oc = Fetch(heldColor, s2);\n"
 "            // own = 5 (build 56): a shadow or light that moved by itself changes a still surface's colour without moving\n"
 "            // its depth. Where the drawn eye sees the same surface (depth within 3 %) and its brightness differs a lot,\n"
 "            // the drawn eye's colour is this tick's. Highlights differ less between the eyes than that.\n"
@@ -147,7 +167,7 @@ static const char kRbHlsl[] =
 "                    if (abs(lo - ld) > lumThr * max(max(lo, ld), 0.05)) oc = dc;\n"
 "                }\n"
 "            }\n"
-"            outColor[id] = oc;\n"
+"            outColor[id] = viz > 0 ? float4(0, 0.8, 0, 1) : oc;\n"
 "            return;\n"
 "            }\n"
 "        }\n"
@@ -163,10 +183,10 @@ static const char kRbHlsl[] =
 "        float4 w4 = mul(float4(n, dd, 1), dstInv); w4 /= w4.w;\n"
 "        float4 c4 = mul(w4, heldVP);\n"
 "        float2 s4 = float2(c4.x / c4.w * 0.5 + 0.5, -c4.y / c4.w * 0.5 + 0.5);\n"
-"        outColor[id] = heldColor.SampleLevel(lin, s4, 0);\n"
+"        outColor[id] = viz > 0 ? float4(0, 0, 1, 1) : Fetch(heldColor, s4);\n"
 "        return;\n"
 "    }\n"
-"    outColor[id] = srcColor.SampleLevel(lin, s, 0);\n"
+"    outColor[id] = viz > 0 ? (own ? float4(1, 0, 0, 1) : float4(1, 1, 0, 1)) : Fetch(srcColor, s);\n"
 "}\n";
 // Guide step 10 (build 57): in Rebuilt Stereo each eye's DLSS history is two ticks old. The camera part of the game's
 // vectors follows the eye's own previous camera (two ticks), but things moving by themselves carry one tick of movement,
@@ -202,7 +222,7 @@ static std::atomic<int> g_rbMvFixOn{0};       // lab `rbmvfix`; build 65: Game's
 static ID3D12Resource* g_rbMvFixTex = nullptr;
 static int g_rbMvAt = 0;
 static std::atomic<uint64_t> c_rbMvFix{0};
-struct RbConst { float srcInv[16], dstVP[16], dstInv[16], srcVP[16]; uint32_t ds[2], os[2]; float heldInv[16], heldVP[16]; uint32_t own; float nearer; uint32_t pad[2]; float srcPrev[16], heldPrev[16]; float moveThr; float lumThr; float srcJit[2]; float heldJit[2]; float jitSign; float pad3; };
+struct RbConst { float srcInv[16], dstVP[16], dstInv[16], srcVP[16]; uint32_t ds[2], os[2]; float heldInv[16], heldVP[16]; uint32_t own; float nearer; uint32_t pad[2]; float srcPrev[16], heldPrev[16]; float moveThr; float lumThr; float srcJit[2]; float heldJit[2]; float jitSign; float viz; };
 static std::atomic<float> g_rbLumThr{0.35f};  // relative brightness change that counts as a moved shadow (lab `rblum`)
 static std::atomic<float> g_rbMoveThr{0.0015f};  // uv a draw: moving by itself above this (lab `rbmove`)
 static std::atomic<float> g_rbNearer{1.07f};  // drawn eye where it sees something this much nearer (reversed Z ratio); lab `rbnear`
@@ -341,7 +361,7 @@ static bool RbRunAs(ID3D12CommandQueue* q, int src, int dst, int mode, bool seco
     // build 61: the depth pictures were drawn with DLSS's sub-pixel jitter; without it every rebuilt texel was off by up to
     // half a scene pixel, a different way each tick (Steve: the whole screen jitters in Rebuilt Stereo)
     memcpy(k.srcJit, g_rbJitDepth[src], 8); memcpy(k.heldJit, g_rbJitDepth[dst], 8);
-    k.jitSign = mode == 8 ? 1.f : mode == 9 ? -1.f : g_rbJitSign.load(); k.nearer = g_rbNearer.load();
+    k.jitSign = mode == 8 ? 1.f : mode == 9 ? -1.f : g_rbJitSign.load(); k.nearer = g_rbNearer.load(); k.viz = second && g_rbVizB ? 1.f : 0.f; k.pad[0] = (uint32_t)(second && g_rbFiltB >= 0 ? g_rbFiltB : g_rbFilter.load());
     static_assert(sizeof(RbConst) <= 768, "constants"); memcpy(g_rbCbMem + 768 * a, &k, sizeof k);
     D3D12_CPU_DESCRIPTOR_HANDLE h = g_rbHeap->GetCPUDescriptorHandleForHeapStart(); h.ptr += (SIZE_T)g_rbInc * 12 * a;
     D3D12_SHADER_RESOURCE_VIEW_DESC sv{}; sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D; sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; sv.Texture2D.MipLevels = 1;
@@ -425,6 +445,7 @@ static void RbAfterEye(ID3D12CommandQueue* q, int eye) {
         bool pair = g_rbScoreStep == 1 && g_rbPairA >= 0;
         bool ok = pair ? RbRunAs(q, 0, 1, g_rbPairA, false) && RbRunAs(q, 0, 1, g_rbPairB, true) : RbRun(q, 0, 1);
         if (ok && g_rbScoreStep == 1) {
+            Log("RBPAIR %s packet +0x256 now %d, held picture's pair %d", g_rbScorePath.c_str(), g_pktNow, g_pktPrev);
             RbReadback(q, g_rbOut, D3D12_RESOURCE_STATE_COPY_SOURCE, 0); RbReadback(q, g_saveTex[0], D3D12_RESOURCE_STATE_COPY_DEST, 2);
             if (pair) RbReadback(q, g_rbOut2, D3D12_RESOURCE_STATE_COPY_SOURCE, 3);
             g_rbScoreStep = 2;

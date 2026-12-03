@@ -735,6 +735,7 @@ static void DumpNow() {
 static std::string g_seqPath; static int g_seqWant = 0, g_seqHave = 0;
 static ID3D11Texture2D* g_seqTex[16][2];
 static uint64_t g_seqNo[16];
+static float g_seqYaw[16][2];  // build 67: each eye's submitted yaw (radians) per dumped frame
 // Snapshot for Steve (mod menu): the shown pair side by side at half size, as a JPEG, written by a worker thread so the
 // headset loop never waits on the encoder. The folder's index.txt lists the pictures for lab.py riga_snaps.
 static std::wstring g_snapPath;
@@ -803,6 +804,11 @@ static void SeqNow() {
         g_ctx->CopyResource(g_seqTex[i][e], g_shown->xrTex[e]);
     }
     g_seqNo[i] = g_shown->seq;
+    for (int e = 0; e < 2; e++) {  // forward = rot * (0,0,-1)
+        const float* q = g_shown->views.rot[e]; float x = q[0], y = q[1], z = q[2], w = q[3];
+        float fx = -(2 * (x * z + w * y)), fz = -(1 - 2 * (x * x + y * y));
+        g_seqYaw[i][e] = std::atan2(fx, -fz);
+    }
     if (++g_seqHave < g_seqWant) return;
     for (int k = 0; k < g_seqWant; k++) for (int e = 0; e < 2; e++) {
         D3D11_TEXTURE2D_DESC d; g_seqTex[k][e]->GetDesc(&d);
@@ -826,6 +832,7 @@ static void SeqNow() {
         }
         g_ctx->Unmap(g_seqTex[k][e], 0);
     }
+    { FILE* f = nullptr; if (fopen_s(&f, (g_seqPath + "_yaw.txt").c_str(), "w") == 0 && f) { for (int k = 0; k < g_seqWant; k++) fprintf(f, "%llu %.7f %.7f\n", (unsigned long long)g_seqNo[k], g_seqYaw[k][0], g_seqYaw[k][1]); fclose(f); } }
     Log("DUMPSEQ %d pairs to %s_NN_L/R.bmp, slot seq %llu..%llu", g_seqWant, g_seqPath.c_str(), (unsigned long long)g_seqNo[0], (unsigned long long)g_seqNo[g_seqWant - 1]);
     g_seqWant = 0;
 }

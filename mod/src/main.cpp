@@ -201,6 +201,7 @@ static std::atomic<float> g_cullWide{1.05f};  // lab `cullwide`: culling lens ov
 static std::atomic<int> g_eyeTest{0};  // lab `eyetest`: 1 eyes use the record camera, 2 record lens
 static std::atomic<float> g_fakePitch{0.f};  // lab: head tilted up by this many degrees (negative: looking down)
 static std::atomic<float> g_swayAmp{0.f}, g_swayHz{0.5f};  // lab `headsway`
+static std::atomic<float> g_slideAmp{0.f}, g_slideHz{0.5f};  // lab `headslide`
 static std::atomic<float> g_fakeYaw{0.f};    // lab: head turned by this many degrees (camera only)
 static std::atomic<bool> g_eyeDump{false}, g_effDump{false};
 // game[]: the game's own eye, target and up (record +0x10..+0x3c) before the culling camera was put in. The eye cameras
@@ -528,6 +529,7 @@ static std::atomic<int> g_gsGuard{1};  // build 37, lab `gsguard`
 // first draw, 1 its second (native stereo's right eye); per-draw fixes key on it, not on left or right.
 static std::atomic<int> g_altEye{0};
 static std::atomic<int> g_rbOtherCam{1};
+static std::atomic<int> g_vdLog{0};  // lab `vdlog N`
 static std::atomic<float> g_rbMargin{0.0f};  // Rebuilt Stereo edge margin (tangent scale - 1); lab `rbmargin`  // lab `rbothercam`
 static int g_drawOrder = -1, g_altNext = 0;
 static wxr::Views g_altViews[2]; static bool g_altHave[2] = {false, false};
@@ -1552,7 +1554,7 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
         if (!effHeld) c_effLockTimeout++;
     }
     g_inPair = true;
-    c_pkt256[vd[0x256] ? 1 : 0]++;
+    c_pkt256[vd[0x256] ? 1 : 0]++; g_pktPrev = g_pktNow; g_pktNow = vd[0x256];
     if (g_yawLog > 0) {
         static float lastYaw = 0; static uint32_t lastFrame = 0;
         float fx = gameCam[4] - gameCam[0], fz = gameCam[6] - gameCam[2];  // target - eye (record +0x20 - +0x10)
@@ -1623,7 +1625,17 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
         int64_t q0 = Qpc();
         static uint8_t cacheKeep[4 * 0x560]; bool cacheSaved = false; int cacheN = std::min(4, std::max(1, g_cacheSlots.load()));
         if (g_drawOrder == 1 && g_cacheSlot && (g_cacheFix >= 2 || g_cacheDiff)) { memcpy(cacheKeep, g_cacheSlot, (g_cacheDiff ? 4 : cacheN) * 0x560); cacheSaved = true; }
+        static float vdLastE[2][3] = {}; float vdA0[3] = {}, vdB0[3] = {};
+        if (g_vdLog > 0) { memcpy(vdA0, vd + 0x870, 12); memcpy(vdB0, vd + 0x9c0, 12); }
         ret = (gpu::Begin(GameQueue()), o_exec(renderer, engine, list, frameId, vd));
+        if (g_vdLog > 0) {  // lab `vdlog N` (build 67): which camera the velocity pass's previous camera (view data A/B) holds per draw
+            g_vdLog--;
+            auto d = [](const float* a, const float* b) { float x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2]; return std::sqrt(x * x + y * y + z * z); };
+            const float* cur = (const float*)clean; const float* A1 = (const float*)(vd + 0x870);
+            Log("VDLOG eye %d frame %u pkt256 %d | A before: to own last %.3f, to other last %.3f, to now %.3f | B before to own last %.3f | A after exec moved %.3f | own last to now %.3f",
+                eye, frameId, vd[0x256], d(vdA0, vdLastE[eye]), d(vdA0, vdLastE[eye ^ 1]), d(vdA0, cur), d(vdB0, vdLastE[eye]), d(A1, vdA0), d(vdLastE[eye], cur));
+        }
+        memcpy(vdLastE[eye], clean, 12);
         if (cacheSaved) {
             if (g_cacheDiff) {  // lab: which bytes of the first four view slots the second draw changed
                 g_cacheDiff = 0; char b[600]; int n = 0, run = -1;
@@ -1796,6 +1808,11 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
                 float x = v.local[e][0] - mid[0], z = v.local[e][2] - mid[2], c = std::cos(2 * h), sn = std::sin(2 * h);
                 v.local[e][0] = mid[0] + c * x + sn * z; v.local[e][2] = mid[2] - sn * x + c * z;
             }
+        }
+        if (float sa = g_slideAmp.load()) {  // lab `headslide A F` (build 67): the head moves sideways A cm at F Hz (parallax, unlike headsway)
+            float t = (float)std::fmod(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), 1000.0);
+            float dx = sa * 0.01f * std::sin(6.28318f * g_slideHz.load() * t);
+            for (int e = 0; e < 2; e++) v.local[e][0] += dx;
         }
         if (float fp = g_fakePitch.load()) {  // lab: as if the head tilted up by fp degrees (stage x axis; eyes lie on it)
             float h = fp * 0.0087266f, q[4] = {std::sin(h), 0, 0, std::cos(h)};
@@ -2145,6 +2162,7 @@ static void Command(const std::string& line) {
     else if (c == "decoupled") g_set.decoupled = (int)a;
     else if (c == "fakeyaw") g_fakeYaw = a;
     else if (c == "headsway") { g_swayAmp = a; g_swayHz = b > 0 ? b : 0.5f; }
+    else if (c == "headslide") { g_slideAmp = a; g_slideHz = b > 0 ? b : 0.5f; }
     else if (c == "fakepitch") g_fakePitch = a;
     else if (c == "eyetest") g_eyeTest = (int)a;
     else if (c == "cullwide") g_cullWide = a;
@@ -2166,6 +2184,10 @@ static void Command(const std::string& line) {
     else if (c == "aimlog") g_aimLog = (int)a;
     else if (c == "rbjit") g_rbJitSign = a;
     else if (c == "rbothercam") g_rbOtherCam = (int)a;
+    else if (c == "vdlog") g_vdLog = (int)a;
+    else if (c == "histb") g_histB = (int)a;
+    else if (c == "rbfilter") g_rbFilter = (int)a;
+    else if (c == "rbpairf") { g_rbFiltB = (int)a; g_rbVizB = a < 0; }
     else if (c == "rbmargin") g_rbMargin = a;
     else if (c == "slconst") g_slConstLog = (int)a;
     else if (c == "jitlog") Log("JIT left %.3f %.3f right %.3f %.3f (depth copies: left %.3f %.3f right %.3f %.3f)", g_rbJitNow[0][0], g_rbJitNow[0][1], g_rbJitNow[1][0], g_rbJitNow[1][1], g_rbJitDepth[0][0], g_rbJitDepth[0][1], g_rbJitDepth[1][0], g_rbJitDepth[1][1]);
