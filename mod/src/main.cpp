@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 66";
+static const char* kVersion = "build 67";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -791,6 +791,8 @@ static std::atomic<uint64_t> c_lagSum{0}, c_lagN{0}, c_lagMax{0};
 static std::atomic<uint64_t> c_pSaved{0}, c_pMono{0}, c_pDirect{0}, c_pHud{0}, c_pNoHud{0};
 static ID3D12Resource* g_hudTexW = nullptr;    // build 4: the UI over white, from the right eye draw
 static std::atomic<int> g_hudSavedW{0};
+static int g_altWhiteMode = 2;      // lab command altwhite; 2 = right-eye draws (build 67: the game can run two UI passes in one draw, so draw parity mixed them)
+static bool g_altWhiteNow = false;  // command thread: this alternate-eye draw's UI goes over white (build 67)
 static int g_hudWhite = 1;                     // ini HudWhite: right eye's UI drawn over white for exact HUD coverage
 static std::atomic<int> g_saved[2] = {};      // set when the callback copied this eye's picture in the current draw
 static std::atomic<uint64_t> c_uiCallbacks{0}, c_uiCallbackFail{0};
@@ -817,7 +819,7 @@ static void UiAfterRaw(void** pair, uint64_t eye) {
     auto* res = *(ID3D12Resource**)(tex + 0x10);
     auto* statePtr = *(uint32_t**)(tex + 0x18);
     if (!res || !statePtr) { c_uiCallbackFail++; return; }
-    bool hud0 = eye == 0 || g_altEye;
+    bool hud0 = g_altEye ? !g_altWhiteNow : eye == 0;  // build 67: in alternate eye, every other draw's UI goes over white
     ID3D12Resource*& hudDst = hud0 ? g_hudTex : g_hudTexW;
     bool takeHud = (hud0 || g_hudWhite) && EnsureTex(res, hudDst);
     D3D12_RESOURCE_STATES st = (D3D12_RESOURCE_STATES)*statePtr;
@@ -868,6 +870,15 @@ static void UiCopyRaw(void** pair, uint64_t eye) {
         dev->Release();
         if (FAILED(hr)) { dst = nullptr; c_uiCallbackFail++; return; }
     }
+    // Build 67 (Steve, build 66: in Rebuilt Stereo the lore cards after Continue were see-through and the menu flickered):
+    // alternate eye drew the UI over black only, so the HUD panel had no exact coverage (one-picture fallback) and the void
+    // behind full-screen cards never switched on. Now every other draw clears to white, as the right eye does in native.
+    if (g_altEye) {
+        static uint32_t altN = 0; ++altN;
+        int m = g_altWhiteMode;  // lab: 0 odd draws, 1 even draws, 2 right-eye draws, 3 left-eye draws
+        g_altWhiteNow = g_hudWhite && (m == 0 ? (altN & 1) : m == 1 ? !(altN & 1) : m == 2 ? eye == 1 : eye == 0);
+        static uint32_t told = 0; if (told < 12) { told++; Log("ALTUI draw %u eye %llu white %d drawNo %u", altN, (unsigned long long)eye, (int)g_altWhiteNow, g_drawNo.load()); }
+    }
     D3D12_RESOURCE_STATES st = (D3D12_RESOURCE_STATES)*statePtr;
     D3D12_RESOURCE_BARRIER b{}; b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; b.Transition.pResource = res;
     b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
@@ -894,16 +905,17 @@ static void UiCopyRaw(void** pair, uint64_t eye) {
             c.Transition.StateBefore = st; c.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
             if (st != D3D12_RESOURCE_STATE_RENDER_TARGET) list->ResourceBarrier(1, &c);
             const float zero[4] = {0, 0, 0, 0}, white[4] = {1, 1, 1, 1};
-            list->ClearRenderTargetView(h, (eye == 1 && g_hudWhite && !g_altEye) ? white : zero, 0, nullptr);
+            list->ClearRenderTargetView(h, (g_altEye ? g_altWhiteNow : (eye == 1 && g_hudWhite)) ? white : zero, 0, nullptr);
             if (st != D3D12_RESOURCE_STATE_RENDER_TARGET) { std::swap(c.Transition.StateBefore, c.Transition.StateAfter); list->ResourceBarrier(1, &c); }
         }
     }
     g_saved[eye] = 1;
     c_uiCallbacks++;
 }
+static std::atomic<uint32_t> g_cmdVPSeq{0};  // build 67, command thread: draw number from the last eye marker (0: none; rebuild.inc)
 static std::atomic<int> g_cmdEye{-1};  // eye being drawn, in command stream order (own 0x71 command at each draw's start; hist.inc)
 static void __fastcall UiCopyCallback(void** pair, uint64_t arg) {
-    __try { if (arg & 0x200) { g_cmdEye = (arg & 0xff) == 0xff ? -1 : (int)(arg & 1); return; }
+    __try { if (arg & 0x200) { g_cmdEye = (arg & 0xff) == 0xff ? -1 : (int)(arg & 1); g_cmdVPSeq = (uint32_t)(arg >> 16); return; }
             if (arg & 0x100) UiAfterRaw(pair, arg & 0xff); else { UiCopyRaw(pair, arg & 0xff); g_savedNo[arg & 1] = (uint32_t)(arg >> 16); } } __except (EXCEPTION_EXECUTE_HANDLER) { c_uiCallbackFail++; }
 }
 static bool WriteCallback(uint8_t* device, uint64_t arg) {
@@ -1587,7 +1599,11 @@ static uint64_t __fastcall H_exec(void* renderer, void* engine, void* list, uint
                 if (g_camUpdate) g_camUpdate(rec, true, false);
             }
         }
-        if (g_rbMode >= 1) { memcpy(g_rbPrevVP[eye], g_rbCurVP[eye], 64); memcpy(g_rbCurVP[eye], rec + 0x100, 64); }
+        if (g_rbMode >= 1) {
+            memcpy(g_rbPrevVP[eye], g_rbCurVP[eye], 64); memcpy(g_rbCurVP[eye], rec + 0x100, 64);
+            RbVPRec& r = g_rbVPRing[++g_rbVPSeq & 63]; if (!g_rbVPSeq) ++g_rbVPSeq;
+            r.seq = 0; memcpy(r.cur, g_rbCurVP[eye], 64); memcpy(r.prev, g_rbPrevVP[eye], 64); r.eye = eye; r.seq = g_rbVPSeq;
+        }
         if (g_rbMode >= 2) { memcpy(g_rbVP[eye], rec + 0x100, 64); g_rbHaveVP = true; memcpy(g_rbHeldVP[eye], rec + 0x100, 64); g_rbHeldOk[eye] = true; }
         alignas(16) uint8_t clean[0x148]; memcpy(clean, rec + 0x10, sizeof clean);
         int64_t qh = Qpc();
@@ -1898,6 +1914,8 @@ static void SubmitDraw(uint8_t* dev) {
                     // Rebuilt Stereo (build 46): the eye not drawn is rebuilt for this tick from the drawn one, at its own camera.
                     bool rebuilt = g_rbMode >= 2 && RbRun(q, eyeNow, eyeNow ^ 1);
                     if (hudA) wxr::SubmitEye(q, g_hudTex, 2, vEye, true, D3D12_RESOURCE_STATE_COPY_DEST);
+                    if (hudA && g_hudWhite && g_hudSavedW && (int)(g_drawNo.load() - (uint32_t)g_hudSavedW.load()) < 8 && g_hudTexW)
+                        wxr::SubmitEye(q, g_hudTexW, 3, vEye, false, D3D12_RESOURCE_STATE_COPY_DEST);  // build 67: the UI over white too
                     for (int e = 0; e < 2; e++) {
                         if (e != eyeNow && rebuilt) { wxr::SubmitEye(q, g_rbOut, e, vEye, e == 0 && !hudA, D3D12_RESOURCE_STATE_COPY_SOURCE); continue; }
                         if (!g_altHave[e] || !g_saveTex[e]) continue;
@@ -2215,6 +2233,7 @@ static void Command(const std::string& line) {
     else if (c == "hist") { g_hist = (int)a; HistReset(); if (g_slReset) *g_slReset = 1; }
     else if (c == "lensfields") g_lensFields = (int)a;
     else if (c == "hudwhite") g_hudWhite = (int)a;
+    else if (c == "altwhite") { g_altWhiteMode = (int)a; Log("ALTUI white on mode %d", g_altWhiteMode); }
     else if (c == "hudpanel" && g_cbTableOk) g_hudPanel = (int)a;
     else if (c == "uipair" && g_resIdRender && n >= 3) { *(int*)(g_resIdRender - 8) = (int)a; *(int*)(g_resIdRender - 4) = (int)b; }
     else if (c == "eyesn") { char b[300]; int nn = 8; sscanf_s(line.c_str(), "%*s %d %299s", &nn, b, (unsigned)sizeof b); wxr::DumpSeq(b, nn); }

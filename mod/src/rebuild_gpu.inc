@@ -204,22 +204,59 @@ static const char kRbMvHlsl[] =
 "Texture2D<float> depth : register(t1);\n"
 "Texture2D<float2> mv : register(t4);\n"
 "RWTexture2D<float2> mvOut : register(u1);\n"
-"[numthreads(16, 16, 1)] void MvFix(uint2 id : SV_DispatchThreadID) {\n"
-"    if (any(id >= ds)) return;\n"
-"    float2 g = mv[id];\n"
-"    float d = depth[id];\n"
-"    if (d <= 0) { mvOut[id] = g; return; }\n"
-"    float2 uv = (float2(id) + 0.5) / float2(ds);\n"
-"    float2 n = (float2(id) + 0.5 + jit * jitSign) / float2(ds) * 2 - 1; n.y = -n.y;\n"
+"RWTexture2D<float2> tileOut : register(u0);\n"
+"Texture2D<float2> tiles : register(t5);\n"
+"groupshared float gs1[256]; groupshared float gs2[256]; groupshared uint gv[32]; groupshared float gk;\n"
+"float2 CamMv(uint2 id, out bool sky) {\n"
+"    float d = depth[id]; sky = d <= 0; if (sky) d = 1e-6;\n"
+"    float2 uv = (float2(id) + 0.5 + jit * jitSign) / float2(ds);  // build 67: now and before at the same (jittered) point\n"
+"    float2 n = uv * 2 - 1; n.y = -n.y;\n"
 "    float4 w = mul(float4(n, d, 1), curInv); w /= w.w;\n"
 "    float4 c = mul(w, prevVP);\n"
 "    float2 pc = float2(c.x / c.w * 0.5 + 0.5, -c.y / c.w * 0.5 + 0.5);\n"
-"    float2 cam = 2 * (uv - pc);\n"
-"    mvOut[id] = own == 2 ? cam : own == 3 ? g * objScale : cam + (g - cam) * objScale;\n"
+"    return 2 * (uv - pc);\n"
+"}\n"
+"// Build 67 mode 4 (Matched). Each eye's DLSS history is that eye's own last draw (two ticks back), but the camera part\n"
+"// of the game's vectors spans anywhere from about one to two ticks, changing from draw to draw (RigB, head and stick).\n"
+"// Pass 1: per 16x16 tile, the least-squares span k (game = k x camera over two ticks) and its weight.\n"
+"[numthreads(16, 16, 1)] void MvTile(uint2 id : SV_DispatchThreadID, uint gi : SV_GroupIndex, uint2 gid : SV_GroupID) {\n"
+"    bool inside = all(id < ds); uint2 ic = min(id, ds - 1); bool sky;\n"
+"    float2 cam = CamMv(ic, sky); float2 g = mv[ic];\n"
+"    bool use = inside && !sky;\n"
+"    gs1[gi] = use ? dot(g, cam) : 0; gs2[gi] = use ? dot(cam, cam) : 0;\n"
+"    GroupMemoryBarrierWithGroupSync();\n"
+"    for (uint st = 128; st > 0; st >>= 1) { if (gi < st) { gs1[gi] += gs1[gi + st]; gs2[gi] += gs2[gi + st]; } GroupMemoryBarrierWithGroupSync(); }\n"
+"    if (gi == 0) tileOut[gid] = float2(gs2[0] > 0 ? gs1[0] / gs2[0] : 0, gs2[0]);\n"
+"}\n"
+"// Pass 2: every group samples 256 tiles across the picture and takes the most common span (moving things, such as the\n"
+"// character the camera follows, vote apart from the world); then the object part = game - k x camera, doubled.\n"
+"[numthreads(16, 16, 1)] void MvFix(uint2 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {\n"
+"    if (gi < 32) gv[gi] = 0;\n"
+"    GroupMemoryBarrierWithGroupSync();\n"
+"    uint2 tn = (ds + 15) / 16;\n"
+"    uint2 tp = min(uint2((gi % 16) * tn.x / 16 + tn.x / 32, (gi / 16) * tn.y / 16 + tn.y / 32), tn - 1);\n"
+"    float2 t = tiles[tp];\n"
+"    float kt = t.x; bool vote = t.y > 256 * 1e-7 && kt > 0.2 && kt < 1.75;\n"
+"    uint bin = vote ? min((uint)((kt - 0.2) / 0.05), 31u) : 0;\n"
+"    if (vote) InterlockedAdd(gv[bin], 1);\n"
+"    gs1[gi] = 0; gs2[gi] = 0;\n"
+"    GroupMemoryBarrierWithGroupSync();\n"
+"    if (gi == 0) { uint b = 0, bn = 0; for (uint i = 0; i < 32; i++) if (gv[i] > bn) { bn = gv[i]; b = i; } gk = bn ? b : 99; }\n"
+"    GroupMemoryBarrierWithGroupSync();\n"
+"    if (vote && gk < 99 && abs((int)bin - (int)gk) <= 1) { gs1[gi] = kt * t.y; gs2[gi] = t.y; }\n"
+"    GroupMemoryBarrierWithGroupSync();\n"
+"    for (uint st = 128; st > 0; st >>= 1) { if (gi < st) { gs1[gi] += gs1[gi + st]; gs2[gi] += gs2[gi + st]; } GroupMemoryBarrierWithGroupSync(); }\n"
+"    float k = gs2[0] > 0 ? gs1[0] / gs2[0] : 1;\n"
+"    if (any(id >= ds)) return;\n"
+"    bool sky; float2 cam = CamMv(id, sky); float2 g = mv[id];\n"
+"    if (sky) { mvOut[id] = own == 4 || own == 2 ? cam : g; return; }  // sky: camera motion at a far depth\n"
+"    mvOut[id] = own == 4 ? cam + (g - k * cam) * objScale : own == 2 ? cam : own == 3 ? g * objScale : cam + (g - cam) * objScale;\n"
 "}\n";
 static std::atomic<float> g_rbObjScale{2.0f};  // lab `rbobj` (1 = the game's vectors unchanged)
-static std::atomic<int> g_rbMvFixOn{0};       // lab `rbmvfix`; build 65: Game's (Steve: by far the steadiest)
+static std::atomic<int> g_rbMvFixOn{4};       // lab `rbmvfix`; build 65: Game's (Steve: by far the steadiest); build 67: 4 (see the shader)
+static int RbMvFixMode() { return g_rbMvFixOn.load(); }
 static ID3D12Resource* g_rbMvFixTex = nullptr;
+static ID3D12Resource* g_rbMvTileTex = nullptr;  // build 67: per-tile span fit (R32G32_FLOAT)
 static int g_rbMvAt = 0;
 static std::atomic<uint64_t> c_rbMvFix{0};
 struct RbConst { float srcInv[16], dstVP[16], dstInv[16], srcVP[16]; uint32_t ds[2], os[2]; float heldInv[16], heldVP[16]; uint32_t own; float nearer; uint32_t pad[2]; float srcPrev[16], heldPrev[16]; float moveThr; float lumThr; float srcJit[2]; float heldJit[2]; float jitSign; float viz; };
@@ -228,7 +265,7 @@ static std::atomic<float> g_rbMoveThr{0.0015f};  // uv a draw: moving by itself 
 static std::atomic<float> g_rbNearer{1.07f};  // drawn eye where it sees something this much nearer (reversed Z ratio); lab `rbnear`
 static ID3D12Device* g_rbDev = nullptr;
 static ID3D12RootSignature* g_rbRoot = nullptr;
-static ID3D12PipelineState *g_rbPsoMvFix = nullptr, *g_rbPsoClear = nullptr, *g_rbPsoSplat = nullptr, *g_rbPsoResolve = nullptr, *g_rbPsoSplatOwn = nullptr;
+static ID3D12PipelineState *g_rbPsoMvTile = nullptr, *g_rbPsoMvFix = nullptr, *g_rbPsoClear = nullptr, *g_rbPsoSplat = nullptr, *g_rbPsoResolve = nullptr, *g_rbPsoSplatOwn = nullptr;
 static ID3D12DescriptorHeap* g_rbHeap = nullptr; static UINT g_rbInc = 0;
 static ID3D12Resource *g_rbOwnMap = nullptr, *g_rbMap = nullptr, *g_rbOut = nullptr, *g_rbCb = nullptr; static uint8_t* g_rbCbMem = nullptr;
 static const int kRbRing = 16;  // build 51: 4 was too few for paired scoring (a busy slot skipped a readback)
@@ -298,12 +335,17 @@ static bool RbInitGpu(ID3D12Device* dev) {
             Log("REBUILD shader MvFix: %s", me ? (const char*)me->GetBufferPointer() : "?"); return false; }
         D3D12_COMPUTE_PIPELINE_STATE_DESC pd{}; pd.pRootSignature = g_rbRoot; pd.CS.pShaderBytecode = mb->GetBufferPointer(); pd.CS.BytecodeLength = mb->GetBufferSize();
         if (FAILED(dev->CreateComputePipelineState(&pd, __uuidof(ID3D12PipelineState), (void**)&g_rbPsoMvFix))) { Log("REBUILD pipeline MvFix failed"); g_rbRoot = nullptr; return false; }
+        ID3DBlob *tb = nullptr, *te = nullptr;
+        if (FAILED(compile(kRbMvHlsl, sizeof kRbMvHlsl - 1, "mvtile", nullptr, nullptr, "MvTile", "cs_5_0", 0, 0, &tb, &te))) {
+            Log("REBUILD shader MvTile: %s", te ? (const char*)te->GetBufferPointer() : "?"); return false; }
+        D3D12_COMPUTE_PIPELINE_STATE_DESC td{}; td.pRootSignature = g_rbRoot; td.CS.pShaderBytecode = tb->GetBufferPointer(); td.CS.BytecodeLength = tb->GetBufferSize();
+        if (FAILED(dev->CreateComputePipelineState(&td, __uuidof(ID3D12PipelineState), (void**)&g_rbPsoMvTile))) { Log("REBUILD pipeline MvTile failed"); g_rbRoot = nullptr; return false; }
     }
-    D3D12_DESCRIPTOR_HEAP_DESC hd{}; hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; hd.NumDescriptors = 12 * (kRbRing + 8); hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    D3D12_DESCRIPTOR_HEAP_DESC hd{}; hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; hd.NumDescriptors = 12 * (kRbRing + 64); hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     if (FAILED(dev->CreateDescriptorHeap(&hd, __uuidof(ID3D12DescriptorHeap), (void**)&g_rbHeap))) { g_rbRoot = nullptr; return false; }
     g_rbInc = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     D3D12_HEAP_PROPERTIES up{}; up.Type = D3D12_HEAP_TYPE_UPLOAD;
-    D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = 768 * (kRbRing + 8); bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1;
+    D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = 768 * (kRbRing + 64); bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1;
     bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
     if (FAILED(dev->CreateCommittedResource(&up, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, __uuidof(ID3D12Resource), (void**)&g_rbCb))) { g_rbRoot = nullptr; return false; }
     D3D12_RANGE none{0, 0}; g_rbCb->Map(0, &none, (void**)&g_rbCbMem);
@@ -466,14 +508,18 @@ static void RbMvFixAtDlss(int vp, void* cmd) {
     if (!g_rbMvFixTex || g_rbMvFixTex->GetDesc().Width != md.Width || g_rbMvFixTex->GetDesc().Height != md.Height)
         g_rbMvFixTex = RbTexture(g_rbDev, (UINT)md.Width, md.Height, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
     if (!g_rbMvFixTex) return;
+    UINT tw = ((UINT)md.Width + 15) / 16, th = (md.Height + 15) / 16;
+    if (!g_rbMvTileTex || g_rbMvTileTex->GetDesc().Width != tw || g_rbMvTileTex->GetDesc().Height != th)
+        g_rbMvTileTex = RbTexture(g_rbDev, tw, th, DXGI_FORMAT_R32G32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    if (!g_rbMvTileTex || !g_rbPsoMvTile) return;
     auto* l = (ID3D12GraphicsCommandList*)cmd;
-    int a = kRbRing + (g_rbMvAt = (g_rbMvAt + 1) & 7);
+    int a = kRbRing + (g_rbMvAt = (g_rbMvAt + 1) & 63);  // build 67: 64 slots (the game records lists well ahead of the GPU)
     RbConst k{};
-    if (!RbInv(g_rbCurVP[eye], k.srcInv)) return;
+    if (!RbInv(RbCmdVP(eye, false), k.srcInv)) return;
     float* f = (float*)&k;
     k.ds[0] = (uint32_t)md.Width; k.ds[1] = md.Height;
     *(float*)((uint8_t*)&k + offsetof(RbConst, nearer)) = g_rbObjScale.load();  // objScale sits where "nearer" is
-    memcpy(k.srcPrev, g_rbPrevVP[eye], 64);  // prevVP sits where srcPrev is
+    memcpy(k.srcPrev, RbCmdVP(eye, true), 64);  // prevVP sits where srcPrev is (build 67: this draw's own, from the ring)
     memcpy(k.srcJit, g_rbJitDepth[eye], 8); k.jitSign = g_rbJitSign.load();
     k.own = (uint32_t)g_rbMvFixOn.load();  // 1 object part doubled, 2 camera motion only, 3 the game's vectors scaled by objScale
     (void)f;
@@ -484,18 +530,29 @@ static void RbMvFixAtDlss(int vp, void* cmd) {
     D3D12_CPU_DESCRIPTOR_HANDLE t0 = h, t2 = h, t3 = h, t5 = h, u0 = h, u2 = h; t2.ptr += g_rbInc * 2; t3.ptr += g_rbInc * 3; t5.ptr += g_rbInc * 5; u0.ptr += g_rbInc * 6; u2.ptr += g_rbInc * 8;
     sv.Format = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS; g_rbDev->CreateShaderResourceView(g_rbDepth[eye], &sv, t1);
     g_rbDev->CreateShaderResourceView(g_rbDepth[eye], &sv, t0); g_rbDev->CreateShaderResourceView(g_rbDepth[eye], &sv, t2); g_rbDev->CreateShaderResourceView(g_rbDepth[eye], &sv, t3);
-    sv.Format = DXGI_FORMAT_R16G16_FLOAT; g_rbDev->CreateShaderResourceView(g_rbMv[eye], &sv, t4); g_rbDev->CreateShaderResourceView(g_rbMv[eye], &sv, t5);
+    sv.Format = DXGI_FORMAT_R16G16_FLOAT; g_rbDev->CreateShaderResourceView(g_rbMv[eye], &sv, t4);
+    sv.Format = DXGI_FORMAT_R32G32_FLOAT; g_rbDev->CreateShaderResourceView(g_rbMvTileTex, &sv, t5);
     D3D12_UNORDERED_ACCESS_VIEW_DESC uv{}; uv.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D; uv.Format = DXGI_FORMAT_R16G16_FLOAT;
-    g_rbDev->CreateUnorderedAccessView(g_rbMvFixTex, nullptr, &uv, u1); g_rbDev->CreateUnorderedAccessView(g_rbMvFixTex, nullptr, &uv, u0); g_rbDev->CreateUnorderedAccessView(g_rbMvFixTex, nullptr, &uv, u2);
+    g_rbDev->CreateUnorderedAccessView(g_rbMvFixTex, nullptr, &uv, u1); g_rbDev->CreateUnorderedAccessView(g_rbMvFixTex, nullptr, &uv, u2);
+    uv.Format = DXGI_FORMAT_R32G32_FLOAT; g_rbDev->CreateUnorderedAccessView(g_rbMvTileTex, nullptr, &uv, u0);
     RbBarrier(l, g_rbMvFixTex, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     l->SetComputeRootSignature(g_rbRoot); l->SetDescriptorHeaps(1, &g_rbHeap);
     l->SetComputeRootConstantBufferView(0, g_rbCb->GetGPUVirtualAddress() + 768 * a);
     D3D12_GPU_DESCRIPTOR_HANDLE gh = g_rbHeap->GetGPUDescriptorHandleForHeapStart(); gh.ptr += (UINT64)g_rbInc * 12 * a;
     l->SetComputeRootDescriptorTable(1, gh);
-    l->SetPipelineState(g_rbPsoMvFix); l->Dispatch(((UINT)md.Width + 15) / 16, (md.Height + 15) / 16, 1);
+    RbBarrier(l, g_rbMvTileTex, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    l->SetPipelineState(g_rbPsoMvTile); l->Dispatch(tw, th, 1);
+    RbBarrier(l, g_rbMvTileTex, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    l->SetPipelineState(g_rbPsoMvFix); l->Dispatch(tw, th, 1);
     RbBarrier(l, g_rbMvFixTex, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
     RbBarrier(l, mt.res, mt.state, D3D12_RESOURCE_STATE_COPY_DEST);
     l->CopyResource(mt.res, g_rbMvFixTex);
     RbBarrier(l, mt.res, D3D12_RESOURCE_STATE_COPY_DEST, mt.state);
+    if (k.own >= 2) {  // build 67: the rebuild (and `rbdump`) use the corrected vectors too
+        RbBarrier(l, g_rbMv[eye], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+        l->CopyResource(g_rbMv[eye], g_rbMvFixTex);
+        RbBarrier(l, g_rbMv[eye], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        RbDumpAtDlss(eye, l);
+    }
     c_rbMvFix++;
 }

@@ -41,6 +41,13 @@ static int __cdecl H_slConst(const void* values, const void* frame, const void* 
         const float* f = (const float*)(blk + 32);
         Log("SLCONST vp %d jitter %.3f %.3f mvscale %.4f %.4f | flags depthInv %u camMotionIncl %u mv3D %u reset %u | clipToPrevClip row0 %.4f %.4f %.4f %.4f row3 %.4f %.4f %.4f %.4f",
             n, f[80], f[81], f[82], f[83], blk[0x1bc], blk[0x1bd], blk[0x1be], blk[0x1bf], f[48], f[49], f[50], f[51], f[60], f[61], f[62], f[63]);
+        // build 67: the whole matrix, next to the mod's own clip-to-previous-clip of this eye (inverse current x previous)
+        float inv[16], ex[16] = {};
+        if (RbInv(g_rbCurVP[n - 1], inv)) for (int r = 0; r < 4; r++) for (int cc = 0; cc < 4; cc++) for (int k = 0; k < 4; k++) ex[r * 4 + cc] += inv[r * 4 + k] * g_rbPrevVP[n - 1][k * 4 + cc];
+        Log("SLC2P vp %d game  %.5f %.5f %.5f %.5f | %.5f %.5f %.5f %.5f | %.5f %.5f %.5f %.5f | %.5f %.5f %.5f %.5f", n,
+            f[48], f[49], f[50], f[51], f[52], f[53], f[54], f[55], f[56], f[57], f[58], f[59], f[60], f[61], f[62], f[63]);
+        Log("SLC2P vp %d mod   %.5f %.5f %.5f %.5f | %.5f %.5f %.5f %.5f | %.5f %.5f %.5f %.5f | %.5f %.5f %.5f %.5f", n,
+            ex[0], ex[1], ex[2], ex[3], ex[4], ex[5], ex[6], ex[7], ex[8], ex[9], ex[10], ex[11], ex[12], ex[13], ex[14], ex[15]);
     }
     alignas(8) uint8_t c[0x28]; VpCopy(vp, c, (uint32_t)n);
     return o_slConst(values, frame, c);
@@ -151,7 +158,7 @@ static void HistBefore(int eye, uint8_t* renderer, uint8_t* vd, uint8_t* rec, ui
         if (eye == 0) { g_jitterIdx = *(int32_t*)(renderer + 0xd98); if (g_drawCounter) g_drawCount = *g_drawCounter; }
         else { *(int32_t*)(renderer + 0xd98) = g_jitterIdx; if (g_drawCounter) *g_drawCounter = g_drawCount; }
     }
-    if (device && g_cbTableOk && WriteCallback(device, 0x200 | (uint64_t)eye)) c_eyeMarks++;
+    if (device && g_cbTableOk && WriteCallback(device, 0x200 | (uint64_t)eye | ((uint64_t)(g_rbMode >= 1 ? g_rbVPSeq : 0) << 16))) c_eyeMarks++;
 }
 static void HistAfter(int eye, uint8_t* rec_clean) {
     EyeHist& h = g_eh[eye];
@@ -168,6 +175,6 @@ static void HistLog() {
         (unsigned long long)c_eyeMarks.exchange(0), g_jitterIdx, g_drawCount);
     RbDumpWrite();
     RbScoreWrite();
-    if (g_rbMode >= 2) Log("REBUILD rebuilt %llu (own held image first %llu), ring busy %llu, DLSS vectors fixed %llu", (unsigned long long)c_rbRebuilds.exchange(0), (unsigned long long)c_rbOwn.exchange(0), (unsigned long long)c_rbBusy.exchange(0), (unsigned long long)c_rbMvFix.exchange(0));
+    if (g_rbMode >= 2) Log("REBUILD rebuilt %llu (own held image first %llu), ring busy %llu, DLSS vectors fixed %llu (draw matrices from the ring %llu, live %llu)", (unsigned long long)c_rbRebuilds.exchange(0), (unsigned long long)c_rbOwn.exchange(0), (unsigned long long)c_rbBusy.exchange(0), (unsigned long long)c_rbMvFix.exchange(0), (unsigned long long)c_rbVPRing.exchange(0), (unsigned long long)c_rbVPLive.exchange(0));
     if (g_rbMode) Log("REBUILD mode %d | per-eye copies %llu, without tags %llu | tags seen: depth %p motion %p", g_rbMode.load(), (unsigned long long)c_rbCopies.exchange(0), (unsigned long long)c_rbNoTag.exchange(0), (void*)g_rbTag[0].res, (void*)g_rbTag[1].res);
 }

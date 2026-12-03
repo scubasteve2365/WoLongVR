@@ -695,10 +695,10 @@ static void DumpNow() {
     std::string base;
     { std::lock_guard<std::mutex> lk(g_dumpMx); base.swap(g_dumpPath); }
     if (base.empty() || !g_shown) return;
-    for (int e = 0; e < 4; e++) {
-        ID3D11Texture2D* srcTex = e < 2 ? g_shown->xrTex[e] : e == 2 ? (g_shown->hasHud ? g_shown->xrTex[2] : nullptr) : MenuTexture();
+    for (int e = 0; e < 5; e++) {
+        ID3D11Texture2D* srcTex = e < 2 ? g_shown->xrTex[e] : e == 2 ? (g_shown->hasHud ? g_shown->xrTex[2] : nullptr) : e == 4 ? (g_shown->hasHudW ? g_shown->xrTex[3] : nullptr) : MenuTexture();
         if (!srcTex) continue;
-        bool bgr = e < 3 && g_bgra;
+        bool bgr = (e < 3 || e == 4) && g_bgra;
         D3D11_TEXTURE2D_DESC d; srcTex->GetDesc(&d);
         d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ; d.MiscFlags = 0;
         ID3D11Texture2D* st = nullptr;
@@ -706,7 +706,7 @@ static void DumpNow() {
         g_ctx->CopyResource(st, srcTex);
         D3D11_MAPPED_SUBRESOURCE m;
         if (SUCCEEDED(g_ctx->Map(st, 0, D3D11_MAP_READ, 0, &m))) {
-            std::string path = base + (e == 0 ? "_L.bmp" : e == 1 ? "_R.bmp" : e == 2 ? "_hud.bmp" : "_menu.bmp");
+            std::string path = base + (e == 0 ? "_L.bmp" : e == 1 ? "_R.bmp" : e == 2 ? "_hud.bmp" : e == 4 ? "_hudw.bmp" : "_menu.bmp");
             FILE* f = nullptr;
             if (fopen_s(&f, path.c_str(), "wb") == 0 && f) {
                 int w = (int)d.Width, h = (int)d.Height, row = w * 4;
@@ -865,8 +865,9 @@ static void CoverageTick() {
         g_ctx->Unmap(prev, 0);
         g_coverage = n / 4096.f;
         bool want = g_void ? g_coverage > 0.45f : g_coverage > 0.65f;
-        g_covHigh = want ? g_covHigh + 1 : 0;
-        if (want != g_void && (want ? g_covHigh >= 3 : true)) { g_void = want; Log("VOID %s (UI covers %.0f%% of the picture)", g_void ? "on: black behind the card" : "off", g_coverage * 100); }
+        // build 67: off also needs 3 readings in a row (Rebuilt Stereo showed single low readings as the card came in)
+        g_covHigh = want != g_void ? g_covHigh + 1 : 0;
+        if (want != g_void && g_covHigh >= 3) { g_covHigh = 0; g_void = want; Log("VOID %s (UI covers %.0f%% of the picture)", g_void ? "on: black behind the card" : "off", g_coverage * 100); }
     }
     // draw this frame's HUD alpha into the small target and copy it out
     const float zero[4] = {0, 0, 0, 0};

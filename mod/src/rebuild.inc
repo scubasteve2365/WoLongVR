@@ -17,6 +17,20 @@ static std::atomic<uint64_t> c_rbCopies{0}, c_rbNoTag{0};
 static std::mutex g_rbMx;
 // Each eye's camera at its last draw and the draw before (world-to-clip, record +0x100), for the motion vectors (build 52).
 static float g_rbCurVP[2][16], g_rbPrevVP[2][16];
+// Build 67: the command thread records an eye's DLSS call after the main thread may have moved on to that eye's next draw,
+// so the live g_rbCurVP / g_rbPrevVP can be a draw out of step there. Each draw's pair is kept in a ring, and the draw's
+// start marker in the command stream (0x200) carries its number, so the DLSS-time passes take that draw's own matrices.
+struct RbVPRec { float cur[16], prev[16]; int eye; uint32_t seq; };
+static RbVPRec g_rbVPRing[64];
+static uint32_t g_rbVPSeq = 0;               // main thread
+
+static std::atomic<uint64_t> c_rbVPRing{0}, c_rbVPLive{0};
+static const float* RbCmdVP(int eye, bool prev) {  // command thread: this draw's matrices if the ring still has them
+    uint32_t s = g_cmdVPSeq.load();
+    const RbVPRec& r = g_rbVPRing[s & 63];
+    if (s && r.seq == s && r.eye == eye) { c_rbVPRing++; return prev ? r.prev : r.cur; }
+    c_rbVPLive++; return prev ? g_rbPrevVP[eye] : g_rbCurVP[eye];
+}
 static float g_rbDumpVP[2][2][16];
 // DLSS jitter (scene pixels) of each eye's constants, and the one its depth copy was drawn with (build 61).
 static float g_rbJitNow[2][2], g_rbJitDepth[2][2];
@@ -43,6 +57,7 @@ static void RbBarrier(ID3D12GraphicsCommandList* l, ID3D12Resource* r, uint32_t 
     l->ResourceBarrier(1, &b);
 }
 static void RbDumpAtDlss(int eye, ID3D12GraphicsCommandList* list);
+static int RbMvFixMode();
 // At an eye's DLSS call (viewport 1 left, 2 right), before Streamline runs.
 static void RbCopyAtDlss(int vp, void* cmd) {
     if (!g_rbMode || vp < 1 || vp > 2 || !cmd) return;
@@ -83,7 +98,7 @@ static void RbCopyAtDlss(int vp, void* cmd) {
     list->ResourceBarrier(n, b);
     g_rbValid[eye] = true;
     c_rbCopies++;
-    RbDumpAtDlss(eye, list);
+    if (!(g_altEye && g_rbMode >= 2 && RbMvFixMode() >= 2)) RbDumpAtDlss(eye, list);  // build 67: mode 4 dumps the corrected vectors
 }
 
 // Lab `rbdump <path>`: at the next DLSS call of each eye, copy that eye's depth (plane 0, 32-bit float) and motion vectors
@@ -111,7 +126,7 @@ static void RbDumpAtDlss(int eye, ID3D12GraphicsCommandList* list) {
         RbBarrier(list, src, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
     dev->Release();
-    memcpy(g_rbDumpVP[eye][0], g_rbCurVP[eye], 64); memcpy(g_rbDumpVP[eye][1], g_rbPrevVP[eye], 64);
+    memcpy(g_rbDumpVP[eye][0], RbCmdVP(eye, false), 64); memcpy(g_rbDumpVP[eye][1], RbCmdVP(eye, true), 64);
     g_rbDumpLeft &= ~(1 << eye);
     if (!g_rbDumpLeft) g_rbDumpAt = GetTickCount64() + 2000;
 }
