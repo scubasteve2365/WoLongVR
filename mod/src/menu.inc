@@ -128,7 +128,9 @@ static void Build() {
             {"Rebuilt edge margin", Value, "Rebuilt Stereo only: each eye is drawn this much wider than your lens, with as many more pixels (sharpness stays the same, a little slower), so the rebuilt eye has picture past the edge when your head moves. Off, Small (2 %), Medium (4 %). From the next launch. Saved."},
             {"Resolution", Value, nullptr},
             {"DLSS", Value, "DLSS quality for VR. The value shows the mode running now. This row is applied at every launch; the game's own Graphics Settings (Resolution Scaling, Mode) change it at once while you play. Pick Game's setting to keep whatever you choose in the game. Quality is sharper but slower; Performance and Ultra Performance are faster. Off (test) turns DLSS off (slower): only to compare."},
-            {"Picture", Value, "How flat panels (HUD, menus, cards) reach the headset. Auto picks for your headset software: Steady for Virtual Desktop, Panel for SteamVR. Steady draws them into the 3D picture; Panel sends them as a separate sharp layer. Takes effect at once."}}},
+            {"Picture", Value, "How flat panels (HUD, menus, cards) reach the headset. Auto picks for your headset software: Steady for Virtual Desktop, Panel for SteamVR. Steady draws them into the 3D picture; Panel sends them as a separate sharp layer. Takes effect at once."},
+            {"Load VR baseline settings", Button, "Sets the game's own graphics settings back to what the mod sets on first install: Custom, Window mode, VSync off, frame rate priority, and ambient occlusion, reflections, motion blur, chromatic aberration, film grain, depth of field, lens flare and volumetric clouds off. DLSS follows the row above. Your other settings stay. Applies the next time you start the game. Press again to cancel."},
+            {"Load best VR performance", Button, "The VR baseline plus the fastest settings that keep both eyes clean: shadow quality, shadow distance, model detail and volumetric fog Low, subsurface scattering off, render scale 100%, DLSS on. Textures stay as they are (they cost memory, not speed). Applies the next time you start the game. Press again to cancel."}}},
         {"HUD", {
             {"HUD", Value, "Fixed: the game's HUD stays in place in the room, ahead of where you recentered. Follows head: it stays in front of your eyes wherever you look."},
             {"HUD size", Value, "Size of the HUD panel."},
@@ -169,6 +171,9 @@ static void ValueText(const std::string& l, char* out, size_t n) {
     else if (l == "HUD") sprintf_s(out, n, "%s", g_set.hudMode ? "Follows head" : "Fixed");
     else if (l == "Stereo") sprintf_s(out, n, "%s", DevRebuilt() ? "Rebuilt Stereo" : "Native");
     else if (l == "Rebuilt edge margin") { static const char* k[3] = {"Off", "Small", "Medium"}; sprintf_s(out, n, "%s (next launch)", k[g_set.rbEdgeMargin]); }
+    else if (l == "Load VR baseline settings" || l == "Load best VR performance") {
+        const int now = GetPrivateProfileIntW(L"Settings", L"LoadPreset", 0, (g_dir + L"\\WoLongVR.ini").c_str());
+        sprintf_s(out, n, "%s", now == (l == "Load VR baseline settings" ? 1 : 2) ? "Next launch" : ""); }
     else if (l == "Rebuilt outline") sprintf_s(out, n, "%s", DevRbEdge() == 6 ? "Full" : DevRbEdge() == 2 ? "Character only" : "Off");
     else if (l == "Rebuilt motion") { static const char* k[6] = {"Game's", "Fix", "Camera only", "Doubled", "Matched + DLSS", "Matched"}; int m = DevRbMotion(); sprintf_s(out, n, "%s", k[m >= 0 && m < 6 ? m : 0]); }
     else if (l == "Shadow cache fix") sprintf_s(out, n, "%s", DevCacheFix() ? "On" : "Off");
@@ -238,6 +243,12 @@ static void Press(const std::string& l) {
     Log("MENU pressed %s", l.c_str());
     if (l == "Snapshot") { g_snapAt = GetTickCount64() + 3000; return; }
     if (l == "Recenter") wxr::Recenter();
+    else if (l == "Load VR baseline settings" || l == "Load best VR performance") {  // build 73: applied by VrBaseline at the next launch
+        const std::wstring ini = (g_dir + L"\\WoLongVR.ini"); const int want = l == "Load VR baseline settings" ? 1 : 2;
+        const int now = GetPrivateProfileIntW(L"Settings", L"LoadPreset", 0, ini.c_str());
+        WritePrivateProfileStringW(L"Settings", L"LoadPreset", now == want ? L"0" : want == 1 ? L"1" : L"2", ini.c_str());
+        Log("MENU %s %s", l.c_str(), now == want ? "cancelled" : "set for the next launch");
+    }
     else if (l == "Close menu") { g_open = false; Log("MENU closed"); }
 }
 

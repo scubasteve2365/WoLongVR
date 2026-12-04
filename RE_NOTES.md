@@ -536,3 +536,16 @@ Exe 1.0.26.0, sha256 43600c45...e16fbb. Build 67 xinput1_4.dll sha256 b10efdf1a4
 - Title menu > Theater plays the story cutscenes (list: Yellow Heaven Must Rise, A Token of Bonds, ...). "Yellow Heaven Must Rise" is a video: it is drawn into the layout (UI) plane ("video_texture", HOOK_MAP RENDER_END), so the eye pictures are black and the whole video is in the HUD picture (`evidence/WoLongVR/2026-12-04/video/cs.png`: hud left, eye right). UI covers 97 to 100 %, the void is on ("VOID on" at 216 s), so the headset gets the video on the HUD panel (16:9, HudSize 1.5 at 1.6 m) with black around it. Subtitles are in the same picture. Nothing to build for "video cutscenes on a panel"; only Steve's view in the headset (size, distance) is open.
 - Boot logos (Team NINJA) and the autosave notice go the same way (void on at 13 s).
 - RigB saves backed up to C:\VRLab\backups\WoLongVR_saves_<date> before the menu run (nothing was saved).
+
+## 2026-12-04 (RigB, native): eye-mismatch hunt, spirit attacks and combat
+
+- `tools/spirit.sh` at the fort start: spirit attack (Y held), martial art (RB+Y), light combo (X x3), idle; at each, the right eye rebuilt from the left eye only (`rbpair ... 1 1`) and the real right eye of the same frame. Differences over 40 levels opened by 7 px (`spirit/sheet.png`): only thin edges at occlusions (branches, the banner pole), 0.2 to 0.8 % of pixels, same as idle. The spirit attack's gold effects, the martial art flames and the slash trails match between the eyes. No per-eye screen-space effect found.
+- Theater entries "Yellow Heaven Must Rise" and "A Token of Bonds" are videos, so DOF in real-time cutscenes cannot be checked there (DOF is off in the baseline anyway).
+- Trap: visiting the Theater makes the title menu remember its cursor there (system save), so `fort_start.sh` then opens the Theater. Restored `SYSTEMSAVEDATA00\SAVEDATA.BIN` from `C:\VRLab\backups\WoLongVR_saves_20261204_1238` (the post-Theater copy is `C:\VRLab\backups\SYSTEMSAVE_after_theater.BIN`). Back up the system save before any title-menu work.
+
+## 2026-12-04 (RigB): build 73, settings buttons
+
+- Performance tab buttons (STANDARDS items 5, 6): "Load VR baseline settings" and "Load best VR performance" set ini [Settings] LoadPreset 1 or 2 (press again cancels, the row shows "Next launch"); VrBaseline applies it before the game reads graphics_option.json and clears it. Baseline = first-install set (Custom, Window, VSync off, AO, SSR, motion blur, CA, film grain, DOF, lens flare off) plus volumetric clouds off and game_mode FPS_PRIORITY. Best performance = baseline plus shadow_quality, shadow_distance, model_lod, volumetric_fog LOW, subsurface_scattering OFF, rendering_resolution 100%, DLSS on (Performance only if it was off). Textures untouched.
+- "LOW" is a value name in the exe; the game kept the file as written after a full run (`evidence/WoLongVR/2026-12-04/b73/graphics_option_after.json`). RigB fort start, native, 72 Hz null, DLSS Balanced: GPU busy per draw 8.77 to 8.84 ms before, 8.51 to 8.57 after (about 3 %). RigB's file and ini restored afterwards.
+- Menu shot `b73/menu_set.png`; MENU log shows set and cancel.
+- Build 73 sha256 aaea84d083e0f636a5864ed7fcb04452543ae628ccaa0fd241a69f99e9642c5f, on RigA.

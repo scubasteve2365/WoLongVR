@@ -2,7 +2,7 @@
 
 Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
-**Now (2026-12-04, afternoon):** build 72 on RigA (sha256 06fdb88420db8815fff759d0c00e9f20ef734724fe8af93c5352de3d9f246a1c): Rebuilt outline Full (own picture empty, or held colour blended at a depth step -> other eye); paired: character box about 1 point (15 to 20 %) lower than build 70, doubled branches gone in lab zoom. Test row Rebuilt outline Full / Character only / Off. Carries build 70's focus fix (check FOCUS lines in his log). Next: glowing flames. Waiting on Steve's test.
+**Now (2026-12-04, late afternoon):** build 73 on RigA: build 72's Rebuilt outline work plus the two settings buttons (Performance tab, next launch). Eye-mismatch hunt in combat clean; video cutscenes already on the HUD panel (RE_NOTES). Next: README. Waiting on Steve's test of outline, focus, buttons, Theater video size.
 
 ## Build 69 presets
 Performance > Stereo and edge margin: Steve's saved choices. Test > Rebuilt motion: Matched (mode 5, not saved). Nothing else changed.
@@ -68,7 +68,7 @@ One feature per build, each behind a setting, measured on and off on RigB at the
 | Camera shake off | Applies | Game option, if it has one |
 | Video cutscenes on a panel | Works (RigB 2026-12-04) | Videos are drawn in the UI plane, so they show on the HUD panel with the void around it (Theater, RE_NOTES). Steve to judge size in the headset |
 | Works next to WoLongFix and ReShade | Applies | Proxy chain-loading |
-| Load VR baseline settings, Load best VR performance buttons | Applies, last | Touch every setting |
+| Load VR baseline settings, Load best VR performance buttons | Built (build 73) | Next launch; best performance about 3 % GPU at the fort |
 
 Steve 2026-11-26: no frame-rate fallback ever (full tick rate, dropped frames like any game); he lowers settings and resolution himself to hold 72, and raises resolution again once rebuilt stereo (alternate eye with depth rebuild, Phase 3) is in.
 

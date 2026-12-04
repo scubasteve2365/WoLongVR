@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 72";
+static const char* kVersion = "build 73";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -2623,7 +2623,10 @@ static LONG CALLBACK ExHandler(EXCEPTION_POINTERS* e) {
 // field and lens flare off (Steve, 2026-11-20). Once only (ini [Settings] BaselineDone); players may turn them back on.
 // A copy of the file as it was is kept next to it. Bloom has no option (not handled yet).
 static void VrBaseline() {
-    bool baseline = !GetPrivateProfileIntW(L"Settings", L"BaselineDone", 0, (g_dir + L"\\WoLongVR.ini").c_str());
+    // Build 73: the Performance tab buttons ask for the baseline (1) or the baseline plus best VR performance (2) at the next launch.
+    const int preset = GetPrivateProfileIntW(L"Settings", L"LoadPreset", 0, (g_dir + L"\\WoLongVR.ini").c_str());
+    if (preset) WritePrivateProfileStringW(L"Settings", L"LoadPreset", L"0", (g_dir + L"\\WoLongVR.ini").c_str());
+    bool baseline = preset >= 1 || !GetPrivateProfileIntW(L"Settings", L"BaselineDone", 0, (g_dir + L"\\WoLongVR.ini").c_str());
     wchar_t db[16]; GetPrivateProfileStringW(L"Settings", L"Dlss", L"2", db, 16, (g_dir + L"\\WoLongVR.ini").c_str());
     int dlss = _wtoi(db);
     wchar_t docs[MAX_PATH];
@@ -2647,7 +2650,14 @@ static void VrBaseline() {
     set("config_type", "CUSTOM"); set("vsync", "OFF");
     set("display_mode", "WINDOW");  // Fullscreen minimises on focus loss (hook map); the eye size was proven in Window mode
     for (const char* k : {"ambient_occlusion", "screen_space_reflection", "motion_blur", "chromatic_aberration", "film_grain", "dof", "lens_flare"}) set(k, "OFF");
+    set("volumetric_cloud", "OFF"); set("game_mode", "FPS_PRIORITY");
     }
+    if (preset == 2) {  // build 73, Load best VR performance (STANDARDS item 6): fastest settings that keep both eyes clean
+        for (const char* k : {"shadow_quality", "shadow_distance", "model_lod", "volumetric_fog"}) set(k, "LOW");
+        set("subsurface_scattering", "OFF"); set("rendering_resolution", "100%");
+        if (dlss < 1 || dlss > 4) { dlss = 3; WritePrivateProfileStringW(L"Settings", L"Dlss", L"3.000", (g_dir + L"\\WoLongVR.ini").c_str()); }  // DLSS on (Performance) if it was off
+    }
+    if (preset) Log("BASELINE button asked for %s", preset == 2 ? "best VR performance" : "the VR baseline");
     // Every launch (build 5): the mod menu's DLSS row. Steve can't reach the game's graphics page in VR, and his build 4
     // ran GPU-bound at 60 pairs a second on DLSS Quality (16 ms a pair against 13.9).
     static const char* kModes[5] = {nullptr, "QUALITY", "BALANCED", "PERFORMANCE", "ULTRA_PERFORMANCE"};
