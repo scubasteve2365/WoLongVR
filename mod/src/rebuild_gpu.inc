@@ -6,6 +6,7 @@
 static float g_rbVP[2][16];
 static std::atomic<int> g_rbFilter{0};  // build 67 lab `rbfilter`: 1 Catmull-Rom colour fetch (scored 0.1-0.3 dB worse than bilinear on RigB), 0 bilinear
 static bool g_rbVizAll = false;  // lab `rbviz 1`: every rebuilt eye shows where its pixels came from (build 68)
+static float g_rbNearB = 0, g_rbMoveB = 0, g_rbLumB = 0;  // lab `rbpairp near move`: the paired second picture with these instead (0: same)
 static int g_rbFiltB = -1; static bool g_rbVizB = true;  // lab `rbpairf F`: the paired second picture uses filter F instead of the source map
 static int g_pktNow = 0, g_pktPrev = 0;  // packet +0x256 of this pair and the one before (lab, build 67)
 static bool g_rbHaveVP = false;
@@ -402,11 +403,11 @@ static bool RbRunAs(ID3D12CommandQueue* q, int src, int dst, int mode, bool seco
     bool own = mode >= 3 && g_rbHeldOk[dst] && g_rbValid[dst] && g_saveTex[dst] && g_rbDepth[dst] && RbInv(g_rbHeldVP[dst], k.heldInv);
     if (own) memcpy(k.heldVP, g_rbHeldVP[dst], 64);
     k.own = own ? (mode == 7 ? 5 : mode >= 6 ? 4 : mode >= 5 ? 3 : mode >= 4 ? 2 : 1) : 0;
-    memcpy(k.srcPrev, g_rbPrevVP[src], 64); memcpy(k.heldPrev, g_rbPrevVP[dst], 64); k.moveThr = g_rbMoveThr.load(); k.lumThr = g_rbLumThr.load();
+    memcpy(k.srcPrev, g_rbPrevVP[src], 64); memcpy(k.heldPrev, g_rbPrevVP[dst], 64); k.moveThr = second && g_rbMoveB > 0 ? g_rbMoveB : g_rbMoveThr.load(); k.lumThr = second && g_rbLumB > 0 ? g_rbLumB : g_rbLumThr.load();
     // build 61: the depth pictures were drawn with DLSS's sub-pixel jitter; without it every rebuilt texel was off by up to
     // half a scene pixel, a different way each tick (Steve: the whole screen jitters in Rebuilt Stereo)
     memcpy(k.srcJit, g_rbJitDepth[src], 8); memcpy(k.heldJit, g_rbJitDepth[dst], 8);
-    k.jitSign = mode == 8 ? 1.f : mode == 9 ? -1.f : g_rbJitSign.load(); k.nearer = g_rbNearer.load(); k.viz = (second && g_rbVizB) || g_rbVizAll ? 1.f : 0.f; k.pad[0] = (uint32_t)(second && g_rbFiltB >= 0 ? g_rbFiltB : g_rbFilter.load());
+    k.jitSign = mode == 8 ? 1.f : mode == 9 ? -1.f : g_rbJitSign.load(); k.nearer = second && g_rbNearB > 0 ? g_rbNearB : g_rbNearer.load(); k.viz = (second && g_rbVizB) || g_rbVizAll ? 1.f : 0.f; k.pad[0] = (uint32_t)(second && g_rbFiltB >= 0 ? g_rbFiltB : g_rbFilter.load());
     static_assert(sizeof(RbConst) <= 768, "constants"); memcpy(g_rbCbMem + 768 * a, &k, sizeof k);
     D3D12_CPU_DESCRIPTOR_HANDLE h = g_rbHeap->GetCPUDescriptorHandleForHeapStart(); h.ptr += (SIZE_T)g_rbInc * 12 * a;
     D3D12_SHADER_RESOURCE_VIEW_DESC sv{}; sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D; sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; sv.Texture2D.MipLevels = 1;
@@ -503,7 +504,7 @@ static void RbAfterEye(ID3D12CommandQueue* q, int eye) {
 
 // At an eye's DLSS call in Rebuilt Stereo, after RbCopyAtDlss made this eye's depth and vector copies (game's list).
 static void RbMvFixAtDlss(int vp, void* cmd) {
-    if (!g_rbMvFixOn || !g_altEye || g_rbMode < 2 || vp < 1 || vp > 2 || !cmd || !g_rbDev || !g_rbRoot) return;
+    if (!g_rbMvFixOn || (!g_altEye && g_rbMvFixOn.load() != 5) || g_rbMode < 2 || vp < 1 || vp > 2 || !cmd || !g_rbDev || !g_rbRoot) return;
     int eye = vp - 1;
     RbTagged mt; { std::lock_guard<std::mutex> lk(g_rbMx); mt = g_rbTag[1]; }
     if (!mt.res || !g_rbMv[eye] || !g_rbDepth[eye] || !g_rbValid[eye]) return;

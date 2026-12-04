@@ -98,7 +98,7 @@ static void RbCopyAtDlss(int vp, void* cmd) {
     list->ResourceBarrier(n, b);
     g_rbValid[eye] = true;
     c_rbCopies++;
-    if (!(g_altEye && g_rbMode >= 2 && RbMvFixMode() >= 2 && RbMvCopyOn())) RbDumpAtDlss(eye, list);  // build 67: mode 4 dumps the corrected vectors
+    if (!((g_altEye || RbMvFixMode() == 5) && g_rbMode >= 2 && RbMvFixMode() >= 2 && RbMvCopyOn())) RbDumpAtDlss(eye, list);  // build 67: mode 4 dumps the corrected vectors
 }
 
 // Lab `rbdump <path>`: at the next DLSS call of each eye, copy that eye's depth (plane 0, 32-bit float) and motion vectors

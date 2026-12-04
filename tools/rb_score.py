@@ -16,6 +16,10 @@ def score(a, b, name):
 score(rb, real, 'rebuilt A vs real'); score(src, real, 'left (unmoved) vs real')
 if rbB is not None: score(rbB, real, 'rebuilt B vs real')
 h, w = real.shape[:2]
+# build 70: the character box (third person: centre, lower half), where Steve sees ghosting while the camera spins
+by0, by1, bx0, bx1 = int(h * 0.40), int(h * 0.95), int(w * 0.35), int(w * 0.65)
+score(rb[by0:by1, bx0:bx1], real[by0:by1, bx0:bx1], 'character box A')
+if rbB is not None: score(rbB[by0:by1, bx0:bx1], real[by0:by1, bx0:bx1], 'character box B')
 out = np.concatenate([src, rb, real], 1).clip(0, 255).astype(np.uint8)
 Image.fromarray(out).resize((w * 3 // 4, h // 4)).save(P + '_cmp.jpg', quality=85)
 err = (np.abs(rb - real).max(axis=2) * 3).clip(0, 255).astype(np.uint8)

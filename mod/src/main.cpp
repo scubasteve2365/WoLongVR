@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 69";
+static const char* kVersion = "build 70";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -1802,7 +1802,22 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
             HWND gw = *(HWND*)(app + 0x918);
             if (gw && tries < 5 && GetTickCount64() - vrSince < 40000 && GetForegroundWindow() != gw) {  // only in the first 40 s: never steal focus later
                 static ULONGLONG next = 0; ULONGLONG now = GetTickCount64();
-                if (now > next) { next = now + 2000; tries++; BOOL ok = SetForegroundWindow(gw); Log("FOCUS the game window was not in front: SetForegroundWindow %s (try %d)", ok ? "ok" : "refused", tries); }
+                if (now > next) { next = now + 2000; tries++;
+                    // Build 70 (Steve, build 69: another window comes to the front at every boot; SetForegroundWindow alone was
+                    // refused 5 of 5 on RigA): say who holds the front, then join that window's input thread to the game
+                    // window's for the switch, and if Windows still refuses, a zero Alt tap (lets a process take the front).
+                    HWND fg = GetForegroundWindow(); char title[96] = "", exe[MAX_PATH] = "?"; DWORD fpid = 0;
+                    DWORD ftid = fg ? GetWindowThreadProcessId(fg, &fpid) : 0, gtid = GetWindowThreadProcessId(gw, nullptr);
+                    if (fg) GetWindowTextA(fg, title, sizeof title);
+                    if (HANDLE ph = fpid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, fpid) : nullptr) { DWORD n = MAX_PATH; QueryFullProcessImageNameA(ph, 0, exe, &n); CloseHandle(ph); }
+                    bool att = ftid && gtid && ftid != gtid && AttachThreadInput(ftid, gtid, TRUE);
+                    BringWindowToTop(gw); BOOL ok = SetForegroundWindow(gw);
+                    if (att) AttachThreadInput(ftid, gtid, FALSE);
+                    bool alt = false;
+                    if (!ok) { INPUT in[2] = {}; in[0].type = in[1].type = INPUT_KEYBOARD; in[0].ki.wVk = in[1].ki.wVk = VK_MENU; in[1].ki.dwFlags = KEYEVENTF_KEYUP;
+                               SendInput(2, in, sizeof(INPUT)); alt = true; ok = SetForegroundWindow(gw); }
+                    Log("FOCUS in front was \"%s\" (%s): game window %s (try %d, joined input %d, alt tap %d)", title, exe, ok && GetForegroundWindow() == gw ? "now in front" : "still refused", tries, (int)att, (int)alt);
+                }
             }
         }
         g_decoupled = g_set.decoupled != 0; g_worldScale = g_set.worldScale;
@@ -2213,6 +2228,7 @@ static void Command(const std::string& line) {
     else if (c == "rbmvfix") g_rbMvFixOn = (int)a;
     else if (c == "rbmvcopy") g_rbMvCopyFlag = (int)a;
     else if (c == "rbviz") g_rbVizAll = a != 0;
+    else if (c == "rbpairp") { float nb = 0, mb = 0, lb = 0; sscanf_s(line.c_str(), "%*s %f %f %f", &nb, &mb, &lb); g_rbNearB = nb; g_rbMoveB = mb; g_rbLumB = lb; Log("LAB paired B: nearer %.3f move %.4f lum %.3f", nb, mb, lb); }
     else if (c == "rbpair") { char b[300] = {}; int ma = 3, mb = 4; sscanf_s(line.c_str(), "%*s %299s %d %d", b, (unsigned)sizeof b, &ma, &mb); g_rbScorePath = b; g_rbPairA = ma; g_rbPairB = mb; g_rbScoreStep = 1; }
     else if (c == "rbscore1") g_rbPairA = -1;
     else if (c == "rbscore") { char b[300] = {}; sscanf_s(line.c_str(), "%*s %299s", b, (unsigned)sizeof b); g_rbScorePath = b; g_rbScoreStep = 1; g_rbPairA = -1; }
