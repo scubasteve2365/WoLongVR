@@ -7,7 +7,7 @@ static float g_rbVP[2][16];
 static std::atomic<int> g_rbFilter{0};  // build 67 lab `rbfilter`: 1 Catmull-Rom colour fetch (scored 0.1-0.3 dB worse than bilinear on RigB), 0 bilinear
 static bool g_rbVizAll = false;  // lab `rbviz 1`: every rebuilt eye shows where its pixels came from (build 68)
 static int g_rbEdgeB = -1;            // lab `rbpairp near move lum edge`: paired second picture's outline rules (-1: same)
-static std::atomic<int> g_rbEdge{2};  // lab `rbedge`: build 71 outline rules (bit 1 own nearer at centre, bit 2 own empty)
+static std::atomic<int> g_rbEdge{6};  // build 72: 6 = own empty (2) + held colour next to a nearer depth step (4)  // lab `rbedge`: build 71 outline rules (bit 1 own nearer at centre, bit 2 own empty)
 static float g_rbNearB = 0, g_rbMoveB = 0, g_rbLumB = 0;  // lab `rbpairp near move`: the paired second picture with these instead (0: same)
 static int g_rbFiltB = -1; static bool g_rbVizB = true;  // lab `rbpairf F`: the paired second picture uses filter F instead of the source map
 static int g_pktNow = 0, g_pktPrev = 0;  // packet +0x256 of this pair and the one before (lab, build 67)
@@ -163,6 +163,17 @@ static const char kRbHlsl[] =
 "            float2 s2 = float2(c2.x / c2.w * 0.5 + 0.5, -c2.y / c2.w * 0.5 + 0.5);\n"
 "            // build 66: past the edge of the own picture (the head turned), the drawn eye if it has something there\n"
 "            bool out2 = s2.x < 0 || s2.x > 1 || s2.y < 0 || s2.y > 1;\n"
+"            // build 72: the held colour next to a depth step is a blend of both sides (antialiasing, DLSS). Carried with the\n"
+"            // background it leaves a thin copy of the character's outline behind (lab zoom, fast spin). edge 4: held depth\n"
+"            // around the fetch has something clearly nearer than this point; edge 8: clearly farther. Take the drawn eye.\n"
+"            if ((edge & 12) && !out2 && best != 0) {\n"
+"                int2 hs = int2(s2 * float2(ds) - heldJit * jitSign); float hn = 0, hf = 1e9;\n"
+"                [unroll] for (int y3 = -1; y3 <= 1; y3++) [unroll] for (int x3 = -1; x3 <= 1; x3++) {\n"
+"                    float hd = heldDepth[clamp(hs + int2(x3, y3), int2(0, 0), int2(ds) - 1)];\n"
+"                    hn = max(hn, hd); hf = min(hf, hd > 0 ? hd : 0);\n"
+"                }\n"
+"                if (((edge & 4) && hn > d2 * nearer * nearer) || ((edge & 8) && hf * nearer * nearer < d2)) out2 = true;\n"
+"            }\n"
 "            if (!out2 || best == 0) {\n"
 "            float4 oc = Fetch(heldColor, s2);\n"
 "            // own = 5 (build 56): a shadow or light that moved by itself changes a still surface's colour without moving\n"

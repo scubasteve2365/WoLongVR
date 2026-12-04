@@ -519,3 +519,12 @@ Exe 1.0.26.0, sha256 43600c45...e16fbb. Build 67 xinput1_4.dll sha256 b10efdf1a4
 - Test tab row "Rebuilt outline" On (2, default) / Off (0), live, not saved. Smoke `tools/rb71.sh` (Rebuilt from the ini, 72 Hz): row toggles, 0 exceptions, menu shot `evidence/WoLongVR/2026-12-04/b71/menu_on_menu.png`.
 - Still open: the glowing horn flames (no depth) and the remaining outline errors; the lum rule never fires.
 - Build 71 sha256 d535ad6f9cf3c0f694af782b76a81a9343f7b5f49a81638bbac14c9cafe4d1b8, on RigA (deployed 11:53).
+
+## 2026-12-04 (RigB, 72 Hz null): build 72, blended edge colours (exe 1.0.26.0)
+
+- Error map (char box, build 71 rule on, fast spin, `evidence/WoLongVR/2026-12-04/b71/err_*.png`, `zoom.png`): most remaining error is thin copies of outlines left on the background (left of the arm, skirt fringes) and doubled tree branches, then grass sway. Cause: held colour next to a depth step is a blend of both sides (antialiasing, DLSS); fetched with the background's depth it travels with the background and leaves a faint outline copy.
+- Resolve edge bit 4: after picking the held fetch point, read held depth 3x3 there; if any is nearer than this point by more than nearer^2 (1.07^2), take the drawn eye (when it has something). Bit 8 (clearly farther, the inside of the outline) tested too: no gain.
+- Paired, A = build 71 (edge 2): B = 6 box -0.46 / -0.32 / (bit 4 alone) -0.35, whole -0.84 / -0.19 / -0.14; B = 10 box +0.01; B = 14 box -0.16. Zoom `b71/zoom_e6.png`: the doubled branches are gone in B. Default now 6.
+- Test row "Rebuilt outline": Full (6, default) / Character only (2) / Off (0). Smoke `tools/rb71.sh` (now writes b72): cycles 0, 2, 6, 0 exceptions, rebuild 360 of 360.
+- Not done: glowing flames (no depth of their own), staircase on thin branches (depth at scene size).
+- Build 72 sha256 06fdb88420db8815fff759d0c00e9f20ef734724fe8af93c5352de3d9f246a1c, on RigA (deployed).

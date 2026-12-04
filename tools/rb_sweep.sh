@@ -6,7 +6,7 @@ py -3.12 games/WoLongVR/tools/nullhz.py 72 >/dev/null
 sed -i 's/^Dlss=.*/Dlss=3.000/' $G/WoLongVR.ini
 bash games/WoLongVR/tools/fort_start.sh >/dev/null 2>&1 || exit 1
 $L cmd "rebuild 6;rbpairf 0" >/dev/null; sleep 6
-for v in "0 0 0 2" "0.001 0 0 2" "0 0 0 6"; do set -- $v; t=n$1m$2l$3e$4
+for v in "0 0 0 6" "0 0 0 6 " "0 0 0 4"; do set -- $v; t=n$1m$2l$3e$4
   $L cmd "rbpairp $1 $2 $3 $4" >/dev/null; sleep 1
   for k in 1 2 3; do ($L pad "rs:0.7,0:4000" >/dev/null &); sleep 2; $L cmd "rbpair $E/${t}_$k 6 6" >/dev/null; sleep 4; done
   ($L pad "rs:-0.7,0:4000" >/dev/null &); sleep 2; $L cmd "rbpair $E/${t}_4 6 6" >/dev/null; sleep 4

@@ -2,7 +2,7 @@
 
 Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
-**Now (2026-12-04, midday):** build 71 on RigA (sha256 d535ad6f9cf3c0f694af782b76a81a9343f7b5f49a81638bbac14c9cafe4d1b8): Rebuilt outline rule (own picture empty at a texel -> other eye), character box error about 10 % lower in paired scoring; Test tab row Rebuilt outline On/Off. Also carries build 70's focus fix (check FOCUS lines in his log). Next: glowing horn flames, remaining outline error. Waiting on Steve's test.
+**Now (2026-12-04, afternoon):** build 72 on RigA (sha256 06fdb88420db8815fff759d0c00e9f20ef734724fe8af93c5352de3d9f246a1c): Rebuilt outline Full (own picture empty, or held colour blended at a depth step -> other eye); paired: character box about 1 point (15 to 20 %) lower than build 70, doubled branches gone in lab zoom. Test row Rebuilt outline Full / Character only / Off. Carries build 70's focus fix (check FOCUS lines in his log). Next: glowing flames. Waiting on Steve's test.
 
 ## Build 69 presets
 Performance > Stereo and edge margin: Steve's saved choices. Test > Rebuilt motion: Matched (mode 5, not saved). Nothing else changed.
