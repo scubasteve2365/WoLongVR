@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 70";
+static const char* kVersion = "build 71";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -936,6 +936,9 @@ static bool WriteCallback(uint8_t* device, uint64_t arg) {
 // Test row "Rebuilt motion" (build 64): 0 the game's vectors, 1 object part doubled, 2 camera motion only, 3 the game's x2.
 static int DevRbMotion() { return g_rbMvFixOn.load(); }
 static void DevSetRbMotion(int v) { g_rbMvFixOn = v; g_rbObjScale = 2.0f; }
+// Test row "Rebuilt outline" (build 71): 2 = own picture empty at this texel -> drawn eye (paired: box -0.6 to -0.8 points)
+static int DevRbEdge() { return g_rbEdge.load(); }
+static void DevSetRbEdge(int v) { g_rbEdge = v; }
 static float EyeScale() { return g_set.resolution * (1.f + g_rbMarginLaunch); }
 static bool DevRebuilt() { return g_altEye && g_rbMode >= 2; }
 static void DevSetRebuilt(bool on) {
@@ -2228,7 +2231,8 @@ static void Command(const std::string& line) {
     else if (c == "rbmvfix") g_rbMvFixOn = (int)a;
     else if (c == "rbmvcopy") g_rbMvCopyFlag = (int)a;
     else if (c == "rbviz") g_rbVizAll = a != 0;
-    else if (c == "rbpairp") { float nb = 0, mb = 0, lb = 0; sscanf_s(line.c_str(), "%*s %f %f %f", &nb, &mb, &lb); g_rbNearB = nb; g_rbMoveB = mb; g_rbLumB = lb; Log("LAB paired B: nearer %.3f move %.4f lum %.3f", nb, mb, lb); }
+    else if (c == "rbpairp") { float nb = 0, mb = 0, lb = 0; int eb = -1; sscanf_s(line.c_str(), "%*s %f %f %f %d", &nb, &mb, &lb, &eb); g_rbNearB = nb; g_rbMoveB = mb; g_rbLumB = lb; g_rbEdgeB = eb; Log("LAB paired B: nearer %.3f move %.4f lum %.3f edge %d", nb, mb, lb, eb); }
+    else if (c == "rbedge") { g_rbEdge = (int)a; Log("LAB rbedge %d", (int)a); }
     else if (c == "rbpair") { char b[300] = {}; int ma = 3, mb = 4; sscanf_s(line.c_str(), "%*s %299s %d %d", b, (unsigned)sizeof b, &ma, &mb); g_rbScorePath = b; g_rbPairA = ma; g_rbPairB = mb; g_rbScoreStep = 1; }
     else if (c == "rbscore1") g_rbPairA = -1;
     else if (c == "rbscore") { char b[300] = {}; sscanf_s(line.c_str(), "%*s %299s", b, (unsigned)sizeof b); g_rbScorePath = b; g_rbScoreStep = 1; g_rbPairA = -1; }

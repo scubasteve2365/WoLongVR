@@ -511,3 +511,11 @@ Exe 1.0.26.0, sha256 43600c45...e16fbb. Build 67 xinput1_4.dll sha256 b10efdf1a4
 - Source breakdown (`tools/rb_boxsrc.py`, fast spin): 94.5 % of the box from the own held picture; errors sit on the character's outline against the moving ground and on the glowing horn flames (no depth of their own, so they move with what is behind them).
 - Paired A/B on the same frame (`tools/rb_sweep.sh`, lab `rbpairp near move lum`; identical settings score exactly 0): nearer 1.03 / 1.15 / 1.30 and move 0.0008 / 0.003 change the box by under 0.1 %; the brightness rule (lum 0.15..5) changes nothing at all (branch not taken; to check). Thresholds are not the lever. Next: the outline band (depth at half size against full-size colour, Rift Apart step 9) and glows.
 - Build 70 sha256 85c27b037c58613bcc8b7c9ece79b6c6142426cc5aff325fd3c56e7a3d9bfe69.
+
+## 2026-12-04 (RigB, 72 Hz null): build 71, outline rule (exe 1.0.26.0)
+
+- Idea: just outside the character, the 3x3 nearest pick in Resolve (own map max, PickDepth) chooses the character's depth, so the held character colour lands where the drawn eye sees background. New Resolve rules on the centre texel only (constant `edge`, lab `rbedge`, paired B as 4th arg of `rbpairp`): bit 1 own centre clearly nearer than drawn centre -> drawn; bit 2 own centre empty and drawn centre not -> drawn.
+- Paired sweep (`tools/rb_sweep.sh`, native lab, DLSS Performance, fast spins, character box / whole picture, share off by more than 24): identity exactly 0. Rule 1: box +0.12, whole +0.07 (worse). Rule 2: box -0.81 / whole -0.54, repeat run box -0.62 / whole -0.34 (and -0.53 / -0.33 with a dead bit, same rule). Rules 1+2: box -0.16. So rule 2 alone, about a 10 % cut in the character box. Default now 2.
+- Test tab row "Rebuilt outline" On (2, default) / Off (0), live, not saved. Smoke `tools/rb71.sh` (Rebuilt from the ini, 72 Hz): row toggles, 0 exceptions, menu shot `evidence/WoLongVR/2026-12-04/b71/menu_on_menu.png`.
+- Still open: the glowing horn flames (no depth) and the remaining outline errors; the lum rule never fires.
+- Build 71 sha256 d535ad6f9cf3c0f694af782b76a81a9343f7b5f49a81638bbac14c9cafe4d1b8, on RigA (deployed 11:53).

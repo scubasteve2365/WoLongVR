@@ -6,6 +6,8 @@
 static float g_rbVP[2][16];
 static std::atomic<int> g_rbFilter{0};  // build 67 lab `rbfilter`: 1 Catmull-Rom colour fetch (scored 0.1-0.3 dB worse than bilinear on RigB), 0 bilinear
 static bool g_rbVizAll = false;  // lab `rbviz 1`: every rebuilt eye shows where its pixels came from (build 68)
+static int g_rbEdgeB = -1;            // lab `rbpairp near move lum edge`: paired second picture's outline rules (-1: same)
+static std::atomic<int> g_rbEdge{2};  // lab `rbedge`: build 71 outline rules (bit 1 own nearer at centre, bit 2 own empty)
 static float g_rbNearB = 0, g_rbMoveB = 0, g_rbLumB = 0;  // lab `rbpairp near move`: the paired second picture with these instead (0: same)
 static int g_rbFiltB = -1; static bool g_rbVizB = true;  // lab `rbpairf F`: the paired second picture uses filter F instead of the source map
 static int g_pktNow = 0, g_pktPrev = 0;  // packet +0x256 of this pair and the one before (lab, build 67)
@@ -23,7 +25,7 @@ static const char kRbHlsl[] =
 "cbuffer C : register(b0) {\n"
 "    row_major float4x4 srcInv; row_major float4x4 dstVP; row_major float4x4 dstInv; row_major float4x4 srcVP;\n"
 "    uint2 ds; uint2 os;\n"
-"    row_major float4x4 heldInv; row_major float4x4 heldVP; uint own; float nearer; uint filt; uint pad1;\n"
+"    row_major float4x4 heldInv; row_major float4x4 heldVP; uint own; float nearer; uint filt; uint edge;\n"
 "    row_major float4x4 srcPrev; row_major float4x4 heldPrev; float moveThr; float lumThr; float2 srcJit;\n"
 "    float2 heldJit; float jitSign; float viz;\n"
 "};\n"
@@ -146,6 +148,13 @@ static const char kRbHlsl[] =
 "        // own = 3 (build 53, guide step 8): things that move by themselves come from the drawn eye (this tick's pose):\n"
 "        // where the held image has a moving thing, and where the drawn eye sees a moving thing at about the same depth or nearer.\n"
 "        if (own >= 3 && best != 0 && ((ob & 1) || ((best & 1) && cd >= od * 0.97))) useOwn = false;\n"
+"        // build 71 outline: at this texel itself (not the 3x3 nearest). edge 1: the own picture holds something clearly\n"
+"        // nearer than what the drawn eye sees here (revealed background); edge 2: own has nothing, drawn has. Take drawn.\n"
+"        if (edge != 0 && useOwn && best != 0) {\n"
+"            uint oc1 = ownMap[m], dc1 = map[m];\n"
+"            if ((edge & 1) && oc1 != 0 && dc1 != 0 && asfloat(oc1) > asfloat(dc1) * nearer) useOwn = false;\n"
+"            if ((edge & 2) && oc1 == 0 && dc1 != 0) useOwn = false;\n"
+"        }\n"
 "        if (useOwn) {\n"
 "            float d2 = ob ? od : 1e-7;\n"
 "            if (own >= 4) { float pd = PickDepth(true, uv, m, n, ob); d2 = pd > 0 ? pd : 1e-7; }\n"
@@ -407,7 +416,7 @@ static bool RbRunAs(ID3D12CommandQueue* q, int src, int dst, int mode, bool seco
     // build 61: the depth pictures were drawn with DLSS's sub-pixel jitter; without it every rebuilt texel was off by up to
     // half a scene pixel, a different way each tick (Steve: the whole screen jitters in Rebuilt Stereo)
     memcpy(k.srcJit, g_rbJitDepth[src], 8); memcpy(k.heldJit, g_rbJitDepth[dst], 8);
-    k.jitSign = mode == 8 ? 1.f : mode == 9 ? -1.f : g_rbJitSign.load(); k.nearer = second && g_rbNearB > 0 ? g_rbNearB : g_rbNearer.load(); k.viz = (second && g_rbVizB) || g_rbVizAll ? 1.f : 0.f; k.pad[0] = (uint32_t)(second && g_rbFiltB >= 0 ? g_rbFiltB : g_rbFilter.load());
+    k.jitSign = mode == 8 ? 1.f : mode == 9 ? -1.f : g_rbJitSign.load(); k.nearer = second && g_rbNearB > 0 ? g_rbNearB : g_rbNearer.load(); k.viz = (second && g_rbVizB) || g_rbVizAll ? 1.f : 0.f; k.pad[0] = (uint32_t)(second && g_rbFiltB >= 0 ? g_rbFiltB : g_rbFilter.load()); k.pad[1] = (uint32_t)(second && g_rbEdgeB >= 0 ? g_rbEdgeB : g_rbEdge.load());
     static_assert(sizeof(RbConst) <= 768, "constants"); memcpy(g_rbCbMem + 768 * a, &k, sizeof k);
     D3D12_CPU_DESCRIPTOR_HANDLE h = g_rbHeap->GetCPUDescriptorHandleForHeapStart(); h.ptr += (SIZE_T)g_rbInc * 12 * a;
     D3D12_SHADER_RESOURCE_VIEW_DESC sv{}; sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D; sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; sv.Texture2D.MipLevels = 1;
