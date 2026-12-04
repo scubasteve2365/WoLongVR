@@ -1080,6 +1080,7 @@ static bool InsertUiCopy(uint8_t* device, int eye) {
     if (*(int*)top <= 0) return false;
     uint32_t no = ++g_drawNo;
     g_viewRing[no & 15] = g_drawViews;
+    if (g_rbMode >= 2) RbNoteDraw(no);  // build 74g: this draw's rebuild matrices under its number
     if (!WriteCallback(device, (uint64_t)eye | ((uint64_t)no << 16))) return false;
     return true;
 }
@@ -2062,7 +2063,7 @@ static void SubmitDraw(uint8_t* dev) {
                     bool hudA = g_hudPanel >= 2 && g_hudSaved && (int)(g_drawNo.load() - (uint32_t)g_hudSaved.load()) < 8 && g_hudTex;
                     g_altViews[eyeNow] = vEye; g_altHave[eyeNow] = true;
                     // Rebuilt Stereo (build 46): the eye not drawn is rebuilt for this tick from the drawn one, at its own camera.
-                    bool rebuilt = g_rbMode >= 2 && RbRun(q, eyeNow, eyeNow ^ 1);
+                    g_rbRunNo = no; bool rebuilt = g_rbMode >= 2 && RbRun(q, eyeNow, eyeNow ^ 1); g_rbRunNo = 0;
                     if (hudA) wxr::SubmitEye(q, g_hudTex, 2, vEye, true, D3D12_RESOURCE_STATE_COPY_DEST);
                     if (hudA && g_hudWhite && g_hudSavedW && (int)(g_drawNo.load() - (uint32_t)g_hudSavedW.load()) < 8 && g_hudTexW)
                         wxr::SubmitEye(q, g_hudTexW, 3, vEye, false, D3D12_RESOURCE_STATE_COPY_DEST);  // build 67: the UI over white too
@@ -2079,7 +2080,7 @@ static void SubmitDraw(uint8_t* dev) {
                     wxr::SubmitEye(q, g_hudTexW, 3, vEye, false, D3D12_RESOURCE_STATE_COPY_DEST);  // the UI over white, before the pair closes
                 wxr::SubmitEye(q, g_saveTex[eyeNow], eyeNow, vEye, eyeNow == 0 && !hud, D3D12_RESOURCE_STATE_COPY_DEST);
                 submitted:;
-                RbAfterEye(q, eyeNow);
+                g_rbRunNo = no; RbAfterEye(q, eyeNow); g_rbRunNo = 0;
             } else if (sizeOk && eyeNow == 4) { c_pMono++; wxr::SubmitEye(q, bb, 0, viewsNow, true); wxr::SubmitEye(q, bb, 1, viewsNow, false); }
             else if (sizeOk) { c_pDirect++; wxr::SubmitEye(q, bb, eyeNow, viewsNow, first); }
             bb->Release();
@@ -2421,6 +2422,7 @@ static void Command(const std::string& line) {
     else if (c == "rbmvcopy") g_rbMvCopyFlag = (int)a;
     else if (c == "rbviz") g_rbVizAll = a != 0;
     else if (c == "rbpairp") { float nb = 0, mb = 0, lb = 0; int eb = -1; sscanf_s(line.c_str(), "%*s %f %f %f %d", &nb, &mb, &lb, &eb); g_rbNearB = nb; g_rbMoveB = mb; g_rbLumB = lb; g_rbEdgeB = eb; Log("LAB paired B: nearer %.3f move %.4f lum %.3f edge %d", nb, mb, lb, eb); }
+    else if (c == "rbring") { g_rbRingOn = (int)a; Log("LAB rbring %d", (int)a); }
     else if (c == "rbedge") { g_rbEdge = (int)a; Log("LAB rbedge %d", (int)a); }
     else if (c == "rbpair") { char b[300] = {}; int ma = 3, mb = 4; sscanf_s(line.c_str(), "%*s %299s %d %d", b, (unsigned)sizeof b, &ma, &mb); g_rbScorePath = b; g_rbPairA = ma; g_rbPairB = mb; g_rbScoreStep = 1; }
     else if (c == "rbscore1") g_rbPairA = -1;

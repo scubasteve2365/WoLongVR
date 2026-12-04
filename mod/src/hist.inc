@@ -176,5 +176,6 @@ static void HistLog() {
     RbDumpWrite();
     RbScoreWrite();
     if (g_rbMode >= 2) Log("REBUILD rebuilt %llu (own held image first %llu), ring busy %llu, DLSS vectors fixed %llu (draw matrices from the ring %llu, live %llu)", (unsigned long long)c_rbRebuilds.exchange(0), (unsigned long long)c_rbOwn.exchange(0), (unsigned long long)c_rbBusy.exchange(0), (unsigned long long)c_rbMvFix.exchange(0), (unsigned long long)c_rbVPRing.exchange(0), (unsigned long long)c_rbVPLive.exchange(0));
+    if (g_rbMode >= 2) Log("RBRING %s: rebuilds with their draw's matrices %llu, of them different from the live ones %llu, draw not in the ring %llu", g_rbRingOn ? "on" : "off (lab)", (unsigned long long)c_rbRingUse.exchange(0), (unsigned long long)c_rbRingDiff.exchange(0), (unsigned long long)c_rbRingMiss.exchange(0));
     if (g_rbMode) Log("REBUILD mode %d | per-eye copies %llu, without tags %llu | tags seen: depth %p motion %p", g_rbMode.load(), (unsigned long long)c_rbCopies.exchange(0), (unsigned long long)c_rbNoTag.exchange(0), (void*)g_rbTag[0].res, (void*)g_rbTag[1].res);
 }

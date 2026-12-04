@@ -15,6 +15,21 @@ static bool g_rbHaveVP = false;
 // Guide step 6 (build 48): the camera each eye's saved picture and depth were drawn with (its "held" image).
 static float g_rbHeldVP[2][16];
 static bool g_rbHeldOk[2] = {false, false};
+// Build 74g (H2): the rebuild ran at Present with the live matrices above, which belong to the window thread's latest draw.
+// The saved picture can be an older draw (VIEWS lag). Each draw's matrices are now kept under its draw number (the same
+// number the views travel with) and the rebuild takes the ones of the draw whose picture it rebuilds from.
+struct RbDrawMats { uint32_t no; float vp[2][16], held[2][16], prev[2][16]; bool heldOk[2]; };
+static RbDrawMats g_rbDrawRing[16];
+static std::atomic<int> g_rbRingOn{1};      // lab `rbring 0|1`
+static uint32_t g_rbRunNo = 0;              // window thread: draw number of the picture the next RbRun rebuilds from (0: live)
+static std::atomic<uint64_t> c_rbRingUse{0}, c_rbRingDiff{0}, c_rbRingMiss{0};
+static void RbNoteDraw(uint32_t no) {  // window thread, when a draw gets its number (after its matrices were set)
+    RbDrawMats& r = g_rbDrawRing[no & 15];
+    r.no = 0;
+    memcpy(r.vp, g_rbVP, sizeof r.vp); memcpy(r.held, g_rbHeldVP, sizeof r.held); memcpy(r.prev, g_rbPrevVP, sizeof r.prev);
+    r.heldOk[0] = g_rbHeldOk[0]; r.heldOk[1] = g_rbHeldOk[1];
+    r.no = no;
+}
 
 // ---------------------------------------------------------------- step 4: rebuild one eye from the other (first version)
 // Guide step 5: clear a depth map, forward-splat every depth texel of the source eye into the target eye's view (nearest
@@ -509,16 +524,25 @@ static bool RbRunAs(ID3D12CommandQueue* q, int src, int dst, int mode, bool seco
     ID3D12Resource* out = second ? g_rbOut2 : g_rbOut;
     if (!ok || !out || !g_rbMap || !g_rbOwnMap) return false;
     RbConst k{};
-    if (!RbInv(g_rbVP[src], k.srcInv) || !RbInv(g_rbVP[dst], k.dstInv)) return false;
+    // build 74g (H2): the matrices of the draw whose picture is rebuilt from, when the caller gave its number
+    const float (*mVP)[16] = g_rbVP, (*mHeld)[16] = g_rbHeldVP, (*mPrev)[16] = g_rbPrevVP; const bool* mOk = g_rbHeldOk;
+    if (g_rbRunNo) {
+        const RbDrawMats& r = g_rbDrawRing[g_rbRunNo & 15];
+        if (r.no == g_rbRunNo) {
+            if (!second) { c_rbRingUse++; if (memcmp(r.vp, g_rbVP, sizeof r.vp) || memcmp(r.held, g_rbHeldVP, sizeof r.held) || memcmp(r.prev, g_rbPrevVP, sizeof r.prev)) c_rbRingDiff++; }
+            if (g_rbRingOn) { mVP = r.vp; mHeld = r.held; mPrev = r.prev; mOk = r.heldOk; }
+        } else if (!second) c_rbRingMiss++;
+    }
+    if (!RbInv(mVP[src], k.srcInv) || !RbInv(mVP[dst], k.dstInv)) return false;
     int a = RbSlot();
     if (a < 0) return false;
-    memcpy(k.dstVP, g_rbVP[dst], 64); memcpy(k.srcVP, g_rbVP[src], 64);
+    memcpy(k.dstVP, mVP[dst], 64); memcpy(k.srcVP, mVP[src], 64);
     k.ds[0] = g_rbW; k.ds[1] = g_rbH; k.os[0] = (uint32_t)cd.Width; k.os[1] = cd.Height;
     // own held image of the target eye: its saved picture and depth, with the camera they were drawn with
-    bool own = mode >= 3 && g_rbHeldOk[dst] && g_rbValid[dst] && g_saveTex[dst] && g_rbDepth[dst] && RbInv(g_rbHeldVP[dst], k.heldInv);
-    if (own) memcpy(k.heldVP, g_rbHeldVP[dst], 64);
+    bool own = mode >= 3 && mOk[dst] && g_rbValid[dst] && g_saveTex[dst] && g_rbDepth[dst] && RbInv(mHeld[dst], k.heldInv);
+    if (own) memcpy(k.heldVP, mHeld[dst], 64);
     k.own = own ? (mode == 7 ? 5 : mode >= 6 ? 4 : mode >= 5 ? 3 : mode >= 4 ? 2 : 1) : 0;
-    memcpy(k.srcPrev, g_rbPrevVP[src], 64); memcpy(k.heldPrev, g_rbPrevVP[dst], 64); k.moveThr = second && g_rbMoveB > 0 ? g_rbMoveB : g_rbMoveThr.load(); k.lumThr = second && g_rbLumB > 0 ? g_rbLumB : g_rbLumThr.load();
+    memcpy(k.srcPrev, mPrev[src], 64); memcpy(k.heldPrev, mPrev[dst], 64); k.moveThr = second && g_rbMoveB > 0 ? g_rbMoveB : g_rbMoveThr.load(); k.lumThr = second && g_rbLumB > 0 ? g_rbLumB : g_rbLumThr.load();
     // build 61: the depth pictures were drawn with DLSS's sub-pixel jitter; without it every rebuilt texel was off by up to
     // half a scene pixel, a different way each tick (Steve: the whole screen jitters in Rebuilt Stereo)
     memcpy(k.srcJit, g_rbJitDepth[src], 8); memcpy(k.heldJit, g_rbJitDepth[dst], 8);
