@@ -567,3 +567,12 @@ Steve, build 73: Full shimmers more in branches; ghosting around the character s
 | Character only | 6.25 % (A 7.17) | 6.27 % |
 | Full | 5.60 % (A 7.05) | 5.01 % |
 At rs 0.7 (build 72) the box was about 3 to 4 %. The same-frame lab does not see DLSS trailing in the drawn eye, which Steve may be seeing. Default back to Character only in build 74.
+
+## 2026-12-04 (RigB): build 75, in-world labels in Rebuilt Stereo and in-engine cutscene speed (exe 1.0.26.0)
+Steve, build 74: NPC names and prompts like RT Rest doubled in Rebuilt Stereo (the screen HUD did not); in-engine Theater scenes at about 2x with flames out of place; the Theater video judders.
+- Labels: the HUD panel takes the UI over black (colour) and over white (see-through mask). In Rebuilt Stereo they came from the left-eye draw and the next right-eye draw, a tick and an eye apart. Fixed HUD elements match, world-placed labels do not. Measured at full stick speed (`tools/ui75.sh`, evidence 2026-12-04/ui75b, crops.png): RT Rest prompt shifted 35 to 80 px between the two pictures without the fix, 0 to 5 px with it.
+- Build 75 fix (ini UiDual, default 1, lab `uidual`): in Rebuilt Stereo the left-eye draw runs the UI layout node twice, over black then over white (callback flags 0x1000 black, 0x2000 clear white, 0x4000 store as white); right-eye draws keep no HUD picture (0x8000). Running the layout node twice in one draw works (UIDUAL about 80 second passes a second, no faults).
+- Theater: entries 1 to 4 are videos (UI plane), 5 to 7 in-engine. On scene start the game writes 30 to its frame rate (app +0x484: "RATE game frame rate 30 -> 144"); the scene steps a fixed 1/30 per tick and ignores the time step. Flat game without the mod (`tools/theater_time.sh 5 flat`): "Awakening by the River" 73 s. With the mod at 144 Hz: about 19 s.
+- Build 75 fix (ini CutsceneRate, default 1, lab `cinerate`): when the game asks for 40 ticks a second or fewer, the mod keeps that rate (each tick shown for several headset frames, the runtime reprojects), and Rebuilt Stereo draws both eyes per tick meanwhile. At the end the game writes its earlier rate back (logged "the game asks for 144"), and the mod's normal rate returns. Lab: 150 ticks per 5 s during the scene, scene 75.2 to 148.1 s = 73 s, then 720 ticks per 5 s.
+- Theater video judder: not changed. The video is drawn into the UI at its own frame rate and shown on the HUD panel at 72 Hz.
+- Smoke test of build 75 in gameplay: lost (the log was overwritten by the ghosting thread's launch); redo before hand-off.
