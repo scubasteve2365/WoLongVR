@@ -2,7 +2,10 @@
 
 Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
-**Now (2026-12-04, evening):** build 74 on RigA. New Performance row "Rest screen filter" (Fast default, Game's): the rest screen's black and white filter is one full screen draw (pixel shader a7684d2416cff1a1) costing about 7 ms per eye at headset size; Fast leaves it out (RigB: rest screen 15.5 ms GPU per draw with it, 9.2 to 9.5 without, normal play 9.1). Test > Rebuilt outline default back to Character only (Steve, build 73: Full shimmers on branches). Full-speed spin scoring (rs 1.0): outline rules cut the off share in the character box from 7.9 % to 6.3 % (Character only) and 5.6 % (Full), ghost stays visible; Steve's call on what next (RE_NOTES). Release files from build 73 still drafted, not shipped.
+**Now (2026-12-04, late evening):** build 75 on RigA (xinput1_4.dll sha256 5a0396c6ed2adb68..., handed off 18:55 Eastern). Rebuilt Stereo draws the in-world HUD (NPC names, Rest prompt) once over black and once over white from the same draw (ini UiDual 1, lab `uidual`): prompt mismatch between eyes 0 to 5 px, was 35 to 80. In-engine cutscenes (game asks for 30 ticks) now run at the game's rate with alternate eye paused (ini CutsceneRate 1, lab `cinerate`): theater cutscene 73 s, same as flat. Theater videos (pre-rendered) still judder: they play at their own frame rate on the 72 Hz panel, no interpolation tried. Smoke 2026-12-04 at 72 Hz (evidence/WoLongVR/2026-12-04/b75/smoke.log): native 5 to 6 ms GPU per draw, Rebuilt 11 ms, no crash. Ghosting itself is in the separate ghosting thread (lock owner "ghost" in session_lock.json; this thread uses owner "phase2" via tools/lock.sh).
+
+## Build 75 presets
+Performance > Stereo, Rebuilt edge margin, DLSS, Rest screen filter: Steve's saved choices. Test > Rebuilt outline: Character only. UiDual and CutsceneRate on (ini, no menu row).
 
 ## Build 74 presets
 Performance > Stereo, Rebuilt edge margin, DLSS: Steve's saved choices. Performance > Rest screen filter: Fast (new, saved). Test > Rebuilt motion: Matched, Test > Rebuilt outline: Character only (not saved).
