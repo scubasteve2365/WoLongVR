@@ -209,7 +209,101 @@ static const char kRbHlsl[] =
 "        return;\n"
 "    }\n"
 "    outColor[id] = viz > 0 ? (own ? float4(1, 0, 0, 1) : float4(1, 1, 0, 1)) : Fetch(srcColor, s);\n"
-"}\n";
+"}\n"
+// Build 75: Resolve2 (outline bit 16), after Rift Apart VR's resolve (same author, MIT: TryOwn / TryOther and its "seen" check).
+// The first resolve never checked a fetch against the depth of the picture it fetches from. Where neither picture has the
+// spot (background uncovered by a camera spin that the drawn eye cannot see either, a band as wide as the eyes' parallax
+// beside the character), it took a far depth and fetched the held picture there, which is the character itself: a copy of
+// the character's edge beside the character, in one eye, every other frame. Here every depth guess must agree with the
+// depth of its source picture where it lands, no guess is taken from the 3x3 nearest (that grew outlines by a texel), and
+// a spot with no valid guess is filled from the nearest valid background texel around it (stretched), never from a far guess.
+R"HLSL(
+// One depth guess d (or the sky) for the output pixel on ray n, looked up in the held picture (fromOwn) or the drawn eye's.
+// Returns how far that picture's depth is from the guess where it lands (smaller is better), 1e9 when it shows something
+// else there or the spot is outside it. s: where to fetch the colour.
+float Try2(bool fromOwn, float2 n, float d, bool sky, out float2 s) {
+    s = 0;
+    float4 w = mul(float4(n, sky ? 1e-7 : d, 1), dstInv); w /= w.w;
+    float4 c = fromOwn ? mul(w, heldVP) : mul(w, srcVP);
+    if (c.w <= 0) return 1e9;
+    float3 q = c.xyz / c.w;
+    s = float2(q.x * 0.5 + 0.5, -q.y * 0.5 + 0.5);
+    if (s.x < 0 || s.x > 1 || s.y < 0 || s.y > 1) return 1e9;
+    float2 j = fromOwn ? heldJit : srcJit;
+    int2 st = clamp(int2(s * float2(ds) - j * jitSign), int2(0, 0), int2(ds) - 1);
+    float sd = 0;
+    if (fromOwn) sd = heldDepth[st]; else sd = srcDepth[st];
+    if (sky) return sd <= 0 ? 1.0 : 1e9;
+    if (sd > q.z * nearer || sd * nearer * nearer < q.z) return 1e9;  // reversed Z: larger is nearer
+    return abs(sd - q.z) / max(q.z, 1e-7);
+}
+[numthreads(16, 16, 1)] void Resolve2(uint2 id : SV_DispatchThreadID) {
+    if (any(id >= os)) return;
+    float2 uv = (float2(id) + 0.5) / float2(os);
+    float2 n = uv * 2 - 1; n.y = -n.y;
+    int2 m = int2(uv * float2(ds));
+    int2 b = int2(floor(uv * float2(ds) - 0.5));
+    float eo = 1e9, ed = 1e9; float2 so = 0, sdr = 0, s = 0; uint ko = 0, kd = 0;
+    // the four map texels around this pixel, each checked in its own source picture; the best agreeing one of each map
+    [unroll] for (int k = 0; k < 4; k++) {
+        int2 t = clamp(b + int2(k & 1, k >> 1), int2(0, 0), int2(ds) - 1);
+        uint a = own ? ownMap[t] : 0;
+        if (a) { float e = Try2(true, n, asfloat(a & ~1u), false, s); if (e < eo) { eo = e; so = s; ko = a; } }
+        uint c = map[t];
+        if (c) { float e2 = Try2(false, n, asfloat(c & ~1u), false, s); if (e2 < ed) { ed = e2; sdr = s; kd = c; } }
+    }
+    bool ownOk = eo < 1e8, drawnOk = ed < 1e8;
+    float od = asfloat(ko & ~1u), cd = asfloat(kd & ~1u);
+    // The drawn eye where the held picture has nothing valid, where it sees something clearly nearer (moved in front since),
+    // and for things that move by themselves (as the first resolve, own 3).
+    bool takeDrawn = drawnOk && (!ownOk || cd > od * nearer || (own >= 3 && ((ko & 1) || ((kd & 1) && cd >= od * 0.97))));
+    if (takeDrawn) { outColor[id] = viz > 0 ? float4(1, 0, 0, 1) : Fetch(srcColor, sdr); return; }
+    if (ownOk) { outColor[id] = viz > 0 ? float4(0, 0.8, 0, 1) : Fetch(heldColor, so); return; }
+    // sky (no depth, so never in a map): valid only where the source picture shows sky there too
+    if (own && Try2(true, n, 0, true, s) < 1e8) { outColor[id] = viz > 0 ? float4(0, 0.4, 0, 1) : Fetch(heldColor, s); return; }
+    if (Try2(false, n, 0, true, s) < 1e8) { outColor[id] = viz > 0 ? float4(0.5, 0, 0, 1) : Fetch(srcColor, s); return; }
+    // Seen by neither picture. Walk out in 8 directions to the first texel with a valid guess of its own (or valid sky).
+    // Of those, leave out the nearest thing (the outline that uncovered this spot) and take the closest of the rest:
+    // its colour is stretched over the gap.
+    float hk[8] = {0, 0, 0, 0, 0, 0, 0, 0}; float hr[8] = {0, 0, 0, 0, 0, 0, 0, 0}; bool ho[8] = {false, false, false, false, false, false, false, false};
+    float2 hs[8] = {float2(0, 0), float2(0, 0), float2(0, 0), float2(0, 0), float2(0, 0), float2(0, 0), float2(0, 0), float2(0, 0)};
+    float kn = 0;
+    [loop] for (int i = 0; i < 8; i++) {
+        int2 dir = int2(i == 0 || i == 1 || i == 7 ? 1 : i == 3 || i == 4 || i == 5 ? -1 : 0, i == 1 || i == 2 || i == 3 ? 1 : i == 5 || i == 6 || i == 7 ? -1 : 0);
+        hr[i] = 0; hk[i] = 0; hs[i] = 0; ho[i] = false;
+        [loop] for (int r = 1; r <= 24; r++) {
+            int2 t2 = m + dir * r;
+            if (t2.x < 0 || t2.y < 0 || t2.x >= (int)ds.x || t2.y >= (int)ds.y) break;
+            float2 nt = (float2(t2) + 0.5) / float2(ds) * 2 - 1; nt.y = -nt.y;
+            uint a2 = own ? ownMap[t2] : 0; uint c2 = map[t2];
+            bool hit = false;
+            if (a2 && Try2(true, nt, asfloat(a2 & ~1u), false, s) < 1e8) { hit = true; ho[i] = true; hk[i] = asfloat(a2 & ~1u); }
+            else if (c2 && Try2(false, nt, asfloat(c2 & ~1u), false, s) < 1e8) { hit = true; hk[i] = asfloat(c2 & ~1u); }
+            else if (!a2 && !c2) {
+                if (own && Try2(true, nt, 0, true, s) < 1e8) { hit = true; ho[i] = true; }
+                else if (Try2(false, nt, 0, true, s) < 1e8) hit = true;
+            }
+            if (hit) { hs[i] = s; hr[i] = r * ((dir.x != 0 && dir.y != 0) ? 1.414 : 1.0); kn = max(kn, hk[i]); break; }
+        }
+    }
+    int pick = -1; float pr = 1e9;
+    [loop] for (int i2 = 0; i2 < 8; i2++) if (hr[i2] > 0 && hk[i2] * nearer < kn && hr[i2] < pr) { pr = hr[i2]; pick = i2; }
+    if (pick < 0) { [loop] for (int i3 = 0; i3 < 8; i3++) if (hr[i3] > 0 && hr[i3] < pr) { pr = hr[i3]; pick = i3; } }
+    if (pick >= 0) {
+        float4 col = 0;
+        if (ho[pick]) col = Fetch(heldColor, hs[pick]); else col = Fetch(srcColor, hs[pick]);
+        outColor[id] = viz > 0 ? float4(0, 0, 1, 1) : col;
+        return;
+    }
+    // last resort (nothing valid within reach): the held picture turned to this view, as the first resolve did
+    float4 w9 = mul(float4(n, 1e-7, 1), dstInv); w9 /= w9.w;
+    float4 c9 = own ? mul(w9, heldVP) : mul(w9, srcVP);
+    float2 s9 = saturate(float2(c9.x / c9.w * 0.5 + 0.5, -c9.y / c9.w * 0.5 + 0.5));
+    float4 col9 = 0;
+    if (own) col9 = Fetch(heldColor, s9); else col9 = Fetch(srcColor, s9);
+    outColor[id] = viz > 0 ? float4(1, 0, 1, 1) : col9;
+}
+)HLSL";
 // Guide step 10 (build 57): in Rebuilt Stereo each eye's DLSS history is two ticks old. The camera part of the game's
 // vectors follows the eye's own previous camera (two ticks), but things moving by themselves carry one tick of movement,
 // so DLSS is told they moved half as far and trails them. Right before an eye's DLSS call, the vectors are split into
@@ -290,6 +384,7 @@ static std::atomic<float> g_rbNearer{1.07f};  // drawn eye where it sees somethi
 static ID3D12Device* g_rbDev = nullptr;
 static ID3D12RootSignature* g_rbRoot = nullptr;
 static ID3D12PipelineState *g_rbPsoMvTile = nullptr, *g_rbPsoMvFix = nullptr, *g_rbPsoClear = nullptr, *g_rbPsoSplat = nullptr, *g_rbPsoResolve = nullptr, *g_rbPsoSplatOwn = nullptr;
+static ID3D12PipelineState* g_rbPsoResolve2 = nullptr;  // build 75: outline bit 16
 static ID3D12DescriptorHeap* g_rbHeap = nullptr; static UINT g_rbInc = 0;
 static ID3D12Resource *g_rbOwnMap = nullptr, *g_rbMap = nullptr, *g_rbOut = nullptr, *g_rbCb = nullptr; static uint8_t* g_rbCbMem = nullptr;
 static const int kRbRing = 16;  // build 51: 4 was too few for paired scoring (a busy slot skipped a readback)
@@ -328,8 +423,8 @@ static bool RbInitGpu(ID3D12Device* dev) {
     HMODULE dc = LoadLibraryW(L"d3dcompiler_47.dll");
     auto compile = dc ? (D3DCompileFn)GetProcAddress(dc, "D3DCompile") : nullptr;
     if (!compile) { Log("REBUILD d3dcompiler_47.dll missing"); return false; }
-    ID3DBlob* cs[4] = {}; const char* names[4] = {"Clear", "Splat", "Resolve", "SplatOwn"};
-    for (int i = 0; i < 4; i++) {
+    ID3DBlob* cs[5] = {}; const char* names[5] = {"Clear", "Splat", "Resolve", "SplatOwn", "Resolve2"};
+    for (int i = 0; i < 5; i++) {
         ID3DBlob* err = nullptr;
         if (FAILED(compile(kRbHlsl, sizeof kRbHlsl - 1, "rebuild", nullptr, nullptr, names[i], "cs_5_0", 0, 0, &cs[i], &err))) {
             Log("REBUILD shader %s: %s", names[i], err ? (const char*)err->GetBufferPointer() : "?"); return false; }
@@ -348,8 +443,8 @@ static bool RbInitGpu(ID3D12Device* dev) {
     auto ser = (HRESULT(WINAPI*)(const D3D12_ROOT_SIGNATURE_DESC*, D3D_ROOT_SIGNATURE_VERSION, ID3DBlob**, ID3DBlob**))GetProcAddress(GetModuleHandleW(L"d3d12.dll"), "D3D12SerializeRootSignature");
     if (!ser || FAILED(ser(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err))) { Log("REBUILD root signature failed"); return false; }
     if (FAILED(dev->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(), __uuidof(ID3D12RootSignature), (void**)&g_rbRoot))) return false;
-    ID3D12PipelineState** pso[4] = {&g_rbPsoClear, &g_rbPsoSplat, &g_rbPsoResolve, &g_rbPsoSplatOwn};
-    for (int i = 0; i < 4; i++) {
+    ID3D12PipelineState** pso[5] = {&g_rbPsoClear, &g_rbPsoSplat, &g_rbPsoResolve, &g_rbPsoSplatOwn, &g_rbPsoResolve2};
+    for (int i = 0; i < 5; i++) {
         D3D12_COMPUTE_PIPELINE_STATE_DESC pd{}; pd.pRootSignature = g_rbRoot; pd.CS.pShaderBytecode = cs[i]->GetBufferPointer(); pd.CS.BytecodeLength = cs[i]->GetBufferSize();
         if (FAILED(dev->CreateComputePipelineState(&pd, __uuidof(ID3D12PipelineState), (void**)pso[i]))) { Log("REBUILD pipeline %s failed", names[i]); g_rbRoot = nullptr; return false; }
     }
@@ -378,7 +473,7 @@ static bool RbInitGpu(ID3D12Device* dev) {
     g_rbList->Close();
     if (FAILED(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), (void**)&g_rbFence))) { g_rbRoot = nullptr; return false; }
     g_rbDev = dev; g_rbDev->AddRef(); g_rbGpuFailed = false;
-    Log("REBUILD compute ready (4 passes)");
+    Log("REBUILD compute ready (5 passes)");
     return true;
 }
 // Takes a free slot of the command ring, or -1.
@@ -455,7 +550,7 @@ static bool RbRunAs(ID3D12CommandQueue* q, int src, int dst, int mode, bool seco
     l->SetPipelineState(g_rbPsoSplat); l->Dispatch((g_rbW + 15) / 16, (g_rbH + 15) / 16, 1);
     if (own) { l->SetPipelineState(g_rbPsoSplatOwn); l->Dispatch((g_rbW + 15) / 16, (g_rbH + 15) / 16, 1); }
     l->ResourceBarrier(2, ub2);
-    l->SetPipelineState(g_rbPsoResolve); l->Dispatch(((UINT)cd.Width + 15) / 16, (cd.Height + 15) / 16, 1);
+    l->SetPipelineState((k.pad[1] & 16) && g_rbPsoResolve2 ? g_rbPsoResolve2 : g_rbPsoResolve); l->Dispatch(((UINT)cd.Width + 15) / 16, (cd.Height + 15) / 16, 1);  // build 75: outline bit 16 = Resolve2
     RbBarrier(l, out, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
     RbBarrier(l, g_saveTex[src], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
     if (own) RbBarrier(l, g_saveTex[dst], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
