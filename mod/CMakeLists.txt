@@ -18,10 +18,11 @@ target_compile_features(xinput1_4 PRIVATE cxx_std_17)
 target_compile_definitions(xinput1_4 PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(xinput1_4 PRIVATE minhook ws2_32 d3d11 d3d12 dxgi dinput8 dxguid windowscodecs ole32 oleaut32 winmm)
 set(OPENXR_DIR "C:/VRLab/bin/openxr_loader_1.1.65" CACHE PATH "Khronos OpenXR loader")
+set(FONT_FILE "C:/VRLab/bin/fonts/ebgaramond/EBGaramond.ttf" CACHE FILEPATH "EB Garamond font for the mod menu")
 target_include_directories(xinput1_4 PRIVATE ${OPENXR_DIR}/include ${IMGUI_DIR} ${IMGUI_DIR}/backends)
 set_property(TARGET xinput1_4 minhook PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
 add_custom_command(TARGET xinput1_4 POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:xinput1_4> ${CMAKE_CURRENT_SOURCE_DIR}/../build/xinput1_4.dll
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${OPENXR_DIR}/x64/bin/openxr_loader.dll ${CMAKE_CURRENT_SOURCE_DIR}/../build/openxr_loader.dll
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different C:/VRLab/bin/fonts/ebgaramond/EBGaramond.ttf ${CMAKE_CURRENT_SOURCE_DIR}/../build/fonts/EBGaramond.ttf)
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${FONT_FILE} ${CMAKE_CURRENT_SOURCE_DIR}/../build/fonts/EBGaramond.ttf)
 target_link_options(xinput1_4 PRIVATE "/MAP")

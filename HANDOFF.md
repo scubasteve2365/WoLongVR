@@ -2,7 +2,7 @@
 
 Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
-**Now (2026-12-04, late afternoon):** build 73 on RigA: build 72's Rebuilt outline work plus the two settings buttons (Performance tab, next launch). Eye-mismatch hunt in combat clean; video cutscenes already on the HUD panel (RE_NOTES). Next: README. Waiting on Steve's test of outline, focus, buttons, Theater video size.
+**Now (2026-12-04, late afternoon):** build 73 on RigA: build 72's Rebuilt outline work plus the two settings buttons (Performance tab, next launch). Eye-mismatch hunt in combat clean; video cutscenes already on the HUD panel (RE_NOTES). Release files drafted, not shipped: README.md (tab pictures in docs/), LICENSE (MIT), install/Install Wo Long VR.bat (tested on a stand-in folder: install, update, uninstall, keeps another xinput1_4.dll as the chain file), install/THIRD-PARTY-NOTICES.txt. Steve reviews the README before any release. Waiting on Steve's test of outline, focus, buttons, Theater video size.
 
 ## Build 69 presets
 Performance > Stereo and edge margin: Steve's saved choices. Test > Rebuilt motion: Matched (mode 5, not saved). Nothing else changed.

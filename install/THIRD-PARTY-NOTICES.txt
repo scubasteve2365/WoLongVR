@@ -1,0 +1,25 @@
+Wo Long VR includes these parts. Their licences are in the licences folder.
+
+MinHook (Tsuda Kageyu)
+  https://github.com/TsudaKageyu/minhook
+  BSD 2-Clause. Built into xinput1_4.dll.
+
+Dear ImGui 1.93.0 (Omar Cornut)
+  https://github.com/ocornut/imgui
+  MIT. Built into xinput1_4.dll (draws the mod menu).
+
+stb_image (Sean Barrett)
+  https://github.com/nothings/stb
+  Public domain (or MIT). Its zlib decoder is built into xinput1_4.dll.
+
+OpenXR loader 1.1.65 (Khronos Group)
+  https://github.com/KhronosGroup/OpenXR-SDK-Source
+  Apache-2.0. Unmodified, shipped as openxr_loader.dll.
+
+EB Garamond (Georg Duffner, Octavio Pardo)
+  https://github.com/octaviopardo/EBGaramond12
+  SIL Open Font License 1.1. Shipped as fonts\EBGaramond.ttf.
+
+The mod menu reads the game's own menu art from your installed game at run time. It is not copied or shipped.
+DLSS comes from the game's own files. Wo Long: Fallen Dynasty belongs to Koei Tecmo Games.
+This mod contains no game files.
