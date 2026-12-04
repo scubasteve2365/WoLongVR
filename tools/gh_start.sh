@@ -5,7 +5,7 @@
 cd /c/VRLab; L="py -3.12 tools/lab.py WoLongVR"
 bash games/WoLongVR_ghost/tools/gh_lock.sh take || exit 1
 $L steamvr_off >/dev/null; sleep 3
-py -3.12 tools/lab.py WoLongVR_ghost deploy || { echo "deploy failed"; bash games/WoLongVR_ghost/tools/gh_lock.sh drop; exit 1; }
+py -3.12 games/WoLongVR_ghost/tools/gh_deploy.py || { echo "deploy failed"; bash games/WoLongVR_ghost/tools/gh_lock.sh drop; exit 1; }
 $L launch >/dev/null || exit 1; sleep 20
 $L pad "wait:800 a:150 wait:6000" >/dev/null; $L pad "wait:800 start:200 wait:1500 a:250 wait:20000" > /dev/null
 "/c/Program Files (x86)/Steam/steamapps/common/SteamVR/bin/win64/vrcmd.exe" --hidedashboard >/dev/null; sleep 15

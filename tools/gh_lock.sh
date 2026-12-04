@@ -9,3 +9,6 @@ if [ -f $F ] && ! grep -q '"ghost"' $F; then
   if [ $age -lt 1200 ]; then echo "lock held: $(cat $F) ($age s old)"; exit 1; fi
 fi
 echo "{\"owner\":\"ghost\",\"since\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}" > $F
+# both sessions can write within the same second: read it back after a pause and give way if it is not ours any more
+sleep 4
+if ! grep -q '"ghost"' $F 2>/dev/null || tasklist | grep -qi '^WoLong.exe'; then echo "lost the lock: $(cat $F 2>/dev/null)"; exit 1; fi
