@@ -2,7 +2,7 @@
 
 Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
-**Now (2026-12-04):** build 69 on RigA (sha256 a752c031733221003a6bf65aeb051789ad10bcef5f7f42818bffaf00cea9ddb5). Head ghosting in Rebuilt Stereo: on head turns most of the rebuilt eye came from the other eye (source view, RE_NOTES 2026-12-04); Rebuilt motion "Matched" (now mode 5, default) corrects the motion for the rebuild only, DLSS keeps the game's vectors (build 67/68 Matched blurred DLSS while moving). Build 68 fixed the Test tab crash. Waiting on Steve's headset test.
+**Now (2026-12-04, afternoon):** build 70 on RigA (sha256 85c27b037c58613bcc8b7c9ece79b6c6142426cc5aff325fd3c56e7a3d9bfe69): focus at boot fix (logs who holds the front). Steve on build 69: Rebuilt Stereo a big improvement, DLSS Performance now; ghosting left around the character and some branches. Character work (RE_NOTES 2026-12-04 build 70): scoring set up, thresholds are not the lever; next the outline band and glows. Waiting on Steve's focus test.
 
 ## Build 69 presets
 Performance > Stereo and edge margin: Steve's saved choices. Test > Rebuilt motion: Matched (mode 5, not saved). Nothing else changed.
