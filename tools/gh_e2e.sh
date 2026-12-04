@@ -14,7 +14,7 @@ $L cmd "rebuild 0;alteye 0" >/dev/null; sleep 4; spin nat
 for e in $VARS; do $L cmd "rebuild 6;alteye 1;rbedge $e" >/dev/null; sleep 5; spin e$e; done
 $L cmd "rbedge 2" >/dev/null; sleep 6
 sleep 2; $L stop >/dev/null; sed -i "s/^Dlss=.*/$OLD/" $G/WoLongVR.ini
-cp $G/WoLongVR.log $E/WoLongVR.log; bash games/WoLongVR_ghost/tools/gh_lock.sh drop
+cp $G/WoLongVR.log $E/WoLongVR.log; bash games/WoLongVR_ghost/tools/gh_restore.sh
 py -3.12 games/WoLongVR/tools/nullhz.py 144 >/dev/null
 grep -E "RBRING|REBUILD rebuilt|VIEWS eye|DUMPSEQ|exception" $G/WoLongVR.log | tail -12
 py -3.12 games/WoLongVR_ghost/tools/gh_e2e.py $E nat $(for e in $VARS; do echo -n "e$e "; done)

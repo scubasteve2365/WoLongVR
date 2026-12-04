@@ -21,7 +21,7 @@ for dir in r l; do s=1.0; [ $dir = l ] && s=-1.0
   for k in 1 2; do ($L pad "rs:$s,0:2600" >/dev/null &); sleep 1.6; $L cmd "rbpair $E/viz${dir}_$k 6 6" >/dev/null; sleep 3.4; done
 done
 sleep 2; $L stop >/dev/null; sed -i "s/^Dlss=.*/$OLD/" $G/WoLongVR.ini
-cp $G/WoLongVR.log $E/WoLongVR.log; bash games/WoLongVR_ghost/tools/gh_lock.sh drop
+cp $G/WoLongVR.log $E/WoLongVR.log; bash games/WoLongVR_ghost/tools/gh_restore.sh
 py -3.12 games/WoLongVR/tools/nullhz.py 144 >/dev/null
 grep -E "REBUILD|RBPAIR|exception|crash" $G/WoLongVR.log | grep -v "score pictures" | tail -8
 py -3.12 games/WoLongVR_ghost/tools/gh_score.py $E
