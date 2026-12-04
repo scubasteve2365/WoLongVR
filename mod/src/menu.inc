@@ -136,7 +136,7 @@ static void Build() {
             {"HUD up / down", Value, "Moves the HUD panel up or down from eye height, in metres."},
             {"HUD distance", Value, "How far the HUD panel stands in front of you, in metres."}}},
         {"Test", {
-            {"Rebuilt motion", Value, "Test for the jitter in Rebuilt Stereo (only does something there). How DLSS is told things moved, since each eye's DLSS now runs every other frame. Game's: the game's own vectors. Fix: things that move by themselves doubled. Camera only: camera motion worked out by the mod, the game's vectors ignored. Doubled: the game's vectors times two. Matched (default, build 67): camera motion over each eye's own last two frames, worked out by the mod, plus the game's own movement of things, doubled. Takes effect at once. Not saved."}}},
+            {"Rebuilt motion", Value, "Rebuilt Stereo only. How DLSS is told things moved. Matched (default): the right motion for each eye, worked out by the mod. Game's: the game's own (the old way, ghosts when the head moves). Fix, Camera only, Doubled: older tests. Takes effect at once. Not saved."}}},
         {"Mod Menu", {
             {"Menu size", Value, "Size of this menu. It has its own place, separate from the HUD."},
             {"Menu left / right", Value, "Moves this menu left or right, in metres."},
@@ -255,7 +255,7 @@ static void Snapshot() {
         s.rows[i].button = t.rows[i].kind == Button;
     }
     const Row& r = t.rows[g_row];
-    if (r.explain) strcpy_s(s.explain, r.explain);
+    if (r.explain) strncpy_s(s.explain, r.explain, _TRUNCATE);  // build 68: never abort on a long text
     else {
         int nw, nh; NextEyeSize(&nw, &nh);
         sprintf_s(s.explain, "Sharpness of the 3D picture. 100%% is the size your headset asks for (%dx%d per eye). Running now: %dx%d. Next launch: %dx%d. Takes effect the next time you start the game.",

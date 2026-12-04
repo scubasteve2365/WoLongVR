@@ -9,7 +9,7 @@ struct MenuSnapshot {
     char tabs[6][24] = {};
     int rowCount = 0, row = 0;
     MenuRow rows[9] = {};
-    char explain[480] = "";
+    char explain[1024] = "";  // build 68: was 480; build 67's longer Rebuilt motion text overflowed strcpy_s and crashed the game (Steve)
     char footer[140] = "";
     char version[48] = "";
     float size = 1.0f, across = 0.0f, height = -0.15f, distance = 1.4f;  // placement: scale, metres right, metres up from eye height, metres away
