@@ -66,7 +66,7 @@ One feature per build, each behind a setting, measured on and off on RigB at the
 | HUD per element | **Skipped for now (Steve 2026-11-26)** | HUD fine as is |
 | Bow aiming | Fixed HUD: done (build 16, HUD follows aim). Follows head: **head aiming** (Steve 2026-11-26), eleventh Fable pass asked for the camera aim angles and an aiming flag | Steve: Fixed = reticle where the arrow goes; Follows head = head aiming |
 | Camera shake off | Applies | Game option, if it has one |
-| Video cutscenes on a panel | Applies | |
+| Video cutscenes on a panel | Works (RigB 2026-12-04) | Videos are drawn in the UI plane, so they show on the HUD panel with the void around it (Theater, RE_NOTES). Steve to judge size in the headset |
 | Works next to WoLongFix and ReShade | Applies | Proxy chain-loading |
 | Load VR baseline settings, Load best VR performance buttons | Applies, last | Touch every setting |
 

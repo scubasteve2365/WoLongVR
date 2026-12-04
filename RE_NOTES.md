@@ -528,3 +528,11 @@ Exe 1.0.26.0, sha256 43600c45...e16fbb. Build 67 xinput1_4.dll sha256 b10efdf1a4
 - Test row "Rebuilt outline": Full (6, default) / Character only (2) / Off (0). Smoke `tools/rb71.sh` (now writes b72): cycles 0, 2, 6, 0 exceptions, rebuild 360 of 360.
 - Not done: glowing flames (no depth of their own), staircase on thin branches (depth at scene size).
 - Build 72 sha256 06fdb88420db8815fff759d0c00e9f20ef734724fe8af93c5352de3d9f246a1c, on RigA (deployed).
+- Crash during the save load of a native lab launch (sweep, build 72): WoLong.exe+1877bc9 c0000005, stack +187abaf +4137608 +1376c6f, 62 s in, 3 s after "CACHE mapper ... in entry 7", before any lab command. Build 72's change (Resolve shader, only runs in the rebuild) was not active. Second load crash of this kind (build 58: +18c7483). Rerun next; watch for it.
+- Brightness rule (own 5, Resolve's lum branch): it never ran because the Stereo row's mode 6 sets own 4; only mode 7 sets 5. Paired A = mode 6, B = mode 7 (`rbpair ... 6 7`), edge 6, lum 0.25 / 0.45 / 0.6 / 0.6 / 0.8 / 1.5: box +0.27 / +0.11 / -0.22 / +0.02 / 0.00 / 0.00. Noise level, no gain: left off. Glowing flames (no depth) not fixable this way; kept as a known limit (as in Rift Apart).
+
+## 2026-12-04 (RigB): video cutscenes already reach the HUD panel
+
+- Title menu > Theater plays the story cutscenes (list: Yellow Heaven Must Rise, A Token of Bonds, ...). "Yellow Heaven Must Rise" is a video: it is drawn into the layout (UI) plane ("video_texture", HOOK_MAP RENDER_END), so the eye pictures are black and the whole video is in the HUD picture (`evidence/WoLongVR/2026-12-04/video/cs.png`: hud left, eye right). UI covers 97 to 100 %, the void is on ("VOID on" at 216 s), so the headset gets the video on the HUD panel (16:9, HudSize 1.5 at 1.6 m) with black around it. Subtitles are in the same picture. Nothing to build for "video cutscenes on a panel"; only Steve's view in the headset (size, distance) is open.
+- Boot logos (Team NINJA) and the autosave notice go the same way (void on at 13 s).
+- RigB saves backed up to C:\VRLab\backups\WoLongVR_saves_<date> before the menu run (nothing was saved).
