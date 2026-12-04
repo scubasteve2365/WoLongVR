@@ -2068,7 +2068,7 @@ static void SubmitDraw(uint8_t* dev) {
                     if (hudA && g_hudWhite && g_hudSavedW && (int)(g_drawNo.load() - (uint32_t)g_hudSavedW.load()) < 8 && g_hudTexW)
                         wxr::SubmitEye(q, g_hudTexW, 3, vEye, false, D3D12_RESOURCE_STATE_COPY_DEST);  // build 67: the UI over white too
                     for (int e = 0; e < 2; e++) {
-                        if (e != eyeNow && rebuilt) { wxr::SubmitEye(q, g_rbOut, e, vEye, e == 0 && !hudA, D3D12_RESOURCE_STATE_COPY_SOURCE); continue; }
+                        if (e != eyeNow && rebuilt) { wxr::SubmitEye(q, g_rbOut, e, vEye, e == 0 && !hudA, D3D12_RESOURCE_STATE_COPY_SOURCE); wxr::MarkRebuilt(e); continue; }
                         if (!g_altHave[e] || !g_saveTex[e]) continue;
                         if (e != eyeNow) c_altHeldSent++;
                         wxr::SubmitEye(q, g_saveTex[e], e, g_altViews[e], e == 0 && !hudA, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -2449,6 +2449,7 @@ static void Command(const std::string& line) {
     else if (c == "altwhite") { g_altWhiteMode = (int)a; Log("ALTUI white on mode %d", g_altWhiteMode); }
     else if (c == "hudpanel" && g_cbTableOk) g_hudPanel = (int)a;
     else if (c == "uipair" && g_resIdRender && n >= 3) { *(int*)(g_resIdRender - 8) = (int)a; *(int*)(g_resIdRender - 4) = (int)b; }
+    else if (c == "eyesnc") { char b[300]; int nn = 8; sscanf_s(line.c_str(), "%*s %d %299s", &nn, b, (unsigned)sizeof b); wxr::DumpSeqCrop(b, nn); }
     else if (c == "eyesn") { char b[300]; int nn = 8; sscanf_s(line.c_str(), "%*s %d %299s", &nn, b, (unsigned)sizeof b); wxr::DumpSeq(b, nn); }
     else if (c == "eyes") { char b[300]; sscanf_s(line.c_str(), "%*s %299s", b, (unsigned)sizeof b); wxr::DumpPair(b); }
     else if (c == "twice") g_twiceFlat = n >= 2 ? a : -2.f;

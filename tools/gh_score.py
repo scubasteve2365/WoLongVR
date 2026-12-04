@@ -22,7 +22,7 @@ rows = {}
 for t in sorted(glob.glob(os.path.join(E, '*_rebuilt.txt'))):
     P = t[:-12]; name = os.path.basename(P)
     m = re.match(r'(e\d+|viz)([rl])_(\d)', name)
-    if not m: continue
+    if not m or not all(os.path.exists(P + n + '.txt') for n in ('_rebuilt', '_rebuiltB', '_real')): continue
     a, b, r = load(P, '_rebuilt'), load(P, '_rebuiltB'), load(P, '_real')
     h, w = r.shape[:2]; s = box(h, w)
     ea, eb = np.abs(a - r).max(2) > 24, np.abs(b - r).max(2) > 24

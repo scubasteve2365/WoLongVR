@@ -112,6 +112,7 @@ struct Slot {
     uint64_t readyValue = 0;     // game fence value when both copies are done
     uint64_t releaseValue = 0;   // XR fence value when the XR side finished reading
     uint64_t seq = 0;
+    int rebuilt = -1;            // lab (ghost 74g): the eye that was rebuilt in this set, -1 none
     Views views;
 };
 static Slot g_slots[kSlots];
@@ -621,7 +622,7 @@ void SubmitEye(ID3D12CommandQueue* queue, ID3D12Resource* image, int eye, const 
         }
         if (!g_writing) { std::lock_guard<std::mutex> sl(g_statMx); g_stats.skippedNoRing++; return; }
         g_writing->views = used;
-        g_writing->hasHud = false; g_writing->hasHudW = false;
+        g_writing->hasHud = false; g_writing->hasHudW = false; g_writing->rebuilt = -1;
     }
     if (eye < 2) {  // build 39: each eye keeps the pose it was drawn with (alternate eye sends a held eye)
         Views& w = g_writing->views;
@@ -733,6 +734,7 @@ static void DumpNow() {
 // Lab: the next N shown pairs, consecutive, copied to staging first and written after (quarter size), to catch pictures
 // that alternate frame to frame.
 static std::string g_seqPath; static int g_seqWant = 0, g_seqHave = 0;
+static bool g_seqCrop = false; static int g_seqReb[16];  // ghost 74g: full-size character box crop; which eye was rebuilt
 static ID3D11Texture2D* g_seqTex[16][2];
 static uint64_t g_seqNo[16];
 static float g_seqYaw[16][2];  // build 67: each eye's submitted yaw (radians) per dumped frame
@@ -792,7 +794,9 @@ static void SnapNow() {
     }
     std::thread(WriteJpg, path, std::move(out), W, eh).detach();
 }
-void DumpSeq(const char* basePath, int n) { std::lock_guard<std::mutex> lk(g_dumpMx); g_seqPath = basePath; g_seqWant = n > 16 ? 16 : n; g_seqHave = 0; }
+void DumpSeq(const char* basePath, int n) { std::lock_guard<std::mutex> lk(g_dumpMx); g_seqPath = basePath; g_seqWant = n > 16 ? 16 : n; g_seqHave = 0; g_seqCrop = false; }
+void DumpSeqCrop(const char* basePath, int n) { std::lock_guard<std::mutex> lk(g_dumpMx); g_seqPath = basePath; g_seqWant = n > 16 ? 16 : n; g_seqHave = 0; g_seqCrop = true; }
+void MarkRebuilt(int eye) { if (g_writing) g_writing->rebuilt = eye; }
 static void SeqNow() {
     std::lock_guard<std::mutex> lk(g_dumpMx);
     if (!g_seqWant || !g_shown) return;
@@ -803,7 +807,7 @@ static void SeqNow() {
         if (!g_seqTex[i][e] && FAILED(g_dev->CreateTexture2D(&d, nullptr, &g_seqTex[i][e]))) { g_seqWant = 0; return; }
         g_ctx->CopyResource(g_seqTex[i][e], g_shown->xrTex[e]);
     }
-    g_seqNo[i] = g_shown->seq;
+    g_seqNo[i] = g_shown->seq; g_seqReb[i] = g_shown->rebuilt;
     for (int e = 0; e < 2; e++) {  // forward = rot * (0,0,-1)
         const float* q = g_shown->views.rot[e]; float x = q[0], y = q[1], z = q[2], w = q[3];
         float fx = -(2 * (x * z + w * y)), fz = -(1 - 2 * (x * x + y * y));
@@ -817,22 +821,23 @@ static void SeqNow() {
         char path[400]; sprintf_s(path, "%s_%02d_%c.bmp", g_seqPath.c_str(), k, e ? 'R' : 'L');
         FILE* f = nullptr;
         if (fopen_s(&f, path, "wb") == 0 && f) {
-            int w = (int)d.Width / 4, h = (int)d.Height / 4, row = w * 4;
+            int st = g_seqCrop ? 1 : 4, x0 = g_seqCrop ? (int)(d.Width * 0.35) : 0, y0 = g_seqCrop ? (int)(d.Height * 0.40) : 0;
+            int w = g_seqCrop ? (int)(d.Width * 0.30) : (int)d.Width / 4, h = g_seqCrop ? (int)(d.Height * 0.55) : (int)d.Height / 4, row = w * 4;
             BITMAPFILEHEADER fh{}; BITMAPINFOHEADER ih{};
             fh.bfType = 0x4d42; fh.bfOffBits = sizeof fh + sizeof ih; fh.bfSize = fh.bfOffBits + row * h;
             ih.biSize = sizeof ih; ih.biWidth = w; ih.biHeight = -h; ih.biPlanes = 1; ih.biBitCount = 32;
             fwrite(&fh, sizeof fh, 1, f); fwrite(&ih, sizeof ih, 1, f);
             std::vector<uint8_t> line(row);
             for (int y = 0; y < h; y++) {
-                const uint8_t* src = (const uint8_t*)m.pData + (size_t)(y * 4) * m.RowPitch;
-                for (int x = 0; x < w; x++) { memcpy(&line[x * 4], src + x * 16, 4); if (!g_bgra) std::swap(line[x * 4], line[x * 4 + 2]); }
+                const uint8_t* src = (const uint8_t*)m.pData + (size_t)(y0 + y * st) * m.RowPitch + (size_t)x0 * 4;
+                for (int x = 0; x < w; x++) { memcpy(&line[x * 4], src + x * 4 * st, 4); if (!g_bgra) std::swap(line[x * 4], line[x * 4 + 2]); }
                 fwrite(line.data(), row, 1, f);
             }
             fclose(f);
         }
         g_ctx->Unmap(g_seqTex[k][e], 0);
     }
-    { FILE* f = nullptr; if (fopen_s(&f, (g_seqPath + "_yaw.txt").c_str(), "w") == 0 && f) { for (int k = 0; k < g_seqWant; k++) fprintf(f, "%llu %.7f %.7f\n", (unsigned long long)g_seqNo[k], g_seqYaw[k][0], g_seqYaw[k][1]); fclose(f); } }
+    { FILE* f = nullptr; if (fopen_s(&f, (g_seqPath + "_yaw.txt").c_str(), "w") == 0 && f) { for (int k = 0; k < g_seqWant; k++) fprintf(f, "%llu %.7f %.7f %d\n", (unsigned long long)g_seqNo[k], g_seqYaw[k][0], g_seqYaw[k][1], g_seqReb[k]); fclose(f); } }
     Log("DUMPSEQ %d pairs to %s_NN_L/R.bmp, slot seq %llu..%llu", g_seqWant, g_seqPath.c_str(), (unsigned long long)g_seqNo[0], (unsigned long long)g_seqNo[g_seqWant - 1]);
     g_seqWant = 0;
 }
