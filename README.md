@@ -64,6 +64,7 @@ Settings are saved in `WoLongVR.ini` in the game folder.
 | Resolution | Sharpness of the 3D picture. 100% is the size your headset asks for. Next launch. |
 | DLSS | DLSS mode for VR, applied at every launch. Performance or Ultra Performance for speed, Quality for sharpness. Game's setting keeps what you choose in the game's own menu. |
 | Picture | How flat panels (HUD, menus, loading cards, videos) reach the headset. Auto picks for your headset software. |
+| Rest screen filter | Fast (default) leaves out the black and white filter of the rest screen (flags and shrines), which costs about as much as the rest of the picture at headset resolution. The rest screen then shows the world in colour at full speed. Game's keeps the filter. |
 | Load VR baseline settings | Puts the game's graphics settings back to what the mod sets on first install (see Game settings). Next launch; press again to cancel. |
 | Load best VR performance | The baseline plus the fastest settings that keep both eyes clean: shadows, model detail and fog Low, subsurface scattering off, DLSS on. Next launch; press again to cancel. |
 
@@ -77,7 +78,7 @@ The game's HUD sits on its own panel. Fixed (default) keeps it in place in the r
 
 ![Test tab](docs/menu_test.png)
 
-Settings for comparing Rebuilt Stereo methods. They are not saved and reset at each launch. Leave them on their defaults (Matched, Full) unless you are asked to test them.
+Settings for comparing Rebuilt Stereo methods. They are not saved and reset at each launch. Leave them on their defaults (Matched, Character only) unless you are asked to test them.
 
 ### Mod Menu
 

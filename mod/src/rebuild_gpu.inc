@@ -7,7 +7,7 @@ static float g_rbVP[2][16];
 static std::atomic<int> g_rbFilter{0};  // build 67 lab `rbfilter`: 1 Catmull-Rom colour fetch (scored 0.1-0.3 dB worse than bilinear on RigB), 0 bilinear
 static bool g_rbVizAll = false;  // lab `rbviz 1`: every rebuilt eye shows where its pixels came from (build 68)
 static int g_rbEdgeB = -1;            // lab `rbpairp near move lum edge`: paired second picture's outline rules (-1: same)
-static std::atomic<int> g_rbEdge{6};  // build 72: 6 = own empty (2) + held colour next to a nearer depth step (4)  // lab `rbedge`: build 71 outline rules (bit 1 own nearer at centre, bit 2 own empty)
+static std::atomic<int> g_rbEdge{2};  // build 74 default 2 (Steve, build 73: Full shimmers more on branches); 6 = own empty (2) + held colour next to a nearer depth step (4)  // lab `rbedge`: build 71 outline rules (bit 1 own nearer at centre, bit 2 own empty)
 static float g_rbNearB = 0, g_rbMoveB = 0, g_rbLumB = 0;  // lab `rbpairp near move`: the paired second picture with these instead (0: same)
 static int g_rbFiltB = -1; static bool g_rbVizB = true;  // lab `rbpairf F`: the paired second picture uses filter F instead of the source map
 static int g_pktNow = 0, g_pktPrev = 0;  // packet +0x256 of this pair and the one before (lab, build 67)

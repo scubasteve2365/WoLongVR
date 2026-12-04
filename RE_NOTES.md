@@ -549,3 +549,21 @@ Exe 1.0.26.0, sha256 43600c45...e16fbb. Build 67 xinput1_4.dll sha256 b10efdf1a4
 - "LOW" is a value name in the exe; the game kept the file as written after a full run (`evidence/WoLongVR/2026-12-04/b73/graphics_option_after.json`). RigB fort start, native, 72 Hz null, DLSS Balanced: GPU busy per draw 8.77 to 8.84 ms before, 8.51 to 8.57 after (about 3 %). RigB's file and ini restored afterwards.
 - Menu shot `b73/menu_set.png`; MENU log shows set and cancel.
 - Build 73 sha256 aaea84d083e0f636a5864ed7fcb04452543ae628ccaa0fd241a69f99e9642c5f, on RigA.
+
+## 2026-12-04 (RigB, 144 Hz null, native, DLSS Balanced): rest screen slowdown, build 74 (exe 1.0.26.0)
+Steve, build 73: performance tanks in the rest screen (flag at the start, RT Rest: black and white, level up). His log: GPU per draw 8.5 to 15.5 ms.
+- Lab tools added: `freezevr 1` (game time step 0 in VR too, so the bandit on the lab save cannot close the rest screen), `nodegpu` / `nodegpuread` (GPU timestamp before every render node of one left eye draw, through the engine's 0x71 callback command), `drawgpu <node>` (timestamp before every draw, indexed draw, dispatch and ExecuteIndirect on all command lists during that draw, with pixel shader id and viewport; read sorted by GPU time inside the node's window), `psskip <hash>` (leave out draws whose pipeline has that pixel shader). Scripts `tools/rest3.sh` to `rest6.sh`.
+- Same 308 render nodes in both states. Node 290 (vtable exe+2965528, late post processing) goes from about 4 ms to 8.3 to 9.5 ms. Skipping whole node vtables (fog 29353a0 and 15 others) changed nothing.
+- Inside node 290's window, the work sits on worker command lists. One extra draw only in the rest screen: DrawIndexedInstanced 6 indices (full screen quad) at 4200x3652, pixel shader id a7684d2416cff1a1 (first 8 bytes of the shader container hash, from a CreateGraphicsPipelineState hook installed at D3D12CreateDevice), 7.1 to 7.3 ms. The pipeline is made the first time the rest screen opens.
+- Leaving that draw out (`psskip`): 15.5 to 9.2 ms, same as normal play. Picture: the world in full colour instead of black and white with ink fog (evidence 2026-12-04/rest g_pair.png). Nothing else changes; HUD panel unaffected.
+- Build 74: menu Performance > Rest screen filter, Fast (default, ini RestFilter 0) leaves the draw out, Game's keeps it. Live. Log line `REST filter draws left out N`. Verified: rest screen 9.2 to 9.5 ms with Fast (b74.txt), toggled both ways from the menu (b74 smoke).
+- Draw hooks (SetPipelineState, DrawInstanced, DrawIndexedInstanced, Dispatch, RSSetViewports, ExecuteIndirect) now always installed at device creation; cost one thread-local compare per pipeline change.
+
+## 2026-12-04 (RigB, 72 Hz null): Rebuilt outline at full stick speed
+Steve, build 73: Full shimmers more in branches; ghosting around the character similar in all three; measure with full speed spins. Paired A/B, rs 1.0 both ways (`tools/rb_full.sh`), character box share off by more than 24:
+| Outline | Box | Whole |
+|---|---|---|
+| Off | 7.89 % (control 7.89 %) | 7.78 % |
+| Character only | 6.25 % (A 7.17) | 6.27 % |
+| Full | 5.60 % (A 7.05) | 5.01 % |
+At rs 0.7 (build 72) the box was about 3 to 4 %. The same-frame lab does not see DLSS trailing in the drawn eye, which Steve may be seeing. Default back to Character only in build 74.

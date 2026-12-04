@@ -18,6 +18,7 @@ struct Settings {
     int navVolume = 40;               // navigation sound, 0 = Off (Phase 2)
     int shadowDist = 0;
     int rbEdgeMargin = 1;             // Rebuilt Stereo edge margin: 0 Off, 1 Small 2 %, 2 Medium 4 % (next launch)               // 0 game's setting, 1 Low, 2 Normal, 3 High (graphics_option.json, next launch)
+    int restFilter = 0;               // build 74: rest screen filter, 0 Fast (left out), 1 Game's (live)
     int dlss = 2;                     // 0 the game's own, 1 Quality, 2 Balanced, 3 Performance, 4 Ultra Performance (next launch)
 };
 static const char* kDlssNames[6] = {"Game's setting", "Quality", "Balanced", "Performance", "Ultra Performance", "Off (test)"};
@@ -43,13 +44,14 @@ static void LoadSettings() {
     g_set.hudAim = (int)IniF(L"HudAim", 1.0f);
     g_set.navVolume = (int)IniF(L"NavVolume", 40.0f); if (g_set.navVolume < 0 || g_set.navVolume > 100) g_set.navVolume = 40;
     g_set.shadowDist = (int)IniF(L"ShadowDistance", 0.0f); if (g_set.shadowDist < 0 || g_set.shadowDist > 3) g_set.shadowDist = 0;
+    g_set.restFilter = (int)IniF(L"RestFilter", 0.0f) ? 1 : 0;
     g_set.dlss = (int)IniF(L"Dlss", 2.0f); if (g_set.dlss < 0 || g_set.dlss > 5) g_set.dlss = 2;
     Log("SETTINGS resolution %.2f hud %s size %.2f across %.2f height %.2f distance %.2f menu size %.2f across %.2f height %.2f distance %.2f menu key %d",
         g_set.resolution, g_set.hudMode ? "Follows head" : "Fixed", g_set.hudSize, g_set.hudAcross, g_set.hudHeight, g_set.hudDistance,
         g_set.menuSize, g_set.menuAcross, g_set.menuHeight, g_set.menuDistance, g_set.menuKey);
 }
 static void SaveSettings() {
-    SaveF(L"Resolution", g_set.resolution); SaveF(L"HudMode", (float)g_set.hudMode); SaveF(L"Dlss", (float)g_set.dlss); SaveF(L"ShadowDistance", (float)g_set.shadowDist); SaveF(L"NavVolume", (float)g_set.navVolume); SaveF(L"HudAim", (float)g_set.hudAim);
+    SaveF(L"Resolution", g_set.resolution); SaveF(L"HudMode", (float)g_set.hudMode); SaveF(L"Dlss", (float)g_set.dlss); SaveF(L"ShadowDistance", (float)g_set.shadowDist); SaveF(L"NavVolume", (float)g_set.navVolume); SaveF(L"HudAim", (float)g_set.hudAim); SaveF(L"RestFilter", (float)g_set.restFilter);
     SaveF(L"Picture", (float)g_set.picture); SaveF(L"WorldScale", g_set.worldScale); SaveF(L"DecoupledPitch", (float)g_set.decoupled);
     SaveF(L"HudSize", g_set.hudSize); SaveF(L"HudAcross", g_set.hudAcross); SaveF(L"HudHeight", g_set.hudHeight); SaveF(L"HudDistance", g_set.hudDistance);
     SaveF(L"MenuSize", g_set.menuSize); SaveF(L"MenuAcross", g_set.menuAcross); SaveF(L"MenuHeight", g_set.menuHeight); SaveF(L"MenuDistance", g_set.menuDistance);
@@ -129,6 +131,7 @@ static void Build() {
             {"Resolution", Value, nullptr},
             {"DLSS", Value, "DLSS quality for VR. The value shows the mode running now. This row is applied at every launch; the game's own Graphics Settings (Resolution Scaling, Mode) change it at once while you play. Pick Game's setting to keep whatever you choose in the game. Quality is sharper but slower; Performance and Ultra Performance are faster. Off (test) turns DLSS off (slower): only to compare."},
             {"Picture", Value, "How flat panels (HUD, menus, cards) reach the headset. Auto picks for your headset software: Steady for Virtual Desktop, Panel for SteamVR. Steady draws them into the 3D picture; Panel sends them as a separate sharp layer. Takes effect at once."},
+            {"Rest screen filter", Value, "The black and white filter the game puts over the world when you rest at a flag or shrine (level up, spells). At headset resolution it costs about as much as the whole rest of the picture, so the frame rate drops there. Fast leaves it out: the rest screen shows the world in colour at full speed. Game's keeps the filter (slow). Takes effect at once. Saved."},
             {"Load VR baseline settings", Button, "Sets the game's own graphics settings back to what the mod sets on first install: Custom, Window mode, VSync off, frame rate priority, and ambient occlusion, reflections, motion blur, chromatic aberration, film grain, depth of field, lens flare and volumetric clouds off. DLSS follows the row above. Your other settings stay. Applies the next time you start the game. Press again to cancel."},
             {"Load best VR performance", Button, "The VR baseline plus the fastest settings that keep both eyes clean: shadow quality, shadow distance, model detail and volumetric fog Low, subsurface scattering off, render scale 100%, DLSS on. Textures stay as they are (they cost memory, not speed). Applies the next time you start the game. Press again to cancel."}}},
         {"HUD", {
@@ -139,7 +142,7 @@ static void Build() {
             {"HUD distance", Value, "How far the HUD panel stands in front of you, in metres."}}},
         {"Test", {
             {"Rebuilt motion", Value, "Rebuilt Stereo only. Matched (default): the rebuilt eye follows your head with the right motion; DLSS keeps the game's own. Game's: the old way (ghosts when the head turns). Matched + DLSS: also changes DLSS (blurry). Fix, Camera only, Doubled: older tests. Takes effect at once. Not saved."},
-            {"Rebuilt outline", Value, "Rebuilt Stereo only. Full (default, build 72): at the edges of your character, branches and other near things, the rebuilt eye takes the other eye where its own last picture is empty or blends both sides, so no faint copy of the outline is left behind. Character only: build 71. Off: build 70. Takes effect at once. Not saved."}}},
+            {"Rebuilt outline", Value, "Rebuilt Stereo only. Character only (default): around your character, the rebuilt eye takes the other eye where its own last picture is empty. Full: also at branches and other near edges (less ghosting in turns, more shimmer in branches). Off: neither. Takes effect at once. Not saved."}}},
         {"Mod Menu", {
             {"Menu size", Value, "Size of this menu. It has its own place, separate from the HUD."},
             {"Menu left / right", Value, "Moves this menu left or right, in metres."},
@@ -167,6 +170,7 @@ static void ValueText(const std::string& l, char* out, size_t n) {
     else if (l == "World scale") sprintf_s(out, n, "%d%%", (int)lroundf(g_set.worldScale * 100));
     else if (l == "Navigation sound") { if (g_set.navVolume) sprintf_s(out, n, "%d%%", g_set.navVolume); else sprintf_s(out, n, "Off"); }
     else if (l == "Decoupled pitch") sprintf_s(out, n, "%s", g_set.decoupled ? "On" : "Off");
+    else if (l == "Rest screen filter") sprintf_s(out, n, "%s", g_set.restFilter ? "Game's" : "Fast");
     else if (l == "Picture") { static const char* k[3] = {"Auto", "Steady", "Panel"}; sprintf_s(out, n, "%s", k[g_set.picture]); }
     else if (l == "HUD") sprintf_s(out, n, "%s", g_set.hudMode ? "Follows head" : "Fixed");
     else if (l == "Stereo") sprintf_s(out, n, "%s", DevRebuilt() ? "Rebuilt Stereo" : "Native");
@@ -201,6 +205,7 @@ static void Change(const std::string& l, int dir) {
     else if (l == "World scale") g_set.worldScale = Step(g_set.worldScale, 0.05f, dir, 0.5f, 3.0f);
     else if (l == "Navigation sound") g_set.navVolume = std::max(0, std::min(100, g_set.navVolume + dir * 10));
     else if (l == "Decoupled pitch") g_set.decoupled = g_set.decoupled ? 0 : 1;
+    else if (l == "Rest screen filter") { g_set.restFilter = g_set.restFilter ? 0 : 1; g_restFast = g_set.restFilter == 0; Log("MENU rest screen filter %s", g_set.restFilter ? "Game's" : "Fast"); }
     else if (l == "Picture") { g_set.picture = (g_set.picture + dir + 3) % 3; wxr::SetPicture(g_set.picture); }
     else if (l == "HUD") g_set.hudMode = g_set.hudMode ? 0 : 1;
     else if (l == "Shadows fitted to flat view") { DevSetShadowFlat(!DevShadowFlat()); Log("MENU Shadows fitted to flat view -> %s", DevShadowFlat() ? "On" : "Off"); return; }

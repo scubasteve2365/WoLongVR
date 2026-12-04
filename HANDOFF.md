@@ -2,7 +2,11 @@
 
 Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
-**Now (2026-12-04, late afternoon):** build 73 on RigA: build 72's Rebuilt outline work plus the two settings buttons (Performance tab, next launch). Eye-mismatch hunt in combat clean; video cutscenes already on the HUD panel (RE_NOTES). Release files drafted, not shipped: README.md (tab pictures in docs/), LICENSE (MIT), install/Install Wo Long VR.bat (tested on a stand-in folder: install, update, uninstall, keeps another xinput1_4.dll as the chain file), install/THIRD-PARTY-NOTICES.txt. Steve reviews the README before any release. Waiting on Steve's test of outline, focus, buttons, Theater video size.
+**Now (2026-12-04, evening):** build 74 on RigA. New Performance row "Rest screen filter" (Fast default, Game's): the rest screen's black and white filter is one full screen draw (pixel shader a7684d2416cff1a1) costing about 7 ms per eye at headset size; Fast leaves it out (RigB: rest screen 15.5 ms GPU per draw with it, 9.2 to 9.5 without, normal play 9.1). Test > Rebuilt outline default back to Character only (Steve, build 73: Full shimmers on branches). Full-speed spin scoring (rs 1.0): outline rules cut the off share in the character box from 7.9 % to 6.3 % (Character only) and 5.6 % (Full), ghost stays visible; Steve's call on what next (RE_NOTES). Release files from build 73 still drafted, not shipped.
+
+## Build 74 presets
+Performance > Stereo, Rebuilt edge margin, DLSS: Steve's saved choices. Performance > Rest screen filter: Fast (new, saved). Test > Rebuilt motion: Matched, Test > Rebuilt outline: Character only (not saved).
+
 
 ## Build 69 presets
 Performance > Stereo and edge margin: Steve's saved choices. Test > Rebuilt motion: Matched (mode 5, not saved). Nothing else changed.
@@ -69,6 +73,7 @@ One feature per build, each behind a setting, measured on and off on RigB at the
 | Video cutscenes on a panel | Works (RigB 2026-12-04) | Videos are drawn in the UI plane, so they show on the HUD panel with the void around it (Theater, RE_NOTES). Steve to judge size in the headset |
 | Works next to WoLongFix and ReShade | Applies | Proxy chain-loading |
 | Load VR baseline settings, Load best VR performance buttons | Built (build 73) | Next launch; best performance about 3 % GPU at the fort |
+| Rest screen speed | Built (build 74) | Performance > Rest screen filter, Fast leaves the game's B&W filter draw out: 15.5 to 9.3 ms GPU per draw in the rest screen |
 
 Steve 2026-11-26: no frame-rate fallback ever (full tick rate, dropped frames like any game); he lowers settings and resolution himself to hold 72, and raises resolution again once rebuilt stereo (alternate eye with depth rebuild, Phase 3) is in.
 

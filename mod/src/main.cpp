@@ -27,6 +27,9 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <algorithm>
+#include <map>
+#include <unordered_map>
 #include "MinHook.h"
 #include "proxy.h"
 #include "wlxr.h"
@@ -37,7 +40,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 73";
+static const char* kVersion = "build 74";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -142,6 +145,7 @@ static CamUpdateFn g_camUpdate = nullptr;
 static FrustumFn g_frustum = nullptr;
 
 static std::atomic<bool> g_camDump{false}, g_ctl{false}, g_freeze{false};
+static std::atomic<bool> g_freezeLab{false};
 static std::atomic<float> g_eye{0.f}, g_seq{0.f}, g_slotOff{0.f};
 static std::atomic<int> g_slot{0};
 static std::atomic<int> g_statsMs{5000};
@@ -326,6 +330,7 @@ static void CullCamera(uint8_t* c, const wxr::Views& v) {
     if (g_cullLodFov) { *(float*)(c + 0x148) = fov0; *(float*)(c + 0x14c) = asp0; }  // lab: the game's own FOV for LOD and size culling
 }
 
+static std::atomic<bool> g_restFast{true};  // build 74, Performance > Rest screen filter: Fast leaves the filter draw out
 #include "menu.inc"
 #include "gpu.inc"
 static uint8_t* g_presentDev = nullptr;  // CDX12GraphicsDevice seen at Present (+0x28f0 queue)
@@ -389,6 +394,7 @@ static void NoteEvent(const char* kind, UINT meta, const void* data, UINT size) 
 }
 static void STDMETHODCALLTYPE H_beginEvent(ID3D12GraphicsCommandList* l, UINT m, const void* d, UINT s2) { NoteEvent("begin", m, d, s2); o_beginEvent(l, m, d, s2); }
 static void STDMETHODCALLTYPE H_setMarker(ID3D12GraphicsCommandList* l, UINT m, const void* d, UINT s2) { NoteEvent("marker", m, d, s2); o_setMarker(l, m, d, s2); }
+namespace dg { static void HookAll(ID3D12GraphicsCommandList* l); }
 static void HookEvents(ID3D12CommandQueue* q) {
     static bool done = false;
     if (done || !q) return;
@@ -401,6 +407,7 @@ static void HookEvents(ID3D12CommandQueue* q) {
         MH_STATUS x = MH_CreateHook(vt[57], (void*)H_beginEvent, (void**)&o_beginEvent); if (x == MH_OK) x = MH_EnableHook(vt[57]);
         MH_STATUS y = MH_CreateHook(vt[56], (void*)H_setMarker, (void**)&o_setMarker); if (y == MH_OK) y = MH_EnableHook(vt[56]);
         Log("HOOKED command list BeginEvent %s, SetMarker %s (lab probe)", MH_StatusToString(x), MH_StatusToString(y));
+        dg::HookAll(l);  // build 74: draw hooks for the rest screen filter (Performance > Rest screen filter)
         l->Release(); a->Release();
     }
     dev->Release();
@@ -914,8 +921,112 @@ static void UiCopyRaw(void** pair, uint64_t eye) {
 }
 static std::atomic<uint32_t> g_cmdVPSeq{0};  // build 67, command thread: draw number from the last eye marker (0: none; rebuild.inc)
 static std::atomic<int> g_cmdEye{-1};  // eye being drawn, in command stream order (own 0x71 command at each draw's start; hist.inc)
+// Lab `nodegpu`: GPU timestamp before each render node of one left eye draw (callback commands in the engine's stream),
+// read with `nodegpuread`: GPU ms per node, to find a costly pass (rest screen, 2026-12-04).
+namespace ng { static ID3D12QueryHeap* heap; static ID3D12Resource* rb; static const int kN = 640; static size_t vt[kN];
+  static void* listAt[kN]; static std::atomic<int> state{0}; static int count = 0; static uint64_t freq = 0; }
+// Pixel shader id per graphics pipeline (2026-12-04, rest screen filter): the game's device is hooked at creation, and each
+// CreateGraphicsPipelineState records the first 8 bytes of its pixel shader's container hash. Draws can then be found by shader.
+namespace pso {
+  static std::mutex mx; static std::unordered_map<void*, uint64_t> ps; static std::atomic<uint64_t> made{0};
+  // Build 74: the rest screen's black and white filter, one full screen draw costing about 7 ms per eye at headset size
+  // (RigB 2026-12-04, exe 1.0.26.0: GPU per draw 15.5 ms with it, 9.2 without, same as normal play). Its pipelines are kept here.
+  static const uint64_t kRestFilterPs = 0xa7684d2416cff1a1ull;
+  static std::atomic<void*> restPso[4] = {}; static std::atomic<int> restN{0};
+  using CgpFn = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, const D3D12_GRAPHICS_PIPELINE_STATE_DESC*, REFIID, void**);
+  static CgpFn oCgp;
+  static uint64_t HashOf(const void* code, size_t n) {
+    if (!code || n < 20) return 0; uint64_t h; memcpy(&h, (const uint8_t*)code + 4, 8);
+    if (h) return h; h = 1469598103934665603ull; for (size_t i = 0; i < n; i++) { h ^= ((const uint8_t*)code)[i]; h *= 1099511628211ull; } return h; }
+  static HRESULT STDMETHODCALLTYPE HCgp(ID3D12Device* d, const D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc, REFIID riid, void** out) {
+    HRESULT hr = oCgp(d, desc, riid, out);
+    if (SUCCEEDED(hr) && out && *out && desc) { uint64_t h = HashOf(desc->PS.pShaderBytecode, desc->PS.BytecodeLength); std::lock_guard<std::mutex> lk(mx); ps[*out] = h; made++;
+      if (h == kRestFilterPs && restN < 4) { restPso[restN++] = *out; Log("REST filter pipeline made (%d)", restN.load()); } }
+    return hr; }
+  static uint64_t Of(void* p) { if (!p) return 0; std::lock_guard<std::mutex> lk(mx); auto it = ps.find(p); return it == ps.end() ? 0 : it->second; }
+  using CreateDevFn = HRESULT(WINAPI*)(IUnknown*, D3D_FEATURE_LEVEL, REFIID, void**);
+  static CreateDevFn oCreateDev;
+  static HRESULT WINAPI HCreateDev(IUnknown* a, D3D_FEATURE_LEVEL f, REFIID r, void** out) {
+    HRESULT hr = oCreateDev(a, f, r, out);
+    static bool done = false;
+    if (SUCCEEDED(hr) && out && *out && !done) { done = true; ID3D12Device* dev = nullptr;
+      if (SUCCEEDED(((IUnknown*)*out)->QueryInterface(__uuidof(ID3D12Device), (void**)&dev))) { void** vt = *(void***)dev;
+        MH_STATUS st = MH_CreateHook(vt[10], (void*)HCgp, (void**)&oCgp); if (st == MH_OK) st = MH_EnableHook(vt[10]);
+        Log("HOOKED device CreateGraphicsPipelineState %s (pixel shader ids)", MH_StatusToString(st));
+        ID3D12CommandAllocator* al = nullptr; ID3D12GraphicsCommandList* cl = nullptr;  // draw hooks (rest screen filter)
+        if (SUCCEEDED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, __uuidof(ID3D12CommandAllocator), (void**)&al)) &&
+            SUCCEEDED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, al, nullptr, __uuidof(ID3D12GraphicsCommandList), (void**)&cl))) dg::HookAll(cl);
+        if (cl) cl->Release(); if (al) al->Release();
+        dev->Release(); } }
+    return hr; }
+  static void HookCreate() {
+    HMODULE m = LoadLibraryW(L"d3d12.dll"); void* t = m ? (void*)GetProcAddress(m, "D3D12CreateDevice") : nullptr;
+    MH_STATUS st = t ? MH_CreateHook(t, (void*)HCreateDev, (void**)&oCreateDev) : MH_ERROR_FUNCTION_NOT_FOUND; if (st == MH_OK) st = MH_EnableHook(t);
+    Log("HOOKED D3D12CreateDevice %s", MH_StatusToString(st)); }
+}
+// Lab `drawgpu <node>`: inside that node of the `nodegpu` capture, a timestamp before every draw and dispatch, with its
+// arguments, pipeline and viewport, to see what inside a costly pass costs (rest screen, 2026-12-04).
+namespace dg { static ID3D12QueryHeap* heap; static ID3D12Resource* rb; static const int kN = 16384; static std::atomic<int> node{-1};
+  static std::atomic<ID3D12GraphicsCommandList*> list{nullptr}; static int n = 0; static bool hooked = false;
+  struct Rec { char kind; uint32_t a, b, c; void* pso; float vw, vh; }; static Rec rec[kN]; static void* pso = nullptr; static float vw = 0, vh = 0;
+  using DrawFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, UINT, UINT, UINT);
+  using DrawIdxFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, UINT, UINT, INT, UINT);
+  using DispFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, UINT, UINT);
+  using PsoFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, ID3D12PipelineState*);
+  using VpFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, const D3D12_VIEWPORT*);
+  using EiFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, ID3D12CommandSignature*, UINT, ID3D12Resource*, UINT64, ID3D12Resource*, UINT64);
+  static DrawFn oDraw; static DrawIdxFn oDrawIdx; static DispFn oDisp; static PsoFn oPso; static VpFn oVp; static EiFn oEi;
+  static std::atomic<bool> on{false}; static std::atomic<int> an{0}; static thread_local void* tpso = nullptr; static thread_local float tvw = 0, tvh = 0;
+  static void* recList[kN]; static uint32_t recTid[kN];
+  static void Mark(ID3D12GraphicsCommandList* l, char k, uint32_t a, uint32_t b, uint32_t c) {
+    if (!on.load()) return; int i = an.fetch_add(1); if (i >= kN) return;
+    l->EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, (UINT)i); rec[i] = {k, a, b, c, tpso, tvw, tvh}; recList[i] = l; recTid[i] = GetCurrentThreadId(); }
+  static void STDMETHODCALLTYPE HDraw(ID3D12GraphicsCommandList* l, UINT a, UINT b, UINT c, UINT d) { Mark(l, 'D', a, b, c); oDraw(l, a, b, c, d); }
+  static std::atomic<uint64_t> skipPs{0}; static thread_local bool tskip = false; static std::atomic<uint64_t> skipped{0};
+  static void STDMETHODCALLTYPE HDrawIdx(ID3D12GraphicsCommandList* l, UINT a, UINT b, UINT c, INT d, UINT e) { if (tskip) { skipped++; return; } Mark(l, 'I', a, b, c); oDrawIdx(l, a, b, c, d, e); }
+  static void STDMETHODCALLTYPE HDisp(ID3D12GraphicsCommandList* l, UINT a, UINT b, UINT c) { Mark(l, 'C', a, b, c); oDisp(l, a, b, c); }
+  static void STDMETHODCALLTYPE HEi(ID3D12GraphicsCommandList* l, ID3D12CommandSignature* s, UINT m, ID3D12Resource* r, UINT64 o, ID3D12Resource* cr, UINT64 co) { Mark(l, 'X', m, 0, 0); oEi(l, s, m, r, o, cr, co); }
+  static void STDMETHODCALLTYPE HPso(ID3D12GraphicsCommandList* l, ID3D12PipelineState* p) { tpso = p;
+    tskip = (g_restFast.load() && p && (p == pso::restPso[0].load() || p == pso::restPso[1].load() || p == pso::restPso[2].load() || p == pso::restPso[3].load())) ||
+            (skipPs.load() && pso::Of(p) == skipPs.load());
+    oPso(l, p); }
+  static void STDMETHODCALLTYPE HVp(ID3D12GraphicsCommandList* l, UINT k, const D3D12_VIEWPORT* v) { if (k && v) { tvw = v->Width; tvh = v->Height; } oVp(l, k, v); }
+  static void HookAll(ID3D12GraphicsCommandList* l) {
+    if (hooked) return; hooked = true; void** vt = *(void***)l; int ok = 0;
+    struct { int i; void* d; void** o; } hs[] = {{12, (void*)HDraw, (void**)&oDraw}, {13, (void*)HDrawIdx, (void**)&oDrawIdx}, {14, (void*)HDisp, (void**)&oDisp},
+      {25, (void*)HPso, (void**)&oPso}, {21, (void*)HVp, (void**)&oVp}, {59, (void*)HEi, (void**)&oEi}};
+    for (auto& h : hs) if (MH_CreateHook(vt[h.i], h.d, h.o) == MH_OK && MH_EnableHook(vt[h.i]) == MH_OK) ok++;
+    Log("LAB drawgpu hooked %d of 6 command list calls", ok); }
+}
+static void NodeGpuStamp(ID3D12GraphicsCommandList* list, uint64_t arg) {
+    int i = (int)((arg >> 16) & 0xffff);
+    if (!ng::heap) {
+        ID3D12Device* dev = nullptr; if (FAILED(list->GetDevice(__uuidof(ID3D12Device), (void**)&dev))) return;
+        D3D12_QUERY_HEAP_DESC hd{}; hd.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP; hd.Count = ng::kN;
+        dev->CreateQueryHeap(&hd, __uuidof(ID3D12QueryHeap), (void**)&ng::heap);
+        D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_READBACK;
+        D3D12_RESOURCE_DESC rd{}; rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; rd.Width = ng::kN * 8; rd.Height = 1; rd.DepthOrArraySize = 1;
+        rd.MipLevels = 1; rd.SampleDesc.Count = 1; rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, __uuidof(ID3D12Resource), (void**)&ng::rb);
+        dev->Release(); if (!ng::heap || !ng::rb) return;
+    }
+    if (!dg::heap) {
+        ID3D12Device* dev = nullptr; if (SUCCEEDED(list->GetDevice(__uuidof(ID3D12Device), (void**)&dev))) {
+        D3D12_QUERY_HEAP_DESC hd{}; hd.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP; hd.Count = dg::kN; dev->CreateQueryHeap(&hd, __uuidof(ID3D12QueryHeap), (void**)&dg::heap);
+        D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_READBACK;
+        D3D12_RESOURCE_DESC rd{}; rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; rd.Width = dg::kN * 8; rd.Height = 1; rd.DepthOrArraySize = 1;
+        rd.MipLevels = 1; rd.SampleDesc.Count = 1; rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, __uuidof(ID3D12Resource), (void**)&dg::rb); dev->Release(); } }
+    if (dg::node.load() >= 0 && dg::heap && dg::rb) {
+        const int i0 = (int)((arg >> 16) & 0xffff);
+        if (!(arg & 0x800) && i0 == 0) { dg::HookAll(list); dg::an = 0; dg::on = true; }
+        if (arg & 0x800) dg::on = false; }
+    if (arg & 0x800) { list->ResolveQueryData(ng::heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, (UINT)i, ng::rb, 0); ng::state = 3; return; }
+    if (i < ng::kN) { list->EndQuery(ng::heap, D3D12_QUERY_TYPE_TIMESTAMP, (UINT)i); ng::listAt[i] = list; }
+}
 static void __fastcall UiCopyCallback(void** pair, uint64_t arg) {
-    __try { if (arg & 0x200) { g_cmdEye = (arg & 0xff) == 0xff ? -1 : (int)(arg & 1); g_cmdVPSeq = (uint32_t)(arg >> 16); return; }
+    __try { if (arg & 0xc00) { NodeGpuStamp((ID3D12GraphicsCommandList*)pair[0], arg); return; }
+            if (arg & 0x200) { g_cmdEye = (arg & 0xff) == 0xff ? -1 : (int)(arg & 1); g_cmdVPSeq = (uint32_t)(arg >> 16); return; }
             if (arg & 0x100) UiAfterRaw(pair, arg & 0xff); else { UiCopyRaw(pair, arg & 0xff); g_savedNo[arg & 1] = (uint32_t)(arg >> 16); } } __except (EXCEPTION_EXECUTE_HANDLER) { c_uiCallbackFail++; }
 }
 static bool WriteCallback(uint8_t* device, uint64_t arg) {
@@ -989,6 +1100,12 @@ static std::vector<size_t> g_keepShape; // vtable sequence the keep list was bui
 static int g_finalLayout = -1;          // run index of the final layout node, -1 none
 static int g_keepTail = 1;              // ini UiKeepTail
 static int g_nodeIdx = 0;
+// Lab (rest screen slowdown, Steve build 73): `nodelog` logs the left eye draw's node list (index:vtable rva) once;
+// `nodeskip <rva hex> ...` skips nodes with those vtables in both eye draws (0 clears), to find a costly pass by GPU time.
+static std::atomic<int> g_nodeLogReq{0};
+static std::string g_nodeLogBuf;
+static size_t g_skipVt[8] = {}; static std::atomic<int> g_skipN{0};
+static uint64_t c_nodeSkipLab = 0;
 static uint8_t* g_device = nullptr;
 static int StackIdx() { return g_device ? *(int*)(g_device + 0x2034) : -2; }
 static void BuildKeep() {
@@ -1037,6 +1154,20 @@ static uint64_t __fastcall H_nodeRun(uint8_t* entry, uint8_t* engine, uint32_t f
     size_t vt = node ? Rva(*(void**)node) : 0;
     int idx = g_nodeIdx++;
     if (vt == kVtFog && node) g_fogNode = node;
+    if (g_uiPhase != 2 && g_drawEye == 0 && g_nodeLogReq.load()) {
+        if (idx == 0 && !g_nodeLogBuf.empty()) { Log("NODES left eye draw: %s", g_nodeLogBuf.c_str()); g_nodeLogBuf.clear(); g_nodeLogReq--; }
+        if (g_nodeLogReq.load()) { char t[32]; snprintf(t, sizeof t, "%d:%zx ", idx, vt); g_nodeLogBuf += t; }
+    }
+    if (g_uiPhase != 2 && engine && ng::state.load() >= 1 && ng::state.load() <= 2) {
+        uint8_t* rr = *(uint8_t**)(engine + 0xe0); uint8_t* device = rr ? *(uint8_t**)(rr + 0x18) : nullptr;
+        if (device) {
+            if (ng::state == 1 && g_drawEye == 0 && idx == 0) { ng::state = 2; ng::count = 0; }
+            if (ng::state == 2 && g_drawEye == 0 && idx < ng::kN - 1) { ng::vt[idx] = vt; ng::count = idx + 1; WriteCallback(device, 0x400 | ((uint64_t)idx << 16)); }
+            else if (ng::state == 2 && (g_drawEye != 0 || idx == 0)) {  // the left eye draw ended: last stamp, then resolve
+                WriteCallback(device, 0x400 | ((uint64_t)ng::count << 16)); WriteCallback(device, 0x800 | ((uint64_t)(ng::count + 1) << 16)); ng::state = 4; }
+        }
+    }
+    if (g_uiPhase != 2 && (g_drawEye == 0 || g_drawEye == 1)) { const int sn = g_skipN.load(); for (int i = 0; i < sn; i++) if (vt == g_skipVt[i]) { c_nodeSkipLab++; return 0; } }
     static bool sawOutput = false;
     if (idx == 0) sawOutput = false;
     if (vt == kVtHdrOut) sawOutput = true;
@@ -1875,6 +2006,7 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
         g_parity = (int)(f & 1);
         mul = (f & 1) ? 0.f : 2.f;
     }
+    if (g_freezeLab.load()) mul = 0.f;  // lab `freezevr 1`: game time stopped in VR too (rest screen tests: the bandit stays put)
     if (mul != 1.f) {
         *(float*)(app + 0x490) *= mul;
         *(float*)(app + 0x494) *= mul;
@@ -2066,6 +2198,7 @@ static void __fastcall StatsMaybe() {
           auto cpu = [](DWORD tid) -> uint64_t { HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, tid); if (!h) return 0; FILETIME a, b, k, u; uint64_t r = 0;
               if (GetThreadTimes(h, &a, &b, &k, &u)) r = ((uint64_t)k.dwHighDateTime << 32 | k.dwLowDateTime) + ((uint64_t)u.dwHighDateTime << 32 | u.dwLowDateTime); CloseHandle(h); return r; };
           ULONGLONG now = GetTickCount64(); uint64_t w = g_tidPresent ? cpu(g_tidPresent) : 0, c = g_cmdTid ? cpu(g_cmdTid) : 0;
+          { static uint64_t lastSk = 0; uint64_t sk = dg::skipped.load(); if (sk != lastSk) { Log("REST filter draws left out %llu (Fast %d)", (unsigned long long)(sk - lastSk), (int)g_restFast.load()); lastSk = sk; } }
           if (lastT) { double span = (now - lastT) * 10000.0; Log("THREADS window thread busy %.0f%%, command thread busy %.0f%% | GPU busy per draw %.2f ms (gaps removed)", span > 0 ? 100.0 * (w - lastWin) / span : 0, span > 0 ? 100.0 * (c - lastCmd) / span : 0, gpu::TakeBusy()); }
           lastWin = w; lastCmd = c; lastT = now;
       }
@@ -2180,11 +2313,67 @@ static void Command(const std::string& line) {
     else if (c == "eye") g_eye = a;
     else if (c == "ctl") g_ctl = a != 0;
     else if (c == "freeze") g_freeze = a != 0;
+    else if (c == "freezevr") { g_freezeLab = a != 0; Log("LAB freezevr %d", (int)a); }
     else if (c == "seq") g_seq = a;
     else if (c == "recenter") wxr::Recenter();
     else if (c == "hudplane") g_hudPlane = (int)a;
     else if (c == "hudprobe") g_hudProbe = 4;
     else if (c == "uiskip") g_uiSkipMask = (int)a;
+    else if (c == "psskip") { uint64_t h = 0; sscanf_s(line.c_str(), "%*s %llx", &h); dg::skipPs = h;
+        if (!dg::hooked && GameQueue()) { ID3D12Device* dev = nullptr; GameQueue()->GetDevice(__uuidof(ID3D12Device), (void**)&dev);
+            ID3D12CommandAllocator* al = nullptr; ID3D12GraphicsCommandList* cl = nullptr;
+            if (dev && SUCCEEDED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, __uuidof(ID3D12CommandAllocator), (void**)&al)) &&
+                SUCCEEDED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, al, nullptr, __uuidof(ID3D12GraphicsCommandList), (void**)&cl))) { dg::HookAll(cl); cl->Release(); al->Release(); }
+            if (dev) dev->Release(); }
+        Log("LAB psskip %016llx (skipped so far %llu)", (unsigned long long)h, (unsigned long long)dg::skipped.load()); }
+    else if (c == "drawgpu") { dg::node = (int)a; Log("LAB drawgpu node %d", (int)a); }
+    else if (c == "nodegpu") { ng::state = 1; Log("LAB nodegpu armed"); }
+    else if (c == "nodegpuread") {
+        if (ng::state != 3 || !ng::rb) Log("LAB nodegpuread not ready (state %d)", ng::state.load());
+        else { if (!ng::freq && GameQueue()) GameQueue()->GetTimestampFrequency(&ng::freq);
+            void* p = nullptr; D3D12_RANGE r{0, (SIZE_T)ng::kN * 8};
+            if (ng::freq && SUCCEEDED(ng::rb->Map(0, &r, &p))) { const uint64_t* t = (const uint64_t*)p; int n = ng::count;
+                std::vector<std::pair<double, int>> v; double tot = (t[n] > t[0]) ? double(t[n] - t[0]) * 1000.0 / ng::freq : 0; int lists = 0;
+                for (int i = 0; i < n; i++) { if (i && ng::listAt[i] != ng::listAt[i - 1]) lists++; double ms = t[i + 1] > t[i] ? double(t[i + 1] - t[i]) * 1000.0 / ng::freq : 0; v.push_back({ms, i}); }
+                std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.first > b.first; });
+                std::string o; char b[48]; for (int k = 0; k < 25 && k < (int)v.size(); k++) { snprintf(b, sizeof b, " %d:%zx=%.2f", v[k].second, ng::vt[v[k].second], v[k].first); o += b; }
+                Log("LAB nodegpuread %d nodes, %.2f ms first to last, list changes %d | top:%s", n, tot, lists, o.c_str());
+                std::string all; for (int i = 0; i < n; i++) { snprintf(b, sizeof b, " %d=%.2f", i, t[i + 1] > t[i] ? double(t[i + 1] - t[i]) * 1000.0 / ng::freq : 0.0); all += b; }
+                Log("LAB nodegpu all:%s", all.c_str());
+                const int dn = dg::an.load() < dg::kN ? dg::an.load() : dg::kN; ID3D12CommandQueue* gq = GameQueue();
+                if (dg::node.load() >= 0 && dn > 1 && gq) {
+                    ID3D12Device* dev = nullptr; gq->GetDevice(__uuidof(ID3D12Device), (void**)&dev);
+                    ID3D12CommandAllocator* al = nullptr; ID3D12GraphicsCommandList* cl = nullptr; ID3D12Fence* fe = nullptr;
+                    dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, __uuidof(ID3D12CommandAllocator), (void**)&al);
+                    dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, al, nullptr, __uuidof(ID3D12GraphicsCommandList), (void**)&cl);
+                    dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), (void**)&fe);
+                    cl->ResolveQueryData(dg::heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, (UINT)dn, dg::rb, 0); cl->Close();
+                    ID3D12CommandList* ls2[] = {cl}; gq->ExecuteCommandLists(1, ls2); gq->Signal(fe, 1);
+                    for (int w = 0; w < 200 && fe->GetCompletedValue() < 1; w++) Sleep(5);
+                    void* q = nullptr; D3D12_RANGE r2{0, (SIZE_T)dg::kN * 8};
+                    if (fe->GetCompletedValue() >= 1 && SUCCEEDED(dg::rb->Map(0, &r2, &q))) { const uint64_t* u = (const uint64_t*)q;
+                        const int nd = dg::node.load(); const uint64_t w0 = t[nd], w1 = t[nd + 1];
+                        std::vector<int> ord; for (int i = 0; i < dn; i++) if (u[i]) ord.push_back(i);
+                        std::sort(ord.begin(), ord.end(), [&](int x, int y) { return u[x] < u[y]; });
+                        std::vector<std::pair<double, int>> in; double sum = 0; int cnt = 0; std::map<uint32_t, int> tids;
+                        for (size_t k = 0; k + 1 < ord.size(); k++) { int i = ord[k]; if (u[i] < w0 || u[i] >= w1) continue;
+                            double ms = double(u[ord[k + 1]] - u[i]) * 1000.0 / ng::freq; in.push_back({ms, i}); sum += ms; cnt++; tids[dg::recTid[i]]++; }
+                        std::sort(in.begin(), in.end(), [](auto& x, auto& y) { return x.first > y.first; });
+                        std::string th; char b3[40]; for (auto& kv : tids) { snprintf(b3, sizeof b3, " %u:%d", kv.first, kv.second); th += b3; }
+                        Log("LAB drawgpu pipelines seen %llu", (unsigned long long)pso::made.load());
+                        Log("LAB drawgpu node %d window %.2f ms: %d of %d captured calls inside, their gaps sum %.2f ms | threads%s", nd,
+                            double(w1 - w0) * 1000.0 / ng::freq, cnt, dn, sum, th.c_str());
+                        std::string o2; char b2[128]; for (int k = 0; k < 40 && k < (int)in.size(); k++) { const auto& R = dg::rec[in[k].second];
+                            snprintf(b2, sizeof b2, " [%d %c %u,%u,%u ps %016llx vp %.0fx%.0f %.3f]", in[k].second, R.kind, R.a, R.b, R.c, (unsigned long long)pso::Of(R.pso), R.vw, R.vh, in[k].first); o2 += b2;
+                            if (o2.size() > 1500) { Log("LAB drawgpu%s", o2.c_str()); o2.clear(); } }
+                        if (!o2.empty()) Log("LAB drawgpu%s", o2.c_str());
+                        D3D12_RANGE none2{0, 0}; dg::rb->Unmap(0, &none2); } else Log("LAB drawgpu resolve did not finish");
+                    fe->Release(); cl->Release(); al->Release(); dev->Release(); }
+                D3D12_RANGE none{0, 0}; ng::rb->Unmap(0, &none); } ng::state = 0; } }
+    else if (c == "gpunow") Log("LAB gpunow %.2f ms busy per draw since last read", gpu::TakeBusy());
+    else if (c == "nodelog") { g_nodeLogBuf.clear(); g_nodeLogReq = 2; }
+    else if (c == "nodeskip") { size_t v[8] = {}; int k = sscanf_s(line.c_str(), "%*s %zx %zx %zx %zx %zx %zx %zx %zx", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7]);
+        int m = 0; for (int i = 0; i < k && i < 8; i++) if (v[i]) g_skipVt[m++] = v[i]; g_skipN = m; Log("LAB nodeskip %d vtables (skipped so far %llu)", m, (unsigned long long)c_nodeSkipLab); }
     else if (c == "mono") g_forceMono = (int)a;
     else if (c == "events") g_eventsProbe = (int)a;
     else if (c == "travel") g_viewsTravel = (int)a;
@@ -2362,6 +2551,7 @@ static void InitThread() {
     // SteamStub decrypts .text after the loader has run us: wait until the code is readable.
     const char* probe = "0F 28 44 24 20 4C 8D B3 ?? ?? ?? ?? 0F 28 4C 24 30";  // FRAMECAM_CTOR.body
     MH_Initialize();
+    pso::HookCreate();
     if (Ini(L"BlockNetwork", 1)) BlockNetwork();
     else Log("NET not blocked (ini)");
     ULONGLONG start = GetTickCount64();
@@ -2574,6 +2764,7 @@ static void InitThread() {
     g_stereoIni = Ini(L"Stereo", 1) != 0;
 
     LoadSettings();
+    g_restFast = g_set.restFilter == 0;
     HookKeyboard();
     if (Ini(L"VR", 1)) {
         wxr::SetLogger(Log);
