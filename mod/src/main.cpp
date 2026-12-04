@@ -37,7 +37,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 68";
+static const char* kVersion = "build 69";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -2211,6 +2211,8 @@ static void Command(const std::string& line) {
     else if (c == "jitlog") Log("JIT left %.3f %.3f right %.3f %.3f (depth copies: left %.3f %.3f right %.3f %.3f)", g_rbJitNow[0][0], g_rbJitNow[0][1], g_rbJitNow[1][0], g_rbJitNow[1][1], g_rbJitDepth[0][0], g_rbJitDepth[0][1], g_rbJitDepth[1][0], g_rbJitDepth[1][1]);
     else if (c == "aimpitchabs") g_aimPitchAbs = (int)a;
     else if (c == "rbmvfix") g_rbMvFixOn = (int)a;
+    else if (c == "rbmvcopy") g_rbMvCopyFlag = (int)a;
+    else if (c == "rbviz") g_rbVizAll = a != 0;
     else if (c == "rbpair") { char b[300] = {}; int ma = 3, mb = 4; sscanf_s(line.c_str(), "%*s %299s %d %d", b, (unsigned)sizeof b, &ma, &mb); g_rbScorePath = b; g_rbPairA = ma; g_rbPairB = mb; g_rbScoreStep = 1; }
     else if (c == "rbscore1") g_rbPairA = -1;
     else if (c == "rbscore") { char b[300] = {}; sscanf_s(line.c_str(), "%*s %299s", b, (unsigned)sizeof b); g_rbScorePath = b; g_rbScoreStep = 1; g_rbPairA = -1; }

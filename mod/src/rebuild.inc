@@ -57,7 +57,7 @@ static void RbBarrier(ID3D12GraphicsCommandList* l, ID3D12Resource* r, uint32_t 
     l->ResourceBarrier(1, &b);
 }
 static void RbDumpAtDlss(int eye, ID3D12GraphicsCommandList* list);
-static int RbMvFixMode();
+static int RbMvFixMode(); static int RbMvCopyOn();
 // At an eye's DLSS call (viewport 1 left, 2 right), before Streamline runs.
 static void RbCopyAtDlss(int vp, void* cmd) {
     if (!g_rbMode || vp < 1 || vp > 2 || !cmd) return;
@@ -98,7 +98,7 @@ static void RbCopyAtDlss(int vp, void* cmd) {
     list->ResourceBarrier(n, b);
     g_rbValid[eye] = true;
     c_rbCopies++;
-    if (!(g_altEye && g_rbMode >= 2 && RbMvFixMode() >= 2)) RbDumpAtDlss(eye, list);  // build 67: mode 4 dumps the corrected vectors
+    if (!(g_altEye && g_rbMode >= 2 && RbMvFixMode() >= 2 && RbMvCopyOn())) RbDumpAtDlss(eye, list);  // build 67: mode 4 dumps the corrected vectors
 }
 
 // Lab `rbdump <path>`: at the next DLSS call of each eye, copy that eye's depth (plane 0, 32-bit float) and motion vectors

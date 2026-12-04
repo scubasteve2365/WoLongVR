@@ -5,6 +5,7 @@
 // World-to-clip (record +0x100, row vectors, reversed Z) of each eye for the tick being drawn, including an eye not drawn.
 static float g_rbVP[2][16];
 static std::atomic<int> g_rbFilter{0};  // build 67 lab `rbfilter`: 1 Catmull-Rom colour fetch (scored 0.1-0.3 dB worse than bilinear on RigB), 0 bilinear
+static bool g_rbVizAll = false;  // lab `rbviz 1`: every rebuilt eye shows where its pixels came from (build 68)
 static int g_rbFiltB = -1; static bool g_rbVizB = true;  // lab `rbpairf F`: the paired second picture uses filter F instead of the source map
 static int g_pktNow = 0, g_pktPrev = 0;  // packet +0x256 of this pair and the one before (lab, build 67)
 static bool g_rbHaveVP = false;
@@ -253,8 +254,10 @@ static const char kRbMvHlsl[] =
 "    mvOut[id] = own == 4 ? cam + (g - k * cam) * objScale : own == 2 ? cam : own == 3 ? g * objScale : cam + (g - cam) * objScale;\n"
 "}\n";
 static std::atomic<float> g_rbObjScale{2.0f};  // lab `rbobj` (1 = the game's vectors unchanged)
-static std::atomic<int> g_rbMvFixOn{4};       // lab `rbmvfix`; build 65: Game's (Steve: by far the steadiest); build 67: 4 (see the shader)
+static std::atomic<int> g_rbMvFixOn{5};  // build 69: 5 = Matched for the rebuild only (4 blurred DLSS while moving, Steve build 68)       // lab `rbmvfix`; build 65: Game's (Steve: by far the steadiest); build 67: 4 (see the shader)
 static int RbMvFixMode() { return g_rbMvFixOn.load(); }
+static std::atomic<int> g_rbMvCopyFlag{1};
+static int RbMvCopyOn() { return g_rbMvCopyFlag.load(); }
 static ID3D12Resource* g_rbMvFixTex = nullptr;
 static ID3D12Resource* g_rbMvTileTex = nullptr;  // build 67: per-tile span fit (R32G32_FLOAT)
 static int g_rbMvAt = 0;
@@ -403,7 +406,7 @@ static bool RbRunAs(ID3D12CommandQueue* q, int src, int dst, int mode, bool seco
     // build 61: the depth pictures were drawn with DLSS's sub-pixel jitter; without it every rebuilt texel was off by up to
     // half a scene pixel, a different way each tick (Steve: the whole screen jitters in Rebuilt Stereo)
     memcpy(k.srcJit, g_rbJitDepth[src], 8); memcpy(k.heldJit, g_rbJitDepth[dst], 8);
-    k.jitSign = mode == 8 ? 1.f : mode == 9 ? -1.f : g_rbJitSign.load(); k.nearer = g_rbNearer.load(); k.viz = second && g_rbVizB ? 1.f : 0.f; k.pad[0] = (uint32_t)(second && g_rbFiltB >= 0 ? g_rbFiltB : g_rbFilter.load());
+    k.jitSign = mode == 8 ? 1.f : mode == 9 ? -1.f : g_rbJitSign.load(); k.nearer = g_rbNearer.load(); k.viz = (second && g_rbVizB) || g_rbVizAll ? 1.f : 0.f; k.pad[0] = (uint32_t)(second && g_rbFiltB >= 0 ? g_rbFiltB : g_rbFilter.load());
     static_assert(sizeof(RbConst) <= 768, "constants"); memcpy(g_rbCbMem + 768 * a, &k, sizeof k);
     D3D12_CPU_DESCRIPTOR_HANDLE h = g_rbHeap->GetCPUDescriptorHandleForHeapStart(); h.ptr += (SIZE_T)g_rbInc * 12 * a;
     D3D12_SHADER_RESOURCE_VIEW_DESC sv{}; sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D; sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; sv.Texture2D.MipLevels = 1;
@@ -521,7 +524,8 @@ static void RbMvFixAtDlss(int vp, void* cmd) {
     *(float*)((uint8_t*)&k + offsetof(RbConst, nearer)) = g_rbObjScale.load();  // objScale sits where "nearer" is
     memcpy(k.srcPrev, RbCmdVP(eye, true), 64);  // prevVP sits where srcPrev is (build 67: this draw's own, from the ring)
     memcpy(k.srcJit, g_rbJitDepth[eye], 8); k.jitSign = g_rbJitSign.load();
-    k.own = (uint32_t)g_rbMvFixOn.load();  // 1 object part doubled, 2 camera motion only, 3 the game's vectors scaled by objScale
+    const bool rebuildOnly = g_rbMvFixOn.load() == 5;  // build 69: Matched for the rebuild only, DLSS keeps the game's vectors
+    k.own = rebuildOnly ? 4u : (uint32_t)g_rbMvFixOn.load();  // 1 object part doubled, 2 camera motion only, 3 the game's vectors scaled by objScale
     (void)f;
     memcpy(g_rbCbMem + 768 * a, &k, sizeof k);
     D3D12_CPU_DESCRIPTOR_HANDLE h = g_rbHeap->GetCPUDescriptorHandleForHeapStart(); h.ptr += (SIZE_T)g_rbInc * 12 * a;
@@ -545,10 +549,13 @@ static void RbMvFixAtDlss(int vp, void* cmd) {
     RbBarrier(l, g_rbMvTileTex, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     l->SetPipelineState(g_rbPsoMvFix); l->Dispatch(tw, th, 1);
     RbBarrier(l, g_rbMvFixTex, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    RbBarrier(l, mt.res, mt.state, D3D12_RESOURCE_STATE_COPY_DEST);
-    l->CopyResource(mt.res, g_rbMvFixTex);
-    RbBarrier(l, mt.res, D3D12_RESOURCE_STATE_COPY_DEST, mt.state);
-    if (k.own >= 2) {  // build 67: the rebuild (and `rbdump`) use the corrected vectors too
+    if (!rebuildOnly) {
+        RbBarrier(l, mt.res, mt.state, D3D12_RESOURCE_STATE_COPY_DEST);
+        l->CopyResource(mt.res, g_rbMvFixTex);
+        RbBarrier(l, mt.res, D3D12_RESOURCE_STATE_COPY_DEST, mt.state);
+    }
+
+    if (k.own >= 2 && g_rbMvCopyFlag) {  // lab `rbmvcopy`  // build 67: the rebuild (and `rbdump`) use the corrected vectors too
         RbBarrier(l, g_rbMv[eye], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
         l->CopyResource(g_rbMv[eye], g_rbMvFixTex);
         RbBarrier(l, g_rbMv[eye], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);

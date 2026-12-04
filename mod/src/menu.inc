@@ -136,7 +136,7 @@ static void Build() {
             {"HUD up / down", Value, "Moves the HUD panel up or down from eye height, in metres."},
             {"HUD distance", Value, "How far the HUD panel stands in front of you, in metres."}}},
         {"Test", {
-            {"Rebuilt motion", Value, "Rebuilt Stereo only. How DLSS is told things moved. Matched (default): the right motion for each eye, worked out by the mod. Game's: the game's own (the old way, ghosts when the head moves). Fix, Camera only, Doubled: older tests. Takes effect at once. Not saved."}}},
+            {"Rebuilt motion", Value, "Rebuilt Stereo only. Matched (default): the rebuilt eye follows your head with the right motion; DLSS keeps the game's own. Game's: the old way (ghosts when the head turns). Matched + DLSS: also changes DLSS (blurry). Fix, Camera only, Doubled: older tests. Takes effect at once. Not saved."}}},
         {"Mod Menu", {
             {"Menu size", Value, "Size of this menu. It has its own place, separate from the HUD."},
             {"Menu left / right", Value, "Moves this menu left or right, in metres."},
@@ -168,7 +168,7 @@ static void ValueText(const std::string& l, char* out, size_t n) {
     else if (l == "HUD") sprintf_s(out, n, "%s", g_set.hudMode ? "Follows head" : "Fixed");
     else if (l == "Stereo") sprintf_s(out, n, "%s", DevRebuilt() ? "Rebuilt Stereo" : "Native");
     else if (l == "Rebuilt edge margin") { static const char* k[3] = {"Off", "Small", "Medium"}; sprintf_s(out, n, "%s (next launch)", k[g_set.rbEdgeMargin]); }
-    else if (l == "Rebuilt motion") { static const char* k[5] = {"Game's", "Fix", "Camera only", "Doubled", "Matched"}; int m = DevRbMotion(); sprintf_s(out, n, "%s", k[m >= 0 && m < 5 ? m : 0]); }
+    else if (l == "Rebuilt motion") { static const char* k[6] = {"Game's", "Fix", "Camera only", "Doubled", "Matched + DLSS", "Matched"}; int m = DevRbMotion(); sprintf_s(out, n, "%s", k[m >= 0 && m < 6 ? m : 0]); }
     else if (l == "Shadow cache fix") sprintf_s(out, n, "%s", DevCacheFix() ? "On" : "Off");
     else if (l == "Shadow sync") sprintf_s(out, n, "%s", DevShadowLock() ? "On" : "Off");
     else if (l == "Shadows fitted to flat view") sprintf_s(out, n, "%s", DevShadowFlat() ? "On" : "Off");
@@ -200,7 +200,7 @@ static void Change(const std::string& l, int dir) {
     else if (l == "Shadow distance") g_set.shadowDist = (g_set.shadowDist + dir + 4) % 4;
     else if (l == "Stereo") { DevSetRebuilt(!DevRebuilt()); return; }
     else if (l == "Rebuilt edge margin") { g_set.rbEdgeMargin = (g_set.rbEdgeMargin + dir + 3) % 3; wchar_t b[8]; swprintf_s(b, L"%d", g_set.rbEdgeMargin); WritePrivateProfileStringW(L"Settings", L"RbEdgeMargin", b, (g_dir + L"\\WoLongVR.ini").c_str()); Log("MENU Rebuilt edge margin -> %d", g_set.rbEdgeMargin); return; }
-    else if (l == "Rebuilt motion") { DevSetRbMotion((DevRbMotion() + dir + 5) % 5); Log("MENU Rebuilt motion -> %d", DevRbMotion()); return; }
+    else if (l == "Rebuilt motion") { DevSetRbMotion((DevRbMotion() + dir + 6) % 6); Log("MENU Rebuilt motion -> %d", DevRbMotion()); return; }
     else if (l == "Shadow cache fix") { DevSetCacheFix(!DevCacheFix()); Log("MENU Shadow cache fix -> %s", DevCacheFix() ? "On" : "Off"); return; }
     else if (l == "Shadow sync") { DevSetShadowLock(!DevShadowLock()); Log("MENU Shadow sync -> %s", DevShadowLock() ? "On" : "Off"); return; }
     else if (l == "Detail by flat view") { DevSetCullFov(!DevCullFov()); Log("MENU Detail by flat view -> %s", DevCullFov() ? "On" : "Off"); return; }

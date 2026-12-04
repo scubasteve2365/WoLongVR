@@ -2,7 +2,10 @@
 
 Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
-**Now (2026-12-03, night):** build 67 handed to RigA (xinput1_4.dll sha256 b10efdf1a430bcaabc44d8276ec68674ed606ee24953979efc760a869fec43fc). Fixes, all measured on RigB (RE_NOTES 2026-12-03 night): (1) Rebuilt Stereo head ghosting: the game's motion vectors for the right eye span one tick while its DLSS history is two ticks old, so that eye's DLSS got half the camera motion (head and stick alike). New Test > Rebuilt motion "Matched" (default): camera motion from each eye's own last draw, plus the game's own movement of things, doubled; both eyes now 2.00 of 2.00. Also fixed in the mod's correction: matrices a draw out of step on the command thread (per-draw ring) and a jitter offset added to every vector. Cost about 0.1 ms GPU. (2) Lore cards see-through and menu flicker in Rebuilt: the HUD over white was taken on the wrong draws (the game can run two UI passes in one draw); now right-eye draws, as in Native. The black void holds for the whole card (19 s) and no longer blinks off for one frame. Waiting on Steve's headset test.
+**Now (2026-12-04):** build 69 on RigA (sha256 a752c031733221003a6bf65aeb051789ad10bcef5f7f42818bffaf00cea9ddb5). Head ghosting in Rebuilt Stereo: on head turns most of the rebuilt eye came from the other eye (source view, RE_NOTES 2026-12-04); Rebuilt motion "Matched" (now mode 5, default) corrects the motion for the rebuild only, DLSS keeps the game's vectors (build 67/68 Matched blurred DLSS while moving). Build 68 fixed the Test tab crash. Waiting on Steve's headset test.
+
+## Build 69 presets
+Performance > Stereo and edge margin: Steve's saved choices. Test > Rebuilt motion: Matched (mode 5, not saved). Nothing else changed.
 
 ## Build 67 presets
 Performance > Stereo: Steve's own saved choice (he plays Rebuilt Stereo). Test > Rebuilt motion: Matched (new default, not saved). Rebuilt edge margin: Steve's saved choice. Nothing else changed.
