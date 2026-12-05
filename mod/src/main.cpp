@@ -40,7 +40,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 77";
+static const char* kVersion = "build 78";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -378,13 +378,43 @@ using ResizeBuffersFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT,
 static ResizeBuffersFn o_resizeBuffers;
 static std::atomic<bool> g_resizeHooked{false};
 static std::atomic<bool> g_tearing{false};  // the game's swap chain was made with tearing allowed (build 11)
+// Build 78: startup freeze watch (build 77 froze on RigA right after the first VR Present, not seen on RigB). The window
+// thread leaves a step number at each stage of the frame's end; a watchdog thread logs where it is when no Present has
+// returned for 5 s, so a freeze in Steve's log names its place.
+static std::atomic<int> g_crumb{0};
+static std::atomic<int64_t> g_lastPresentQpc{0};
+static const char* CrumbName(int c) {
+    switch (c) {
+    case 1: return "Present hook: before the eye copies"; case 2: return "Present hook: after the eye copies";
+    case 3: return "Present hook: in DXGI Present"; case 4: return "Present hook: DXGI Present returned";
+    case 10: return "eye copies: GPU timer end"; case 11: return "eye copies: getting the back buffer"; case 12: return "eye copies: sending pictures";
+    case 13: return "eye copies: done"; case 20: return "in DXGI ResizeBuffers"; case 21: return "ResizeBuffers returned";
+    case 30: return "game present function: entry"; case 31: return "game present function: returned";
+    default: return "unknown";
+    }
+}
+static void WatchdogThread() {
+    LARGE_INTEGER f; QueryPerformanceFrequency(&f);
+    bool told = false;
+    for (;;) {
+        Sleep(1000);
+        int64_t last = g_lastPresentQpc.load();
+        if (!last) continue;
+        LARGE_INTEGER n; QueryPerformanceCounter(&n);
+        double s = double(n.QuadPart - last) / f.QuadPart;
+        if (s > 5.0 && !told) { told = true; int c = g_crumb.load(); Log("WATCHDOG no Present for %.1f s: window thread at step %d (%s)", s, c, CrumbName(c)); }
+        else if (s < 1.0 && told) { told = false; Log("WATCHDOG Presents again"); }
+    }
+}
 static HRESULT STDMETHODCALLTYPE H_resizeBuffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT fl) {
     if (g_tearing) fl |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;  // must match the creation flags
     if (g_vrOn && g_eyeSizeMode && g_eyeTargetW > 0 && (w != (UINT)g_eyeTargetW || h != (UINT)g_eyeTargetH)) {
         Log("RENDERSIZE swap chain ResizeBuffers %ux%u -> %dx%d (eye size)", w, h, g_eyeTargetW, g_eyeTargetH);
         w = g_eyeTargetW; h = g_eyeTargetH;
     }
+    g_crumb = 20;
     HRESULT r = o_resizeBuffers(sc, n, w, h, f, fl);
+    g_crumb = 21;
     if (FAILED(r)) Log("RENDERSIZE ResizeBuffers failed %08lx", (unsigned long)r);
     return r;
 }
@@ -2134,6 +2164,7 @@ static void __fastcall StatsMaybe();
 // of two draws earlier (one tick late; HOOK_MAP fifth pass). At the swap chain's Present every command of the draw is
 // on the queue ahead of the mod's copy.
 static void SubmitDraw(uint8_t* dev) {
+    g_crumb = 10;
     if (dev) gpu::End(*(ID3D12CommandQueue**)(dev + 0x28f0), g_drawEye >= 0 && g_drawEye <= 2 ? g_drawEye : 3);
     int eyeNow = g_mode == 1 ? g_drawEye : g_renderEye;
     const wxr::Views& viewsNow = g_mode == 1 ? g_drawViews : g_renderViews;
@@ -2143,11 +2174,12 @@ static void SubmitDraw(uint8_t* dev) {
         if (sc && !g_resizeHooked && g_eyeSizeMode) { HookResize(sc); }
         if (g_eventsProbe) HookEvents(q);
         ID3D12Resource* bb = nullptr;
+        g_crumb = 11;
         if (sc && q && SUCCEEDED(sc->GetBuffer(sc->GetCurrentBackBufferIndex(), __uuidof(ID3D12Resource), (void**)&bb)) && bb) {
             D3D12_RESOURCE_DESC bd = bb->GetDesc();
             static int lastW = 0, lastH = 0;
             if ((int)bd.Width != lastW || (int)bd.Height != lastH) { lastW = (int)bd.Width; lastH = (int)bd.Height; Log("RENDERSIZE back buffer now %dx%d", lastW, lastH); }
-            g_eyeNowW = lastW; g_eyeNowH = lastH;
+            g_eyeNowW = lastW; g_eyeNowH = lastH; g_crumb = 12;
             bool sizeOk = !g_eyeSizeMode || (lastW == g_eyeTargetW && lastH == g_eyeTargetH);
             static bool hudLastSet = false;
             if (eyeNow == 2) hudLastSet = true; else if (eyeNow == 1) {} else if (eyeNow == 0 && g_finalLayout < 0) hudLastSet = false;
@@ -2202,7 +2234,7 @@ static int g_freePresent = 1;  // ini FreePresent, lab `freepresent`
 static HRESULT STDMETHODCALLTYPE H_dxgiPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
     uint8_t* dev = g_presentDev;
     bool ours = dev && *(IDXGISwapChain**)(dev + 0x28f8) == sc;
-    if (ours) SubmitDraw(dev);
+    if (ours) { g_crumb = 1; SubmitDraw(dev); g_crumb = 2; }
     static bool told = false; static UINT tearing = 2;
     if (ours && tearing == 2) {
         DXGI_SWAP_CHAIN_DESC d{}; sc->GetDesc(&d);
@@ -2221,8 +2253,9 @@ static HRESULT STDMETHODCALLTYPE H_dxgiPresent(IDXGISwapChain* sc, UINT sync, UI
     // above); only the right eye's goes to the window, one Present per tick. FreePresent 2 (default), 1 sync 0 only.
     if (ours && g_freePresent >= 3 && g_vrOn && g_drawEye == 0 && g_hudPanel >= 2 && g_saveTex[0]) { c_presentSkipped++; return S_OK; }  // lab only: crashed in Streamline
     int64_t q0 = Qpc();
+    if (ours) g_crumb = 3;
     HRESULT hr = o_dxgiPresent(sc, sync, flags);
-    if (ours) { t_dxgi += (uint64_t)(Qpc() - q0); n_dxgi++; }
+    if (ours) { g_crumb = 4; g_lastPresentQpc = Qpc(); t_dxgi += (uint64_t)(Qpc() - q0); n_dxgi++; }
     return hr;
 }
 static void HookDxgiPresent(IDXGISwapChain* sc) {
@@ -2889,6 +2922,7 @@ static void InitThread() {
         wxr::Configure(g_set.picture);
         wxr::Start();
         Log("VR starting (ini VR=1)");
+        std::thread(WatchdogThread).detach();
         if (Ini(L"TearingWindow", 1)) HookTearing();
     } else Log("VR off (ini VR=0)");
 }

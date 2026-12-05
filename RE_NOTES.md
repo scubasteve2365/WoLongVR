@@ -692,3 +692,9 @@ Smoke (tools/gh_smoke.sh, evidence 2026-12-05\ghost_smoke74g6, one launch, ini w
 - General > Cutscenes (Phase 2's row) shows and toggles Screen to 3D and back (MENU lines, menu_cut.png, menu_cut3d.png).
 - 0 exceptions.
 Pass cost by GPU timestamps, per rebuild (one per tick), standing and spinning at the fort, DLSS Balanced 4200x3652 output, 1400x1217 scene (RigB is GPU-bound): without the fill 0.635 to 0.782 ms, with it 0.957 to 1.077 ms, so the fill adds about 0.3 ms per rebuild (0.25 to 0.33 ms across the windows), at the top of the 0.3 ms budget.
+
+## 2026-12-05: build 77 froze on RigA at the first VR frame; build 78
+
+Steve's RigA log (`evidence/WoLongVR/2026-12-04/riga_20261204_231953_WoLongVR.log`, build 77, Rebuilt Stereo from the ini, eyes 4336x3772): normal to "PRESENT desktop window freed" at 15.08 s, then nothing (no "RENDERSIZE back buffer now", no "XR ring ready"); SteamVR ended the session at 28.6 s. The window thread stopped between its first freed Present and the next frame's back buffer read, before any rebuild ran (so the close textures and timestamps the ghosting thread suspected were not yet in use).
+- Not reproduced on RigB: build 77 and build 78 both start with Steve's ini (fetched with riga_logs, eyes set to RigB's) in Rebuilt Stereo and run (`evidence/WoLongVR/2026-12-05/hang/rb_ini.log`, `rb_ini_b78.log`); native start smoke `b78/smoke.log` clean.
+- Build 78: the ghosting thread's 99098fc (close textures not released on resize, timestamps only with `rbtime 1`) and a watchdog: step numbers at each stage of the frame's end, logged as "WATCHDOG no Present for N s: window thread at step N (...)" after 5 s without a Present. lab.json riga logs now also fetch WoLongVR.ini.

@@ -41,6 +41,12 @@
         "name": "EBGaramond.ttf",
         "to": "fonts/EBGaramond.ttf"
       }
+    ],
+    "logs": [
+      {
+        "root": "game",
+        "path": "WoLongVR.ini"
+      }
     ]
   }
 }
