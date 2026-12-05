@@ -2409,6 +2409,7 @@ static void Command(const std::string& line) {
     else if (c == "rbobj") g_rbObjScale = a;
     else if (c == "aimlog") g_aimLog = (int)a;
     else if (c == "rbjit") g_rbJitSign = a;
+    else if (c == "rbjitb") { if (line.find("off") != std::string::npos) g_rbJitBOn = 0; else { g_rbJitBx = a; g_rbJitBy = b; g_rbJitBOn = 1; } Log("LAB paired B jitter sign %s x %.0f y %.0f", g_rbJitBOn ? "on" : "off", g_rbJitBx.load(), g_rbJitBy.load()); }
     else if (c == "rbothercam") g_rbOtherCam = (int)a;
     else if (c == "vdlog") g_vdLog = (int)a;
     else if (c == "histb") g_histB = (int)a;

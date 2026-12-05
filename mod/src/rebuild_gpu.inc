@@ -20,7 +20,8 @@ static bool g_rbHeldOk[2] = {false, false};
 // number the views travel with) and the rebuild takes the ones of the draw whose picture it rebuilds from.
 struct RbDrawMats { uint32_t no; float vp[2][16], held[2][16], prev[2][16]; bool heldOk[2]; };
 static RbDrawMats g_rbDrawRing[16];
-static std::atomic<int> g_rbRingOn{1};      // lab `rbring 0|1`
+static std::atomic<int> g_rbRingOn{1};
+static std::atomic<int> g_rbJitBOn{0}; static std::atomic<float> g_rbJitBx{1.f}, g_rbJitBy{1.f};  // lab `rbjitb sx sy` / `rbjitb off`      // lab `rbring 0|1`
 static uint32_t g_rbRunNo = 0;              // window thread: draw number of the picture the next RbRun rebuilds from (0: live)
 static std::atomic<uint64_t> c_rbRingUse{0}, c_rbRingDiff{0}, c_rbRingMiss{0};
 static void RbNoteDraw(uint32_t no) {  // window thread, when a draw gets its number (after its matrices were set)
@@ -568,7 +569,11 @@ static bool RbRunAs(ID3D12CommandQueue* q, int src, int dst, int mode, bool seco
     // build 61: the depth pictures were drawn with DLSS's sub-pixel jitter; without it every rebuilt texel was off by up to
     // half a scene pixel, a different way each tick (Steve: the whole screen jitters in Rebuilt Stereo)
     memcpy(k.srcJit, g_rbJitDepth[src], 8); memcpy(k.heldJit, g_rbJitDepth[dst], 8);
-    k.jitSign = mode == 8 ? 1.f : mode == 9 ? -1.f : g_rbJitSign.load(); k.nearer = second && g_rbNearB > 0 ? g_rbNearB : g_rbNearer.load(); k.viz = (second && g_rbVizB) || g_rbVizAll ? 1.f : 0.f; k.pad[0] = (uint32_t)(second && g_rbFiltB >= 0 ? g_rbFiltB : g_rbFilter.load()); k.pad[1] = (uint32_t)(second && g_rbEdgeB >= 0 ? g_rbEdgeB : g_rbEdge.load());
+    k.jitSign = mode == 8 ? 1.f : mode == 9 ? -1.f : g_rbJitSign.load();
+    if (second && g_rbJitBOn) {  // ghost H4: lab `rbjitb sx sy` gives the paired B its own jitter sign per axis (0 = no jitter correction)
+        k.srcJit[0] *= g_rbJitBx; k.srcJit[1] *= g_rbJitBy; k.heldJit[0] *= g_rbJitBx; k.heldJit[1] *= g_rbJitBy; k.jitSign = 1.f;
+    }
+    k.nearer = second && g_rbNearB > 0 ? g_rbNearB : g_rbNearer.load(); k.viz = (second && g_rbVizB) || g_rbVizAll ? 1.f : 0.f; k.pad[0] = (uint32_t)(second && g_rbFiltB >= 0 ? g_rbFiltB : g_rbFilter.load()); k.pad[1] = (uint32_t)(second && g_rbEdgeB >= 0 ? g_rbEdgeB : g_rbEdge.load());
     static_assert(sizeof(RbConst) <= 768, "constants"); memcpy(g_rbCbMem + 768 * a, &k, sizeof k);
     D3D12_CPU_DESCRIPTOR_HANDLE h = g_rbHeap->GetCPUDescriptorHandleForHeapStart(); h.ptr += (SIZE_T)g_rbInc * 12 * a;
     D3D12_SHADER_RESOURCE_VIEW_DESC sv{}; sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D; sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; sv.Texture2D.MipLevels = 1;
