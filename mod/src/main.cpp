@@ -40,7 +40,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 78";
+static const char* kVersion = "build 78 + ghost 74g7";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -2193,6 +2193,11 @@ static void SubmitDraw(uint8_t* dev) {
                 const wxr::Views& vEye = (g_viewsTravel && lag < 12) ? g_viewRing[no & 15] : viewsNow;
                 if (eyeNow == 0) (hud ? c_pHud : c_pNoHud)++;
                 c_pSaved++;
+                if (wxr::GhostPhase() >= 1) {  // ghost 74g7: Ghost capture labels (draw, lag, eye drawn, camera yaw); nothing while idle
+                    const RbDrawMats& r = g_rbDrawRing[no & 15]; const float* m = r.no == no ? r.vp[eyeNow] : g_rbVP[eyeNow];
+                    bool ok = g_rbHaveVP; float yaw = ok ? atan2f(m[3], m[11]) * 57.29578f : 0.f;  // forward ~ the clip w column
+                    wxr::MarkDraw(no, lag, eyeNow, yaw, ok);
+                }
                 if (g_altEye) {
                     bool hudA = g_hudPanel >= 2 && g_hudSaved && (int)(g_drawNo.load() - (uint32_t)g_hudSaved.load()) < 8 && g_hudTex;
                     g_altViews[eyeNow] = vEye; g_altHave[eyeNow] = true;
@@ -2594,6 +2599,7 @@ static void Command(const std::string& line) {
     else if (c == "altwhite") { g_altWhiteMode = (int)a; Log("ALTUI white on mode %d", g_altWhiteMode); }
     else if (c == "hudpanel" && g_cbTableOk) g_hudPanel = (int)a;
     else if (c == "uipair" && g_resIdRender && n >= 3) { *(int*)(g_resIdRender - 8) = (int)a; *(int*)(g_resIdRender - 4) = (int)b; }
+    else if (c == "ws") { float f = 1; sscanf_s(line.c_str(), "%*s %f", &f); if (f >= 0.25f && f <= 4.f) g_set.worldScale = f; Log("CMD world scale %.2f (not saved)", g_set.worldScale); }  // ghost 74g7 lab
     else if (c == "eyesnc") { char b[300]; int nn = 8; sscanf_s(line.c_str(), "%*s %d %299s", &nn, b, (unsigned)sizeof b); wxr::DumpSeqCrop(b, nn); }
     else if (c == "eyesn") { char b[300]; int nn = 8; sscanf_s(line.c_str(), "%*s %d %299s", &nn, b, (unsigned)sizeof b); wxr::DumpSeq(b, nn); }
     else if (c == "eyes") { char b[300]; sscanf_s(line.c_str(), "%*s %299s", b, (unsigned)sizeof b); wxr::DumpPair(b); }

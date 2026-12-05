@@ -119,6 +119,7 @@ static bool g_comboUsed = false;
 static volatile uint16_t g_padButtons = 0;
 static volatile int16_t g_padLY = 0, g_padLX = 0;
 static volatile double g_padSeen = -1;
+static bool g_ghostTaken = false;  // ghost 74g7: Ghost capture fired since it was last armed
 enum { PadUp = 0x0001, PadDown = 0x0002, PadLeft = 0x0004, PadRight = 0x0008, PadL3 = 0x0040, PadR3 = 0x0080,
        PadLB = 0x0100, PadRB = 0x0200, PadA = 0x1000, PadB = 0x2000 };
 
@@ -149,7 +150,8 @@ static void Build() {
         {"Test", {
             {"Rebuilt motion", Value, "Rebuilt Stereo only. Matched (default): the rebuilt eye follows your head with the right motion; DLSS keeps the game's own. Game's: the old way (ghosts when the head turns). Matched + DLSS: also changes DLSS (blurry). Fix, Camera only, Doubled: older tests. Takes effect at once. Not saved."},
             {"Rebuilt hair fill", Value, "Rebuilt Stereo only. On (default): fills the small gaps in hair and fur for the rebuilt eye, so hair breaks up less in fast camera turns. Off: the old way. Takes effect at once. Saved."},
-            {"Rebuilt outline", Value, "Rebuilt Stereo only. Character only (default): around your character, the rebuilt eye takes the other eye where its own last picture is empty. Full: also at branches and other near edges (less ghosting in turns, more shimmer in branches). Off: neither. Takes effect at once. Not saved."}}},
+            {"Rebuilt outline", Value, "Rebuilt Stereo only. Character only (default): around your character, the rebuilt eye takes the other eye where its own last picture is empty. Full: also at branches and other near edges (less ghosting in turns, more shimmer in branches). Off: neither. Takes effect at once. Not saved."},
+            {"Ghost capture", Value, "For finding ghosting. Set to Armed, close the menu, then spin the camera with the right stick held all the way for half a second. The mod saves 8 frames in a row of both eyes (the middle of the picture, full size) to the vrlab_snaps folder for the lab, then sets this back to Off. Costs nothing while Off. Not saved."}}},
         {"Mod Menu", {
             {"Menu size", Value, "Size of this menu. It has its own place, separate from the HUD."},
             {"Menu left / right", Value, "Moves this menu left or right, in metres."},
@@ -187,6 +189,7 @@ static void ValueText(const std::string& l, char* out, size_t n) {
         const int now = GetPrivateProfileIntW(L"Settings", L"LoadPreset", 0, (g_dir + L"\\WoLongVR.ini").c_str());
         sprintf_s(out, n, "%s", now == (l == "Load VR baseline settings" ? 1 : 2) ? "Next launch" : ""); }
     else if (l == "Rebuilt hair fill") sprintf_s(out, n, "%s", g_set.rbClose ? "On" : "Off");
+    else if (l == "Ghost capture") { int ph = wxr::GhostPhase(); sprintf_s(out, n, "%s", ph == 1 ? "Armed" : ph >= 2 ? "Capturing" : g_ghostTaken ? "Off (capture taken)" : "Off"); }
     else if (l == "Rebuilt outline") sprintf_s(out, n, "%s", DevRbEdge() == 6 ? "Full" : DevRbEdge() == 2 ? "Character only" : "Off");
     else if (l == "Rebuilt motion") { static const char* k[6] = {"Game's", "Fix", "Camera only", "Doubled", "Matched + DLSS", "Matched"}; int m = DevRbMotion(); sprintf_s(out, n, "%s", k[m >= 0 && m < 6 ? m : 0]); }
     else if (l == "Shadow cache fix") sprintf_s(out, n, "%s", DevCacheFix() ? "On" : "Off");
@@ -223,6 +226,10 @@ static void Change(const std::string& l, int dir) {
     else if (l == "Stereo") { DevSetRebuilt(!DevRebuilt()); return; }
     else if (l == "Rebuilt edge margin") { g_set.rbEdgeMargin = (g_set.rbEdgeMargin + dir + 3) % 3; wchar_t b[8]; swprintf_s(b, L"%d", g_set.rbEdgeMargin); WritePrivateProfileStringW(L"Settings", L"RbEdgeMargin", b, (g_dir + L"\\WoLongVR.ini").c_str()); Log("MENU Rebuilt edge margin -> %d", g_set.rbEdgeMargin); return; }
     else if (l == "Rebuilt hair fill") { g_set.rbClose = g_set.rbClose ? 0 : 1; DevSetRbClose(g_set.rbClose); Log("MENU Rebuilt hair fill %s", g_set.rbClose ? "On" : "Off"); }
+    else if (l == "Ghost capture") {
+        if (wxr::GhostPhase() == 1) { wxr::GhostArm(false); Log("MENU Ghost capture -> Off"); }
+        else if (wxr::GhostPhase() == 0) { bool ok = wxr::GhostArm(true); if (ok) g_ghostTaken = false; Log("MENU Ghost capture -> %s", ok ? "Armed" : "could not arm (VR not running)"); }
+        return; }
     else if (l == "Rebuilt outline") { { int e = DevRbEdge(), i = e == 6 ? 2 : e == 2 ? 1 : 0; static const int v[3] = {0, 2, 6}; DevSetRbEdge(v[(i + dir + 3) % 3]); } Log("MENU Rebuilt outline -> %d", DevRbEdge()); return; }
     else if (l == "Rebuilt motion") { DevSetRbMotion((DevRbMotion() + dir + 6) % 6); Log("MENU Rebuilt motion -> %d", DevRbMotion()); return; }
     else if (l == "Shadow cache fix") { DevSetCacheFix(!DevCacheFix()); Log("MENU Shadow cache fix -> %s", DevCacheFix() ? "On" : "Off"); return; }
@@ -376,6 +383,19 @@ void ProxyFilterState(DWORD, void* state, DWORD result) {
     double now = menu::Now();
     if (st->buttons || st->lx || st->ly || now - menu::g_padSeen > 0.05) {
         menu::g_padButtons = st->buttons; menu::g_padLX = st->lx; menu::g_padLY = st->ly; menu::g_padSeen = now;
+    }
+    if (wxr::GhostPhase() == 1) {  // ghost 74g7 Ghost capture: right stick held near full deflection for 0.5 s, menu closed
+        static double held = 0;
+        if (!menu::g_block && (st->rx > 29000 || st->rx < -29000)) {
+            if (!held) held = now;
+            else if (now - held >= 0.5) {
+                held = 0; menu::g_ghostTaken = true;
+                std::wstring dir = g_dir + L"\\vrlab_snaps"; CreateDirectoryW(dir.c_str(), nullptr);
+                SYSTEMTIME t; GetLocalTime(&t); wchar_t name[96];
+                swprintf_s(name, L"\\WoLongVR_ghost_%04d%02d%02d_%02d%02d%02d", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+                wxr::GhostTrigger((dir + name).c_str()); Log("GHOSTCAP stick held 0.5 s (rx %d): capture %ls", st->rx, name);
+            }
+        } else held = 0;
     }
     if (menu::g_block) { DWORD pn = st->packet; memset(st, 0, sizeof *st); st->packet = pn; }
 }

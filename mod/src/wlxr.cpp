@@ -114,10 +114,12 @@ struct Slot {
     uint64_t releaseValue = 0;   // XR fence value when the XR side finished reading
     uint64_t seq = 0;
     int rebuilt = -1;            // lab (ghost 74g): the eye that was rebuilt in this set, -1 none
+    uint32_t drawNo = 0, lag = 0; int drawn = -1; float camYaw = 0; bool camOk = false;  // ghost 74g7: stamped by MarkDraw
     Views views;
 };
 static Slot g_slots[kSlots];
 static Slot* g_shown = nullptr;  // XR thread: the set on show
+static struct { uint32_t drawNo, lag; int drawn; float camYaw; bool camOk; } g_mark = {0, 0, -1, 0, false};  // game thread, next set
 static std::atomic<bool> g_ringReady{false}, g_ringWanted{false};
 static int g_ringW = 0, g_ringH = 0, g_ringFmt = 0;
 static ID3D11Fence* g_xrFence11 = nullptr; static HANDLE g_xrFenceShare = nullptr; static uint64_t g_xrFenceValue = 0;
@@ -631,6 +633,7 @@ void SubmitEye(ID3D12CommandQueue* queue, ID3D12Resource* image, int eye, const 
         if (!g_writing) { std::lock_guard<std::mutex> sl(g_statMx); g_stats.skippedNoRing++; return; }
         g_writing->views = used;
         g_writing->hasHud = false; g_writing->hasHudW = false; g_writing->rebuilt = -1;
+        g_writing->drawNo = g_mark.drawNo; g_writing->lag = g_mark.lag; g_writing->drawn = g_mark.drawn; g_writing->camYaw = g_mark.camYaw; g_writing->camOk = g_mark.camOk;
     }
     if (eye < 2) {  // build 39: each eye keeps the pose it was drawn with (alternate eye sends a held eye)
         Views& w = g_writing->views;
@@ -767,6 +770,7 @@ static void WriteJpg(std::wstring path, std::vector<uint8_t> bgr, int w, int h) 
     if (props) props->Release(); if (fr) fr->Release(); if (enc) enc->Release(); if (st) st->Release(); if (f) f->Release();
     if (ok) {
         std::wstring dir = path.substr(0, path.find_last_of(L'\\')), name = path.substr(path.find_last_of(L'\\') + 1);
+        static std::mutex ixMx; std::lock_guard<std::mutex> il(ixMx);  // ghost 74g7: several writer threads at once
         FILE* ix = nullptr;
         if (_wfopen_s(&ix, (dir + L"\\index.txt").c_str(), L"a") == 0 && ix) { fprintf(ix, "%ls\n", name.c_str()); fclose(ix); }
     }
@@ -848,6 +852,82 @@ static void SeqNow() {
     { FILE* f = nullptr; if (fopen_s(&f, (g_seqPath + "_yaw.txt").c_str(), "w") == 0 && f) { for (int k = 0; k < g_seqWant; k++) fprintf(f, "%llu %.7f %.7f %d\n", (unsigned long long)g_seqNo[k], g_seqYaw[k][0], g_seqYaw[k][1], g_seqReb[k]); fclose(f); } }
     Log("DUMPSEQ %d pairs to %s_NN_L/R.bmp, slot seq %llu..%llu", g_seqWant, g_seqPath.c_str(), (unsigned long long)g_seqNo[0], (unsigned long long)g_seqNo[g_seqWant - 1]);
     g_seqWant = 0;
+}
+
+// Ghost capture (ghost 74g7, Test tab row "Ghost capture"): the next 8 shown pairs, a centre crop of both eyes at full
+// size, exactly as submitted. In the frame only CopySubresourceRegion into staging textures made when the row was armed;
+// from the third frame after the last copy, one texture per frame is mapped without waiting and handed to a worker thread
+// that writes the JPEG (same folder and index as Snapshot, so lab.py riga_snaps fetches them). Nothing runs while idle.
+static const int kGc = 8;
+static ID3D11Texture2D* g_gcTex[kGc][2];
+static std::atomic<int> g_gcPhase{0};  // 0 idle, 1 staging made (armed), 2 trigger asked, 3 copying, 4 reading
+static int g_gcHave = 0, g_gcRead = 0, g_gcAge = 0; static D3D11_BOX g_gcBox;
+static std::wstring g_gcBase; static double g_gcPrevT = 0; static float g_gcPrevYaw = 0; static bool g_gcPrevOk = false;
+struct GcInfo { uint64_t seq; uint32_t no, lag; int drawn, reb; float yaw; bool yawOk; double pairMs; };
+static GcInfo g_gcInfo[kGc];
+void MarkDraw(uint32_t drawNo, uint32_t lag, int drawn, float camYawDeg, bool camOk) { g_mark = {drawNo, lag, drawn, camYawDeg, camOk}; }
+static void GcFree() { for (auto& t : g_gcTex) for (auto& x : t) if (x) { x->Release(); x = nullptr; } }
+bool GhostArm(bool on) {  // game thread (menu); device creation is free threaded
+    std::lock_guard<std::mutex> lk(g_dumpMx);
+    if (!on) { if (g_gcPhase == 1) { GcFree(); g_gcPhase = 0; Log("GHOSTCAP disarmed"); } return true; }
+    if (g_gcPhase != 0 || !g_ringReady || g_ringW <= 0 || !g_slots[0].xrTex[0]) return false;
+    int x0 = (int)(g_ringW * 0.18f), x1 = (int)(g_ringW * 0.72f), y0 = (int)(g_ringH * 0.30f), y1 = (int)(g_ringH * 0.97f);
+    g_gcBox = {(UINT)x0, (UINT)y0, 0, (UINT)x1, (UINT)y1, 1};
+    D3D11_TEXTURE2D_DESC d; g_slots[0].xrTex[0]->GetDesc(&d);
+    d.Width = x1 - x0; d.Height = y1 - y0; d.MipLevels = 1; d.ArraySize = 1;
+    d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ; d.MiscFlags = 0;
+    for (int k = 0; k < kGc; k++) for (int e = 0; e < 2; e++)
+        if (FAILED(g_dev->CreateTexture2D(&d, nullptr, &g_gcTex[k][e]))) { GcFree(); Log("GHOSTCAP could not make the staging textures (%ux%u)", d.Width, d.Height); return false; }
+    g_gcPhase = 1;
+    Log("GHOSTCAP armed: %d pairs, crop %d,%d to %d,%d of %dx%d", kGc, x0, y0, x1, y1, g_ringW, g_ringH);
+    return true;
+}
+void GhostTrigger(const wchar_t* base) {  // game thread: the right stick was held
+    std::lock_guard<std::mutex> lk(g_dumpMx);
+    if (g_gcPhase != 1) return;
+    g_gcBase = base; g_gcPhase = 2;
+}
+int GhostPhase() { return g_gcPhase; }
+static void GcNow(bool fresh) {  // XR thread, once per XR frame
+    int ph = g_gcPhase.load();
+    if (ph < 2) return;
+    std::lock_guard<std::mutex> lk(g_dumpMx);
+    if (ph == 2) { if (!fresh || !g_shown) return; g_gcHave = 0; g_gcRead = 0; g_gcAge = 0; g_gcPrevOk = false; g_gcPhase = ph = 3; Log("GHOSTCAP started"); }
+    if (ph == 3) {
+        if (!fresh || !g_shown) return;
+        double t0 = Ms();
+        for (int e = 0; e < 2; e++) g_ctx->CopySubresourceRegion(g_gcTex[g_gcHave][e], 0, 0, 0, 0, g_shown->xrTex[e], 0, &g_gcBox);
+        GcInfo& i = g_gcInfo[g_gcHave];
+        i.seq = g_shown->seq; i.no = g_shown->drawNo; i.lag = g_shown->lag; i.drawn = g_shown->drawn; i.reb = g_shown->rebuilt;
+        i.yaw = g_shown->camYaw; i.yawOk = g_shown->camOk; i.pairMs = g_gcHave ? t0 - g_gcPrevT : 0; g_gcPrevT = t0;
+        float step = 0; if (g_gcPrevOk && i.yawOk) { step = i.yaw - g_gcPrevYaw; if (step > 180) step -= 360; if (step < -180) step += 360; }
+        Log("GHOSTCAP frame %d draw %u slot %llu lag %u drawn eye %d rebuilt eye %d camera yaw %.2f step %.2f deg pair %.2f ms (copy %.2f ms)",
+            g_gcHave, i.no, (unsigned long long)i.seq, i.lag, i.drawn, i.reb, i.yaw, step, i.pairMs, Ms() - t0);
+        g_gcPrevYaw = i.yaw; g_gcPrevOk = i.yawOk;
+        if (++g_gcHave == kGc) g_gcPhase = 4;
+        return;
+    }
+    if (++g_gcAge < 3) return;
+    int k = g_gcRead / 2, e = g_gcRead % 2;
+    D3D11_MAPPED_SUBRESOURCE m; double t0 = Ms();
+    HRESULT hr = g_ctx->Map(g_gcTex[k][e], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
+    if (hr == DXGI_ERROR_WAS_STILL_DRAWING) return;
+    int w = (int)(g_gcBox.right - g_gcBox.left), h = (int)(g_gcBox.bottom - g_gcBox.top);
+    if (SUCCEEDED(hr)) {
+        std::vector<uint8_t> bgr((size_t)w * h * 3);
+        for (int y = 0; y < h; y++) {
+            const uint8_t* src = (const uint8_t*)m.pData + (size_t)y * m.RowPitch; uint8_t* dst = bgr.data() + (size_t)y * w * 3;
+            if (g_bgra) for (int x = 0; x < w; x++) { dst[x * 3] = src[x * 4]; dst[x * 3 + 1] = src[x * 4 + 1]; dst[x * 3 + 2] = src[x * 4 + 2]; }
+            else for (int x = 0; x < w; x++) { dst[x * 3] = src[x * 4 + 2]; dst[x * 3 + 1] = src[x * 4 + 1]; dst[x * 3 + 2] = src[x * 4]; }
+        }
+        g_ctx->Unmap(g_gcTex[k][e], 0);
+        const GcInfo& i = g_gcInfo[k];
+        wchar_t name[160]; swprintf_s(name, L"_%d_d%u_%c_%s.jpg", k, i.no, e ? L'R' : L'L', i.reb == e ? L"rebuilt" : (i.drawn == e ? L"drawn" : L"held"));
+        std::thread(WriteJpg, g_gcBase + name, std::move(bgr), w, h).detach();
+        Log("GHOSTCAP read frame %d eye %d in %.2f ms", k, e, Ms() - t0);
+    } else Log("GHOSTCAP map failed %08x", (unsigned)hr);
+    g_gcTex[k][e]->Release(); g_gcTex[k][e] = nullptr;
+    if (++g_gcRead == kGc * 2) { g_gcPhase = 0; Log("GHOSTCAP done: %d pictures to %ls_*", kGc * 2, g_gcBase.c_str()); }
 }
 
 // Void behind full-screen cards (build 10, Steve): when the game's UI covers most of the picture (the region and story
@@ -1060,6 +1140,7 @@ static void XrThread() {
         }
         bool fresh = g_ringReady && TakeNewest() != nullptr;
         if (fresh) { DumpNow(); SeqNow(); SnapNow(); CoverageTick(); }
+        GcNow(fresh);
         MenuSnapshot place;
         g_menuSrv = valid ? DrawMenu(g_dev, g_ctx, g_format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, Log, &place) : nullptr;
         if (g_menuSrv && (!g_menuWasShown || place.size != g_lastPlace.size || place.across != g_lastPlace.across || place.height != g_lastPlace.height || place.distance != g_lastPlace.distance)) {

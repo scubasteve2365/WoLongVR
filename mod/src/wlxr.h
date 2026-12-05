@@ -65,6 +65,10 @@ void Snapshot(const wchar_t* jpgPath);  // the next shown pair, side by side, ha
 void DumpPair(const char* basePath);
 void DumpSeqCrop(const char* basePath, int n);  // lab (ghost 74g): next n shown pairs, character box at full size
 void MarkRebuilt(int eye);  // lab: the eye just submitted in this set was rebuilt
+void MarkDraw(uint32_t drawNo, uint32_t lag, int drawn, float camYawDeg, bool camOk);  // ghost 74g7: stamps the next set
+bool GhostArm(bool on);     // ghost 74g7 "Ghost capture": on makes the staging textures (false if not possible), off frees them
+void GhostTrigger(const wchar_t* base);  // start the 8-pair capture with the next shown pair (files base_K_dN_L_drawn.jpg)
+int GhostPhase();           // 0 idle, 1 armed, 2-4 capturing or writing
 void DumpSeq(const char* basePath, int n);  // lab: next n shown pairs, quarter size  // lab: next shown pair to <base>_L.bmp and <base>_R.bmp
 
 }  // namespace wxr
