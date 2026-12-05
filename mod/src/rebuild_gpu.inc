@@ -43,7 +43,7 @@ static const char kRbHlsl[] =
 "    uint2 ds; uint2 os;\n"
 "    row_major float4x4 heldInv; row_major float4x4 heldVP; uint own; float nearer; uint filt; uint edge;\n"
 "    row_major float4x4 srcPrev; row_major float4x4 heldPrev; float moveThr; float lumThr; float2 srcJit;\n"
-"    float2 heldJit; float jitSign; float viz; uint closeR0; uint closeMin0; float closeTol0; float closeFar0; uint gapR;\n"
+"    float2 heldJit; float jitSign; float viz; uint closeR0; uint closeMin0; float closeTol0; float closeFar0; uint gapR; uint skySel;\n"
 "};\n"
 "Texture2D<float4> srcColor : register(t0);\n"
 "Texture2D<float> srcDepth : register(t1);\n"
@@ -67,8 +67,9 @@ static const char kRbHlsl[] =
 "// Build 67: Catmull-Rom (9 bilinear taps) instead of one bilinear tap. Bilinear softens every edge by a different amount\n"
 "// each frame the picture moves by part of a pixel, so the rebuilt frames were softer than the drawn ones and edges\n"
 "// flickered while the head moved (Steve, build 66). Kept inside the 2x2 texels around it, so it cannot ring.\n"
-"float4 Fetch(Texture2D<float4> t, float2 uv) {\n"
-"    if (!filt) return t.SampleLevel(lin, uv, 0);\n"
+"float4 FetchF(Texture2D<float4> t, float2 uv, uint fm) {\n"
+"    if (fm == 2) return t[min(int2(uv * float2(os)), int2(os) - 1)];\n"
+"    if (!fm) return t.SampleLevel(lin, uv, 0);\n"
 "    float2 sz = float2(os), sp = uv * sz, t1 = floor(sp - 0.5) + 0.5, f = sp - t1;\n"
 "    float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f);\n"
 "    float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);\n"
@@ -81,6 +82,10 @@ static const char kRbHlsl[] =
 "    float4 a0 = t[b], a1 = t[b + int2(1, 0)], a2 = t[b + int2(0, 1)], a3 = t[b + int2(1, 1)];\n"
 "    return clamp(r, min(min(a0, a1), min(a2, a3)), max(max(a0, a1), max(a2, a3)));\n"
 "}\n"
+"float4 Fetch(Texture2D<float4> t, float2 uv) { return FetchF(t, uv, filt); }\n"
+"// ghost 74g9 (Steve's sky, one eye dithered, one smooth): skySel bits 0-1 the sky's fetch (0 as filt, 1 Catmull-Rom,\n"
+"// 2 nearest texel), bit 2 the sky from the drawn eye first (same tick) instead of the held picture.\n"
+"float4 FetchSky(Texture2D<float4> t, float2 uv) { uint m = skySel & 3; return FetchF(t, uv, m ? m : filt); }\n"
 "[numthreads(16, 16, 1)] void Clear(uint2 id : SV_DispatchThreadID) { if (all(id < ds)) { map[id] = 0; ownMap[id] = 0; } }\n"
 "[numthreads(16, 16, 1)] void SplatOwn(uint2 id : SV_DispatchThreadID) {\n"
 "    if (!own || any(id >= ds)) return;\n"
@@ -298,8 +303,9 @@ float Try2(bool fromOwn, float2 n, float d, bool sky, out float2 s) {
     if (takeDrawn) { outColor[id] = viz > 0 ? float4(1, 0, 0, 1) : Fetch(srcColor, sdr); return; }
     if (ownOk) { outColor[id] = viz > 0 ? float4(0, 0.8, 0, 1) : Fetch(heldColor, so); return; }
     // sky (no depth, so never in a map): valid only where the source picture shows sky there too
-    if (own && Try2(true, n, 0, true, s) < 1e8) { outColor[id] = viz > 0 ? float4(0, 0.4, 0, 1) : Fetch(heldColor, s); return; }
-    if (Try2(false, n, 0, true, s) < 1e8) { outColor[id] = viz > 0 ? float4(0.5, 0, 0, 1) : Fetch(srcColor, s); return; }
+    if ((skySel & 4) && Try2(false, n, 0, true, s) < 1e8) { outColor[id] = viz > 0 ? float4(0.5, 0, 0, 1) : FetchSky(srcColor, s); return; }
+    if (own && Try2(true, n, 0, true, s) < 1e8) { outColor[id] = viz > 0 ? float4(0, 0.4, 0, 1) : FetchSky(heldColor, s); return; }
+    if (Try2(false, n, 0, true, s) < 1e8) { outColor[id] = viz > 0 ? float4(0.5, 0, 0, 1) : FetchSky(srcColor, s); return; }
     // Seen by neither picture. Walk out in 8 directions to the first texel with a valid guess of its own (or valid sky).
     // Of those, leave out the nearest thing (the outline that uncovered this spot) and take the closest of the rest:
     // its colour is stretched over the gap.
@@ -451,11 +457,12 @@ static std::atomic<int> g_rbCloseR{0}, g_rbCloseMin{3}, g_rbCloseRB{-1}, g_rbClo
 static ID3D12PipelineState* g_rbPsoClose = nullptr; static ID3D12DescriptorHeap* g_rbHeapC = nullptr;
 static ID3D12Resource *g_rbCD[2] = {}, *g_rbCM[2] = {};
 static std::atomic<uint64_t> c_rbClose{0};
-struct RbConst { float srcInv[16], dstVP[16], dstInv[16], srcVP[16]; uint32_t ds[2], os[2]; float heldInv[16], heldVP[16]; uint32_t own; float nearer; uint32_t pad[2]; float srcPrev[16], heldPrev[16]; float moveThr; float lumThr; float srcJit[2]; float heldJit[2]; float jitSign; float viz; uint32_t closeR, closeMin; float closeTol, closeFar; uint32_t gapR; };
+struct RbConst { float srcInv[16], dstVP[16], dstInv[16], srcVP[16]; uint32_t ds[2], os[2]; float heldInv[16], heldVP[16]; uint32_t own; float nearer; uint32_t pad[2]; float srcPrev[16], heldPrev[16]; float moveThr; float lumThr; float srcJit[2]; float heldJit[2]; float jitSign; float viz; uint32_t closeR, closeMin; float closeTol, closeFar; uint32_t gapR; uint32_t skySel; };
 static std::atomic<float> g_rbLumThr{0.35f};  // relative brightness change that counts as a moved shadow (lab `rblum`)
 static std::atomic<float> g_rbMoveThr{0.0015f};  // uv a draw: moving by itself above this (lab `rbmove`)
 static std::atomic<float> g_rbNearer{1.07f};  // drawn eye where it sees something this much nearer (reversed Z ratio); lab `rbnear`
 static ID3D12Device* g_rbDev = nullptr;
+static std::atomic<int> g_rbSky{0}; static int g_rbSkyB = -1;  // ghost 74g9 lab `rbsky N` / `rbskyb N` (paired B, -1 = same)
 // ghost 74g8: how far Resolve2 walks for a spot neither picture saw. The widest such band is the stereo parallax of a near
 // thing against the far background: focal length (depth texels) x distance between the two eyes' cameras / near depth.
 // Cameras from the matrices (row vectors, reversed Z: the camera centre is row 2 of the inverse); focal from |column 0| /
@@ -681,7 +688,7 @@ static bool RbRunAs(ID3D12CommandQueue* q, int src, int dst, int mode, bool seco
     }
     k.closeR = (uint32_t)(second && g_rbCloseRB >= 0 ? g_rbCloseRB.load() : g_rbCloseR.load()); k.closeMin = (uint32_t)(second && g_rbCloseRB >= 0 ? g_rbCloseMinB.load() : g_rbCloseMin.load());
     k.closeTol = g_rbCloseTol; k.closeFar = second && g_rbNearB > 0 ? g_rbNearB : g_rbNearer.load();
-    k.gapR = RbGapReach(mVP[src], mVP[dst], g_rbW);
+    k.gapR = RbGapReach(mVP[src], mVP[dst], g_rbW); k.skySel = (uint32_t)(second && g_rbSkyB >= 0 ? g_rbSkyB : g_rbSky.load());
     bool closeOn = k.closeR > 0 && g_rbPsoClose && g_rbHeapC;
     if (closeOn && (!g_rbCD[0] || g_rbCD[0]->GetDesc().Width != g_rbW || g_rbCD[0]->GetDesc().Height != g_rbH)) {
         for (int e = 0; e < 2; e++) {

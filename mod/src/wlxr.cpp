@@ -746,6 +746,7 @@ static void DumpNow() {
 // Lab: the next N shown pairs, consecutive, copied to staging first and written after (quarter size), to catch pictures
 // that alternate frame to frame.
 static std::string g_seqPath; static int g_seqWant = 0, g_seqHave = 0;
+static float g_seqBox[4] = {0.35f, 0.40f, 0.30f, 0.55f};  // ghost 74g9 lab `eyesbox x y w h` (fractions)
 static bool g_seqCrop = false; static int g_seqReb[16];  // ghost 74g: full-size character box crop; which eye was rebuilt
 static ID3D11Texture2D* g_seqTex[16][2];
 static uint64_t g_seqNo[16];
@@ -809,6 +810,7 @@ static void SnapNow() {
 }
 void DumpSeq(const char* basePath, int n) { std::lock_guard<std::mutex> lk(g_dumpMx); g_seqPath = basePath; g_seqWant = n > 16 ? 16 : n; g_seqHave = 0; g_seqCrop = false; }
 void DumpSeqCrop(const char* basePath, int n) { std::lock_guard<std::mutex> lk(g_dumpMx); g_seqPath = basePath; g_seqWant = n > 16 ? 16 : n; g_seqHave = 0; g_seqCrop = true; }
+void SeqBox(float x, float y, float w, float h) { std::lock_guard<std::mutex> lk(g_dumpMx); g_seqBox[0] = x; g_seqBox[1] = y; g_seqBox[2] = w; g_seqBox[3] = h; }
 void MarkRebuilt(int eye) { if (g_writing) g_writing->rebuilt = eye; }
 static void SeqNow() {
     std::lock_guard<std::mutex> lk(g_dumpMx);
@@ -834,8 +836,8 @@ static void SeqNow() {
         char path[400]; sprintf_s(path, "%s_%02d_%c.bmp", g_seqPath.c_str(), k, e ? 'R' : 'L');
         FILE* f = nullptr;
         if (fopen_s(&f, path, "wb") == 0 && f) {
-            int st = g_seqCrop ? 1 : 4, x0 = g_seqCrop ? (int)(d.Width * 0.35) : 0, y0 = g_seqCrop ? (int)(d.Height * 0.40) : 0;
-            int w = g_seqCrop ? (int)(d.Width * 0.30) : (int)d.Width / 4, h = g_seqCrop ? (int)(d.Height * 0.55) : (int)d.Height / 4, row = w * 4;
+            int st = g_seqCrop ? 1 : 4, x0 = g_seqCrop ? (int)(d.Width * g_seqBox[0]) : 0, y0 = g_seqCrop ? (int)(d.Height * g_seqBox[1]) : 0;
+            int w = g_seqCrop ? (int)(d.Width * g_seqBox[2]) : (int)d.Width / 4, h = g_seqCrop ? (int)(d.Height * g_seqBox[3]) : (int)d.Height / 4, row = w * 4;
             BITMAPFILEHEADER fh{}; BITMAPINFOHEADER ih{};
             fh.bfType = 0x4d42; fh.bfOffBits = sizeof fh + sizeof ih; fh.bfSize = fh.bfOffBits + row * h;
             ih.biSize = sizeof ih; ih.biWidth = w; ih.biHeight = -h; ih.biPlanes = 1; ih.biBitCount = 32;

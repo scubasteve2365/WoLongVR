@@ -64,6 +64,7 @@ void SetCinema(bool on);
 bool VoidNow();
 void Snapshot(const wchar_t* jpgPath);  // the next shown pair, side by side, half size, JPEG
 void DumpPair(const char* basePath);
+void SeqBox(float x, float y, float w, float h);  // lab ghost 74g9: eyesnc crop box, fractions of the eye
 void DumpSeqCrop(const char* basePath, int n);  // lab (ghost 74g): next n shown pairs, character box at full size
 void MarkRebuilt(int eye);  // lab: the eye just submitted in this set was rebuilt
 void MarkDraw(uint32_t drawNo, uint32_t lag, int drawn, float camYawDeg, bool camOk);  // ghost 74g7: stamps the next set

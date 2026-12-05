@@ -40,7 +40,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 79 + ghost 74g8";
+static const char* kVersion = "build 79 + ghost 74g9";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -2604,8 +2604,11 @@ static void Command(const std::string& line) {
     else if (c == "hudpanel" && g_cbTableOk) g_hudPanel = (int)a;
     else if (c == "uipair" && g_resIdRender && n >= 3) { *(int*)(g_resIdRender - 8) = (int)a; *(int*)(g_resIdRender - 4) = (int)b; }
     else if (c == "rbgap") { float nr = 100; int mx = 192; sscanf_s(line.c_str(), "%*s %f %d", &nr, &mx); g_rbGapNear = nr; g_rbGapMax = mx; c_rbGapLast = 0; Log("LAB rbgap near %.0f max %d", nr, mx); }
+    else if (c == "rbsky") { g_rbSky = (int)a; Log("LAB rbsky %d", (int)a); }
+    else if (c == "rbskyb") { g_rbSkyB = (int)a; Log("LAB rbskyb %d", (int)a); }
     else if (c == "rbgapfix") { g_rbGapFixed = (int)a; c_rbGapLast = 0; Log("LAB rbgapfix %d", (int)a); }
     else if (c == "ws") { float f = 1; sscanf_s(line.c_str(), "%*s %f", &f); if (f >= 0.25f && f <= 4.f) g_set.worldScale = f; Log("CMD world scale %.2f (not saved)", g_set.worldScale); }  // ghost 74g7 lab
+    else if (c == "eyesbox") { float x = .35f, y = .4f, w = .3f, h = .55f; sscanf_s(line.c_str(), "%*s %f %f %f %f", &x, &y, &w, &h); wxr::SeqBox(x, y, w, h); Log("LAB eyesbox %.2f %.2f %.2f %.2f", x, y, w, h); }
     else if (c == "eyesnc") { char b[300]; int nn = 8; sscanf_s(line.c_str(), "%*s %d %299s", &nn, b, (unsigned)sizeof b); wxr::DumpSeqCrop(b, nn); }
     else if (c == "eyesn") { char b[300]; int nn = 8; sscanf_s(line.c_str(), "%*s %d %299s", &nn, b, (unsigned)sizeof b); wxr::DumpSeq(b, nn); }
     else if (c == "eyes") { char b[300]; sscanf_s(line.c_str(), "%*s %299s", b, (unsigned)sizeof b); wxr::DumpPair(b); }
