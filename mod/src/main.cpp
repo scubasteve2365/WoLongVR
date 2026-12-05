@@ -40,7 +40,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 83";
+static const char* kVersion = "build 84";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -662,7 +662,7 @@ static uint64_t __fastcall H_idSetter(uint64_t flag) {
             {   // build 66: Rebuilt Stereo edge margin, with as many more pixels (read here too: this runs at the game's start)
                 std::wstring ini = g_dir + L"\\WoLongVR.ini";
                 if (GetPrivateProfileIntW(L"Settings", L"StereoMode", 0, ini.c_str())) {
-                    int em = GetPrivateProfileIntW(L"Settings", L"RbEdgeMargin", 1, ini.c_str());
+                    int em = 0;  // build 84: edge margin retired, always Off (Steve)
                     if (em < 0 || em > 2) em = 1;
                     g_rbMarginLaunch = em * 0.02f; res *= 1.f + g_rbMarginLaunch;
                 }
@@ -2094,10 +2094,19 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
             // Build 79: a pre-made video (drawn into the UI, so the void is up) keeps the headset rate: it plays by the clock,
             // and at 30 ticks it showed fewer frames (Steve, build 77: the first Theater video not at full speed).
             const bool video = wxr::VoidNow();
+            // Build 84 (Steve, build 83: Theater entry 2 and the same story scene start as a video and turn in-engine about 5 s
+            // in; build 83 took the 30 asked at the video's start as "a video, no cutscene" and the in-engine part ran in 3D at
+            // 72, too fast). Now the request stays armed through a video. When the void clears, the HUD decides: an in-engine
+            // scene has no HUD (RigB: 0 % UI, 0 % see-through), gameplay has it (minimap, bars: 54 to 65 % see-through).
+            static bool prevVideo = false;
+            const float hudSoft = wxr::HudCoverageSoft();
+            if (armed && !video && prevVideo && !sawOff && hudSoft > 0.30f) { armed = false; Log("RATE the void cleared onto gameplay (HUD %.0f%%): no cutscene", hudSoft * 100); }
             if (armed && !video) sawOff = true;
-            // An in-engine scene clears its loading card within a second of asking (RigB b82: 0.8 s); a video keeps the void.
-            if (armed && video && !sawOff && GetTickCount64() - armedAt > 3000) { armed = false; Log("RATE 30 ticks asked for a video: no cutscene"); }
             if (armed && video && sawOff) { armed = false; Log("RATE cutscene over (a menu, loading card or video came up)"); }
+            { static ULONGLONG hudSince = 0;  // the HUD back for 1.5 s during a cutscene: gameplay again (a scene that ends without a card)
+              if (armed && !video && sawOff && hudSoft > 0.30f) { if (!hudSince) hudSince = GetTickCount64(); else if (GetTickCount64() - hudSince > 1500) { armed = false; Log("RATE cutscene over (the HUD is back, %.0f%%)", hudSoft * 100); } }
+              else hudSince = 0; }
+            prevVideo = video;
             const bool cine = armed && g_cineRate.load() && g_mode == 1 && g_gameRateWant > 0 && g_gameRateWant <= 40 && g_gameRateWant < want && !video;
             if (cine != g_cineNow.load()) {
                 g_cineNow = cine;
@@ -2120,7 +2129,7 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
             static int tries = 0; static ULONGLONG vrSince = 0;
             if (!vrSince) vrSince = GetTickCount64();
             HWND gw = *(HWND*)(app + 0x918);
-            if (gw && tries < 5 && GetTickCount64() - vrSince < 40000 && GetForegroundWindow() != gw) {  // only in the first 40 s: never steal focus later
+            if (gw && tries < 5 && GetTickCount64() - vrSince > 3000 && GetTickCount64() - vrSince < 40000 && GetForegroundWindow() != gw) {  // build 84: from 3 s after VR starts  // only in the first 40 s: never steal focus later
                 static ULONGLONG next = 0; ULONGLONG now = GetTickCount64();
                 if (now > next) { next = now + 2000; tries++;
                     // Build 70 (Steve, build 69: another window comes to the front at every boot; SetForegroundWindow alone was
@@ -2130,9 +2139,12 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
                     DWORD ftid = fg ? GetWindowThreadProcessId(fg, &fpid) : 0, gtid = GetWindowThreadProcessId(gw, nullptr);
                     if (fg) GetWindowTextA(fg, title, sizeof title);
                     if (HANDLE ph = fpid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, fpid) : nullptr) { DWORD n = MAX_PATH; QueryFullProcessImageNameA(ph, 0, exe, &n); CloseHandle(ph); }
-                    bool att = ftid && gtid && ftid != gtid && AttachThreadInput(ftid, gtid, TRUE);
-                    BringWindowToTop(gw); BOOL ok = SetForegroundWindow(gw);
-                    if (att) AttachThreadInput(ftid, gtid, FALSE);
+                    // Build 84: no AttachThreadInput any more. Steve's boot hangs (builds 77, 81, dump riga_20261205_143000) stop
+                    // on the first VR tick, when this runs, with the window thread inside the Steam overlay and Streamline; joining
+                    // the input of another process's thread (Steam's window was in front) can block. Logged before the calls.
+                    Log("FOCUS trying: in front is \"%s\" (%s), try %d", title, exe, tries);
+                    (void)ftid; (void)gtid; const bool att = false;
+                    BOOL ok = SetForegroundWindow(gw);
                     bool alt = false;
                     if (!ok) { INPUT in[2] = {}; in[0].type = in[1].type = INPUT_KEYBOARD; in[0].ki.wVk = in[1].ki.wVk = VK_MENU; in[1].ki.dwFlags = KEYEVENTF_KEYUP;
                                SendInput(2, in, sizeof(INPUT)); alt = true; ok = SetForegroundWindow(gw); }
@@ -2887,7 +2899,7 @@ static void InitThread() {
     g_castAll = 0;  // build 32: test switch retired (lab `castall` only)
     g_cacheFix = 3;  // build 36: baked in (Test tab removed); lab `cachefix`
     if (GetPrivateProfileIntW(L"Settings", L"StereoMode", 0, (g_dir + L"\\WoLongVR.ini").c_str())) { g_rbMode = 6; g_altEye = 1; Log("STEREO Rebuilt Stereo (from the ini)"); }
-    { int em = GetPrivateProfileIntW(L"Settings", L"RbEdgeMargin", 1, (g_dir + L"\\WoLongVR.ini").c_str());
+    { int em = 0;  // build 84: edge margin retired, always Off (Steve)
       g_set.rbEdgeMargin = em < 0 || em > 2 ? 1 : em;
       if (g_altEye) { g_rbMarginLaunch = g_set.rbEdgeMargin * 0.02f; g_rbMargin = g_rbMarginLaunch; }
       Log("STEREO edge margin %d%% this launch (setting %d)", (int)lroundf(g_rbMarginLaunch * 100), g_set.rbEdgeMargin); }
