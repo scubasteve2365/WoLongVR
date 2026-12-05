@@ -600,3 +600,38 @@ Source view (`rbpairf -1`): 87.7 % of the box from the held picture, 9.95 % fill
 **Conclusion:** none of H1, H2 or the fringe rule removes the ghost. The broken thin detail in the rebuilt eye is the depth splat's limit (one depth sample per DLSS input pixel, hair and tips are thinner than that). A real fix needs the thin detail from a drawn picture, for example the character drawn in both eyes each tick or a depth source at output size; that is a design question, not a tuning value.
 
 Lab notes: `lab.py cmd` appends to the game's shared command file, and a game launched later reads whatever is queued. On 2026-12-04 about 23:50Z a ghost run whose game was not running queued its commands and Phase 2's build 75 ran them, and its final stop probably closed that game. The ghost scripts now send nothing unless the lock is ghost's and the game is the pid the run launched (tools/gh_guard.sh), and empty the command file only while no game runs and the lock is held. A full C: (about 23:19Z) cut steamvr.vrsettings to defaults and emptied graphics_option.json (crash at 19 s in sl.common.dll): restored from C:\VRLab\backup\steamvr.vrsettings.ailvr_bak (null 144 Hz, render 3432x2984, recommended 4200x3652; tools/gh_vrsettings_fix.py) and C:\VRLab\backups\WoLongVR_saves_20261204_1655; the cut copies are in C:\VRLab\backup (.cut_20261204).
+
+## 2026-12-05 (RigB, 72 Hz null, ghost lab build 74g4): DLSS in the drawn eye (H3), jitter sign (H4), where the breakup starts
+74g4 = 74g3 plus lab `rbjitb sx sy` (the paired B's jitter correction sign per axis, 0 = none, `rbjitb off`). xinput1_4.dll sha256 2207abbc98e4a4aca4dd5de000d63cbe9f790c43f18c3276a507e87bf3ebca70, exe 1.0.26.0. Script tools/gh_checks.sh, scorer tools/gh_chk_score.py (raw dumps deleted after scoring). One launch per DLSS mode: evidence\WoLongVR\2026-12-05\ghost_chk_up (Ultra Performance, scene 1400x1217) and ghost_chk_p (Performance, scene 2100x1826).
+
+**H3, DLSS in the drawn eye of real Rebuilt Stereo: refuted.**
+- `slconst` during a full speed spin (alternate eye on, Rebuilt motion Matched): the game's clipToPrevClip against the mod's inverse(current) x previous over the eye's own last draw, ratio of the off-identity parts 0.97 to 0.99 for both eyes (16 calls per launch, both DLSS modes). Each eye's matrix spans that eye's two ticks.
+- Motion vectors (mv_probe.py on rbdump): game = -2.00 x the two-tick camera motion, correlation 1.000, both eyes, spin and head sway, both DLSS modes. The 2026-12-03 "left 2.0, right 1.0" no longer holds with this build.
+- Drawn frames during full speed spins (eyesnc, 16 frames each way), mean abs Laplacian of luminance (higher = sharper or noisier):
+
+| DLSS | frames | eye | native | Rebuilt mode, drawn | Rebuilt mode, rebuilt |
+|---|---|---|---|---|---|
+| Ultra Perf. | box | L | 6.06 (1.08) | 6.71 (0.16) | 9.03 (0.75) |
+| Ultra Perf. | box | R | 6.07 (1.09) | 6.72 (0.16) | 9.19 (0.75) |
+| Ultra Perf. | hair | L / R | 5.72 / 5.71 | 6.63 / 6.62 | 8.91 / 9.02 |
+| Performance | box | L | 9.53 (1.45) | 10.81 (0.48) | 12.32 (1.54) |
+| Performance | box | R | 9.51 (1.44) | 10.76 (0.55) | 12.31 (1.44) |
+| Performance | hair | L / R | 8.82 / 8.81 | 9.86 / 9.77 | 11.26 / 11.46 |
+
+Drawn frames in Rebuilt mode are not softer than native (slightly more edge energy, about 10 %), and left equals right. No trailing in the crops (ghost_chk_up\hair_drawn_native_vs_rebuiltmode.png: native L, native R, drawn L, drawn R, rebuilt L, rebuilt R). The rebuilt frames carry the extra edge energy: speckled hair, torn banner pole and cloth strands. HistBefore's A/B choice not probed (no left/right difference to explain).
+
+**H4, jitter sign: refuted as a cause.** Native lab, paired on the same frame, A = +1 +1. Box share off by more than 24, B-A mean (spread), 2 to 6 frames per row (readbacks lost):
+
+| B | UP still | UP slow spin | Perf still | Perf slow spin |
+|---|---|---|---|---|
+| +1 +1 control | 0.00 (0.00) | 0.00 (0.00) | 0.00 (0.00) | 0.00 (0.00) |
+| none | -0.04 (0.02) | -0.05 (0.04) | -0.03 (0.02) | -0.02 (0.02) |
+| x +1, y -1 | -0.00 (0.01) | -0.04 (0.04) | -0.01 (0.01) | -0.03 (0.04) |
+| x -1, y +1 | -0.19 (0.03) | -0.10 (0.05) | -0.07 (0.06) | -0.13 (0.04) |
+| -1 -1 | -0.17 (0.18) | -0.11 (0.09) | -0.13 (0.12) | -0.13 (0.12) |
+
+Whole picture changes 0.09 or less. Flipping x is a little better in all four columns (about 3 to 5 % of the error) but nowhere near the ghost; no visible difference.
+
+**Where the breakup is.**
+- Still vs spin: in the same-frame lab the rebuilt hair matches the real eye both standing with head sway and in a slow spin (ghost_chk_up\hair_still_vs_spin_real_rebuilt.png); in real alternate eye mode it breaks up during full speed spins (ghost_chk_up\hair_drawn_native_vs_rebuiltmode.png, last two tiles). Real alternate eye standing still was not captured, so not verified there.
+- Depth, not colour: in the scene size depth the hair plume is already a cloud of separate pixels (dithered hair), while the spikes and horns are solid (ghost_chk_up\mvspin_1_depth0_hair.png at 1400x1217; ghost_chk_p\mvsway_1_depth0_hair.png at 2100x1826, standing still, speckled edge). The splat can only move what the depth holds, so the gaps between hair pixels take the background.
