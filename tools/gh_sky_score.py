@@ -31,7 +31,8 @@ def energy(a):
 cases = [('astill', 'still, sky fetch as now'), ('asway', 'head sway, as now'), ('aslow', 'slow spin, as now'),
          ('afast', 'fast spin, as now'), ('k1sway', 'head sway, Catmull-Rom'), ('k1fast', 'fast spin, Catmull-Rom'),
          ('k2sway', 'head sway, nearest'), ('k2fast', 'fast spin, nearest'), ('k4sway', 'head sway, drawn eye first'),
-         ('k4fast', 'fast spin, drawn eye first')]
+         ('k4fast', 'fast spin, drawn eye first'), ('f1sway', 'head sway, rbfilter 1 (all fetches Catmull-Rom)'),
+         ('f1fast', 'fast spin, rbfilter 1')]
 print('## Sky crop fine detail (mean abs Laplacian; row part in brackets), Rebuilt Stereo')
 print('| case | eye | drawn frames | rebuilt frames | rebuilt / drawn |')
 print('|---|---|---|---|---|')

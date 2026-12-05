@@ -18,7 +18,7 @@ grep "^INI" $E/start.txt
 sleep 8
 spin() { gh_mine || gh_bail; ($GH_L pad "rs:$1,0:$2" >/dev/null &); }
 gc "eyes $E/level"; sleep 3
-gp "rs:0,1.0:450"; sleep 1.5; gc "eyes $E/pitched"; sleep 3
+gp "rs:0,-1.0:500"; sleep 1.5; gc "eyes $E/pitched"; sleep 3
 gc "eyesbox 0.20 0.03 0.60 0.30"; sleep 1
 cap() { gc "eyesnc 16 $E/$1"; sleep 5; }
 run_set() {  # $1 tag prefix
@@ -33,6 +33,11 @@ for k in 1 2 4; do
   gc "headsway 6 1.0"; sleep 3; cap k${k}sway; gc "headsway 0"; sleep 1
   spin 1.0 2600; sleep 1.2; cap k${k}fast; sleep 1
 done
+gc "rbsky 0;rbfilter 1"; sleep 1
+gc "headsway 6 1.0"; sleep 3; cap f1sway; gc "headsway 0"; sleep 1
+spin 1.0 2600; sleep 1.2; cap f1fast; sleep 1
+gc "rbfilter 0;rbviz 1"; sleep 1; gc "headsway 6 1.0"; sleep 3; gc "eyesnc 6 $E/vsway"; sleep 4; gc "headsway 0"; sleep 1
+spin 1.0 2600; sleep 1.2; gc "eyesnc 6 $E/vfast"; sleep 5; gc "rbviz 0"; sleep 1
 gc "rbsky 0;rebuild 0;alteye 0"; sleep 4
 cap nstill; gc "headsway 6 1.0"; sleep 3; cap nsway; gc "headsway 0"
 gc "alteye 1;rebuild 1"; sleep 2

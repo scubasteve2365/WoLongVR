@@ -752,3 +752,27 @@ Steve asked for a rebuild that is right at any World scale. exe 1.0.26.0. Eviden
 - Smoke ghost_smoke74g8 (Balanced, scale 3): menu shows Fill gaps at start and cycles Off, Character only, Full, Fill gaps (MENU lines); Ghost capture took 16 files; 0 exceptions; native after it ran. Menu text fits (ghost_text74g8\menu_text.png). Capture readback: XRSTAT "no slot" windows line up with the lab's own `eyes` shots, not the capture (capture windows 0).
 - A launch at DLSS Ultra Performance on the build 78 base vanished at 11 s with no log line and no dump (ghost_crash1); the same script on build 79 base ran clean. Not reproduced, cause unknown.
 - **Lesson for the master reference:** test at the player's settings. The lab ran World scale 1 for days while Steve played at 3; the fault scaled with it. gh_start.sh now writes Steve's newest RigA ini (gh_ini_steve.py) before every lab run and prints each setting a test changes.
+
+## 2026-12-05 (RigB, 72 Hz null, Steve's RigA ini, ghost lab build 74g9 on build 79): Steve's sky, one eye dithered, one smooth
+Steve's snapshot 20261205_072253 (Rebuilt Stereo, in play): the sky in the left eye carries the game's fine dither, the right eye is smoother (evidence 2026-12-05\sky_072253.jpg, ghost_round3\steve_sky_072253_LR_zoom3.png). exe 1.0.26.0. Evidence ghost_sky_ground, ghost_sky, ghost_sky3, ghost_sky3_default.
+- **Cause: the rebuilt eye's sky is a bilinear fetch of the held picture at a fractional position**, which averages the dither away. Sky has no depth, so Resolve2 takes it from the held picture (own eye, rotated) or the drawn eye through the sky path (viz dark green / dark red), one bilinear tap. Standing still the offset is whole texels and the two match (Phase 2's finding: disparity 0, detail equal). Any head or stick motion gives fractional offsets and the rebuilt frame softens. Each eye alternates drawn / rebuilt, so a snapshot shows one sharp eye and one soft eye.
+- **Not DLSS, not per-frame noise:** native (rebuild 0), same frame, left vs right sky detail 1.00 / 1.01 (still / head sway); drawn frames in Rebuilt Stereo are as sharp as each other.
+- **Measured (sky crop x 20-80 %, y 3-33 %, camera pitched up; detail = mean abs Laplacian of luminance):**
+
+| run | case | rebuilt / drawn detail, sky fetch as before (bilinear) | nearest texel (rbsky 2) | Catmull-Rom (rbsky 1) | drawn eye first (rbsky 4) |
+|---|---|---|---|---|---|
+| ghost_sky, eyesnc 16 per case | still | 1.00 | | | |
+| | head sway 6 deg 1 Hz | 0.79 / 0.80 (L / R) | 1.01 / 0.98 | 0.92 / 0.90 | 0.62 / 0.63 |
+| | slow spin | 0.96 / 0.95 | | | |
+| | fast spin | 0.80 / 0.80 | 1.04 / 1.00 | 0.96 / 0.93 | 0.63 / 0.64 |
+
+| paired on the same frame against the real eye (native lab, held one tick old) | frames | error A vs B (0-255) | detail A / real | detail B / real |
+|---|---|---|---|---|
+| ghost_sky3: A bilinear, B nearest, head sway / fast spin | 1 / 3 | 0.313 / 0.322, 2.047 / 2.048 | 0.78, 0.83 | 0.96, 1.01 |
+| ghost_sky3: A bilinear, B Catmull-Rom | 1 / 6 | 0.592 / 0.597, 2.817 / 2.819 | 0.81, 0.82 | 0.93, 0.93 |
+| ghost_sky3_default (74g9b): A new default nearest, B bilinear | 3 / 6 | 0.743 / 0.738, 2.747 / 2.746 | 0.99, 1.00 | 0.80, 0.81 |
+
+  Error against the real eye is the same either way (within 0.01 of 255): nearest keeps the dither without moving the sky. Contrast x8 crops: ghost_sky3\sky_paired_zoom.png (real and nearest show the dither, bilinear is smooth).
+- **Default now `rbsky 2` (nearest texel for the sky only)**, build 74g9b, lab dll sha256 014fba72157ca4dbb18d668f39f6ac89f40adfc8b79ef39b2103fbaeb69b2962. Lab switch `rbsky N`: 0 bilinear (as before), 1 Catmull-Rom, 2 nearest, +4 sky from the drawn eye first (worse: 0.63). `rbskyb N` for the paired B. No menu row. Not verified in a headset: whether the sky's dither crawls in whole-texel steps while turning is a headset question.
+- **Ground and other surfaces** (ghost_sky_ground, camera looking down by mistake): rebuilt frames are also about 20 % softer than drawn frames while moving (0.76 to 0.84), same bilinear cause; rbsky does not touch them. Build 67 scored Catmull-Rom for all fetches 0.1 to 0.3 dB worse than bilinear, so left as is. A possible later item.
+- Lab: `eyesbox x y w h` sets the eyesnc crop (fractions). Right stick up looks down in Wo Long (pad rs:0,-1 looks up).

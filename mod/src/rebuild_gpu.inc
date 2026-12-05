@@ -462,7 +462,7 @@ static std::atomic<float> g_rbLumThr{0.35f};  // relative brightness change that
 static std::atomic<float> g_rbMoveThr{0.0015f};  // uv a draw: moving by itself above this (lab `rbmove`)
 static std::atomic<float> g_rbNearer{1.07f};  // drawn eye where it sees something this much nearer (reversed Z ratio); lab `rbnear`
 static ID3D12Device* g_rbDev = nullptr;
-static std::atomic<int> g_rbSky{0}; static int g_rbSkyB = -1;  // ghost 74g9 lab `rbsky N` / `rbskyb N` (paired B, -1 = same)
+static std::atomic<int> g_rbSky{2}; static int g_rbSkyB = -1;  // ghost 74g9 lab `rbsky N` / `rbskyb N` (paired B, -1 = same); default 2 (nearest): sky detail as the drawn eye (Steve 072253)
 // ghost 74g8: how far Resolve2 walks for a spot neither picture saw. The widest such band is the stereo parallax of a near
 // thing against the far background: focal length (depth texels) x distance between the two eyes' cameras / near depth.
 // Cameras from the matrices (row vectors, reversed Z: the camera centre is row 2 of the inverse); focal from |column 0| /
