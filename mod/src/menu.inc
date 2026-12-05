@@ -149,7 +149,7 @@ static void Build() {
             {"HUD distance", Value, "How far the HUD panel stands in front of you, in metres."}}},
         {"Experimental", {
             {"Cutscenes", Value, "How the game's in-engine cutscenes (story scenes and Theater scenes drawn by the game, not the videos) are shown. Screen: on a big screen in a black void, where the HUD sits, like the videos. The game plays them at 30 frames a second, which judders less on a screen, and the cutscene camera cannot make you cross-eyed. 3D: all around you in 3D, at the game's 30 frames a second. Screen is the default. Takes effect at once. Saved."},
-            {"Cutscene smoothing", Value, "Cutscenes on the Screen only. The game draws them 30 times a second; the headset shows more. Motion (default): the pictures in between are made by following how things move, so pans and movement look smooth (the scene shows about 1/30 s later, which you cannot notice on a screen). Blend: the two frames are mixed (smooth but soft on fast movement). Off: each game frame is shown until the next (the old way, choppy). Takes effect at once. Saved."}}},
+            {"Cutscene smoothing", Value, "Cutscenes on the Screen only. The game draws them 30 times a second. Motion (default): the frames in between are made by following how things move, so pans look smooth. Blend: two frames mixed (soft on fast movement). Off: each game frame held until the next (choppy). Takes effect at once. Saved."}}},
         {"Mod Menu", {
             {"Menu size", Value, "Size of this menu. It has its own place, separate from the HUD."},
             {"Menu left / right", Value, "Moves this menu left or right, in metres."},

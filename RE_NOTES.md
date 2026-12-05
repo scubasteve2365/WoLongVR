@@ -784,3 +784,8 @@ Steve's snapshot 20261205_072253 (Rebuilt Stereo, in play): the sky in the left 
 ## 2026-12-05 build 85: scenes with a video inside (exe 1.0.26.0, sha256 43600c45...e16fbb)
 - Theater entry 2: game asks 30 at 64.9 s, in-engine on the screen from 66.3 s, then a 3.5 s full-screen video (UI covers 100 %) at 72.1 s, then in-engine again with 0 % HUD until 103 s. The game writes 30 only once, at scene start. Verified live, `evidence/WoLongVR/2026-12-05/b84/b84.log` (old rule ended the scene at the video; `e2_10.png` and `e2_15.png` show the escape) and `b85/b85.log` (fixed).
 - Rule now: void inside an armed scene pauses the screen; on void clear, HUD soft coverage over 0.30 ends the scene, else it goes on. Gameplay at void clear measured 54 to 64 %, scenes 0 %.
+
+## 2026-12-05 build 86 / 1.0 (exe 1.0.26.0, sha256 43600c45...e16fbb)
+- Entry 2's mid-scene full-screen video is tick-driven: 3.5 s at 72 ticks, 8.2 s at 30 (`b84/b84.log`, `b86/b86.log`). Verified live.
+- At a Quest-shaped eye picture (2688x2880) the game's UI has solid black side bars, 98 px each, 93 % of the height, in every UI frame (`b86q` hudw dumps). Not seen at 4200x3652. Verified live on RigB with the null driver set to Quest size.
+- After entry 2 ended into the Theater list, the rate field read 72 once (RATE the game asks for 72): the scene disarmed.

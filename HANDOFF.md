@@ -6,6 +6,14 @@ Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
 **Now (2026-12-05, early):** build 77 on RigA (xinput1_4.dll sha256 aac77cc32d10cb5d..., commit f003e7d): build 76 plus the ghosting thread's Test > Rebuilt hair fill (ini RbClose, default On, commit 2c67fc4). Smoke clean at 72 Hz (`evidence/WoLongVR/2026-12-04/b77/smoke.log`): native 3 to 8 ms per draw, Rebuilt 8.3 to 10 ms.
 
+## 1.0 (2026-12-05, released, xinput1_4.dll sha256 32660b96a2efea59..., zip WoLongVR-1.0.zip sha256 eb8e09acacfb8d3c...)
+- Build 86 plus version "1.0" and a shorter Cutscene smoothing text. Steve said ship after build 85's two fixes.
+- Steve, build 85 (Pimax then Quest 3): entry 2 still fast at the start; black blocks beside the cutscene screen on Quest.
+- Fast start: the video parts inside entry 2 are stepped by the game's ticks (RigB: the mid video took 3.5 s at 72 ticks, 8.2 s at 30). While a scene is armed, a void keeps the scene's rate for up to 12 s from the void or the request; the XR loop then skips the TrueRate wait (CUTSCENE video inside a scene ... on/off). `evidence/WoLongVR/2026-12-05/b86/b86.log`.
+- Black blocks: at an eye picture narrower than 16:9 (Quest 2688x2880) the game's UI draws solid black bars, 98 px each side, 93 % of the height; they sat over the cutscene screen. psHud3 drops solid black UI while the cutscene screen is up. RigB at Quest size (null driver render 2196x2353): `b86q/e2b.png` with bars, `b86r/e2b.png` without.
+- HUD size default 200 % (Steve's Quest run). README: cover art, new menu pictures (`tools/docs_shots.sh`), Experimental tab, Rebuilt numbers (9.4 vs 17.0 ms a frame, build 54 measurement).
+- Release stage `build/release/WoLongVR` (git-ignored); installer tested install and uninstall on a clean folder.
+
 ## Build 85 (2026-12-05, on RigA, sha256 1825ec7fe1ef15e7...)
 - Steve, build 83: Theater entry 2 (second from top) starts on the screen, then escapes to 3D at full speed about 5 s in. Same in the campaign.
 - Cause (RigB build 84 log): a 3.5 s full-screen video inside that scene made a void, and the void ended cutscene mode. The game does not write 30 again, so the in-engine part after it ran in 3D at 72.

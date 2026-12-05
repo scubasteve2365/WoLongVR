@@ -1,6 +1,8 @@
 # Wo Long VR: Wo Long: Fallen Dynasty in VR
 
-True stereo VR for Wo Long: Fallen Dynasty. Both eyes are drawn by the game from the same moment, so the world is solid 3D around you. You play in third person with a gamepad, seated, and the world stays level around you. There are no motion controls. DLSS works in both eyes. For more speed, Rebuilt Stereo draws one eye each frame and rebuilds the other from its depth.
+![Wo Long VR](docs/cover.jpg)
+
+True stereo VR for Wo Long: Fallen Dynasty. Both eyes are drawn by the game from the same moment, so the world is solid 3D around you. You play in third person with a gamepad, seated, and the world stays level around you. There are no motion controls. DLSS works in both eyes. For more speed, Rebuilt Stereo draws one eye each frame and rebuilds the other from its depth: about 45 % less work per frame, close to twice the frame rate headroom.
 
 **Download:** see [Releases](../../releases).
 
@@ -59,8 +61,7 @@ Settings are saved in `WoLongVR.ini` in the game folder.
 
 | Setting | What it does |
 |---|---|
-| Stereo | Native (default): both eyes drawn every frame, the best picture. Rebuilt Stereo: one eye drawn per frame, taking turns, the other rebuilt from depth. Close to twice the frame rate; edges, glows and shiny things can be slightly off. |
-| Rebuilt edge margin | Rebuilt Stereo only. Draws each eye a little wider than the lens, so the rebuilt eye has picture at the edge when you turn your head. Next launch. |
+| Stereo | Native (default): both eyes drawn every frame, the best picture. Rebuilt Stereo: one eye drawn per frame, taking turns, the other rebuilt from depth. On our test PC (4200x3652 per eye, DLSS Balanced) a frame took 9.4 ms instead of 17.0 ms, about 45 % less, so close to twice the frame rate. Glows, thin branches and hair can be slightly off in fast turns. |
 | Resolution | Sharpness of the 3D picture. 100% is the size your headset asks for. Next launch. |
 | DLSS | DLSS mode for VR, applied at every launch. Performance or Ultra Performance for speed, Quality for sharpness. Game's setting keeps what you choose in the game's own menu. |
 | Picture | How flat panels (HUD, menus, loading cards, videos) reach the headset. Auto picks for your headset software. |
@@ -72,13 +73,16 @@ Settings are saved in `WoLongVR.ini` in the game folder.
 
 ![HUD tab](docs/menu_hud.png)
 
-The game's HUD sits on its own panel. Fixed (default) keeps it in place in the room, ahead of where you recentered. Follows head keeps it in front of your eyes. Size, left / right, up / down and distance move it.
+The game's HUD sits on its own panel. Fixed (default) keeps it in place in the room, ahead of where you recentered. Follows head keeps it in front of your eyes. Size (default 200 %), left / right, up / down and distance move it. Videos, loading cards and the cutscene screen use the same size and place.
 
-### Test
+### Experimental
 
-![Test tab](docs/menu_test.png)
+![Experimental tab](docs/menu_experimental.png)
 
-Settings for comparing Rebuilt Stereo methods. They are not saved and reset at each launch. Leave them on their defaults (Matched, Character only) unless you are asked to test them.
+| Setting | What it does |
+|---|---|
+| Cutscenes | Screen (default): in-engine cutscenes play on a big 16:9 screen in a black void, like the videos. The game runs them at 30 frames a second, and some cutscene cameras would make you cross-eyed in 3D. 3D: all around you, at the game's 30 frames a second. |
+| Cutscene smoothing | Motion (default): on the Screen, the frames between the game's 30 are made by following how things move, so pans look smooth at the headset's rate. Blend mixes two frames. Off holds each frame. |
 
 ### Mod Menu
 
@@ -103,7 +107,8 @@ You can change any of them in the game afterwards. To get back to the VR setting
 ## Good to know
 
 - Video cutscenes and loading cards show on the HUD panel, with black around them.
-- In-engine cutscenes run at the game's own 30 frames a second, as in the flat game, so they play at the right speed. Turning your head stays smooth; the scene itself moves at 30.
+- In-engine cutscenes run at the game's own 30 frames a second, as in the flat game, so they play at the right speed, on a screen with motion smoothing. Turning your head stays smooth at the headset's rate.
+- Cutscenes have been checked through the start of the story and in the Theater. If a later cutscene plays too fast or stays on the screen after it ends, open and close the pause menu, and please report it with the log (`WoLongVR.log` in the game folder).
 - In Rebuilt Stereo, glowing flames and some thin branches can look slightly doubled while you turn quickly. Native has none of this.
 - With a PS5 DualSense, turn Steam Input on for the game. The mod is tested with Xbox style pads.
 - Online play is blocked by the mod and was never tested.
