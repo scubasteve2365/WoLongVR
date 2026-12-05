@@ -2,6 +2,11 @@
 
 Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
+**Now (2026-12-05, early):** build 77 on RigA (xinput1_4.dll sha256 aac77cc32d10cb5d..., commit f003e7d): build 76 plus the ghosting thread's Test > Rebuilt hair fill (ini RbClose, default On, commit 2c67fc4). Smoke clean at 72 Hz (`evidence/WoLongVR/2026-12-04/b77/smoke.log`): native 3 to 8 ms per draw, Rebuilt 8.3 to 10 ms.
+
+## Build 77 presets
+Test > Rebuilt hair fill: On. Test > Rebuilt outline: Character only. General > Cutscenes: Screen. Performance: Steve's saved choices.
+
 **Now (2026-12-04, night):** build 76 on RigA (xinput1_4.dll sha256 e2a85416cba88178...). Fires and torches after Theater fixed (effect lists age out instead of a fixed 32). New General > Cutscenes: Screen (default) puts in-engine cutscenes on a screen in a black void at the HUD's place, 3D is build 75's way. See-through full screens (rest menu, level up) get the black void (VoidSoft 95 %), and the HUD panel stops tilting while the void or the cutscene screen is up. 72 fps 3D cutscenes need the scene clock, not found (RE_NOTES build 76). Cross-eyed shots not reproduced at RigB's lens.
 
 ## Build 76 presets
