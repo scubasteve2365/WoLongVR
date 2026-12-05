@@ -58,6 +58,9 @@ void TakeStats(Stats* out);
 void TakeHudCounts(uint64_t* two, uint64_t* one);  // lab: HUD drawn with both pictures / with one
 void SetVoidMode(int m);
 float HudCoverage();  // 1: black eyes while the UI covers most of the picture
+float HudCoverageSoft();
+void SetVoidSoft(float v);
+void SetCinema(bool on);
 void Snapshot(const wchar_t* jpgPath);  // the next shown pair, side by side, half size, JPEG
 void DumpPair(const char* basePath);
 void DumpSeq(const char* basePath, int n);  // lab: next n shown pairs, quarter size  // lab: next shown pair to <base>_L.bmp and <base>_R.bmp

@@ -40,7 +40,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 75";
+static const char* kVersion = "build 76";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -265,19 +265,37 @@ static void MoveSideways(uint8_t* c, float m, bool rebuild) {
 
 // Eye camera: the game camera's pose times the head pose relative to the recenter point, with the eye's own lens.
 // The game camera's axes: right = forward x up (proven by the stereo check), up, back. Units: centimetres.
-static void HeadCamera(uint8_t* c, int e, const wxr::Views& v) {
+static std::atomic<bool> g_cinemaNow{false};  // build 76: cutscene on a screen right now (General > Cutscenes, Screen)
+static void HeadCamera(uint8_t* c, int e, const wxr::Views& vIn) {
     float* f = (float*)c;
+    // Cutscene screen: both eyes (and culling) get the game's own camera and lens (vertical FOV at +0x148), shaped to the
+    // eye picture, so the picture is the flat game's view; the XR side shows it on a screen.
+    const bool cinema = g_cinemaNow.load();
+    wxr::Views cv;
+    if (cinema) {
+        cv = vIn;
+        float th = std::tan(*(float*)(c + 0x148) * 0.5f);
+        if (!(th > 0.05f && th < 5.f)) th = std::tan(0.4363f);
+        float lw = std::tan(vIn.fov[0][1]) - std::tan(vIn.fov[0][0]), lh = std::tan(vIn.fov[0][2]) - std::tan(vIn.fov[0][3]);
+        float tw = th * (lh > 1e-3f ? lw / lh : 1.f);
+        for (int k = 0; k < 2; k++) {
+            cv.local[k][0] = cv.local[k][1] = cv.local[k][2] = 0;
+            cv.rot[k][0] = cv.rot[k][1] = cv.rot[k][2] = 0; cv.rot[k][3] = 1;
+            cv.fov[k][0] = -std::atan(tw); cv.fov[k][1] = std::atan(tw); cv.fov[k][2] = std::atan(th); cv.fov[k][3] = -std::atan(th);
+        }
+    }
+    const wxr::Views& v = cinema ? cv : vIn;
     float E[3] = {f[4], f[5], f[6]}, T[3] = {f[8], f[9], f[10]}, U[3] = {f[12], f[13], f[14]};
     float F[3] = {T[0] - E[0], T[1] - E[1], T[2] - E[2]};
     float dist = std::sqrt(F[0] * F[0] + F[1] * F[1] + F[2] * F[2]);
     if (dist < 1e-3f) return;
     for (auto& x : F) x /= dist;
     if (e == 0) g_camPitch = std::asin(std::fmax(-1.f, std::fmin(1.f, F[1])));
-    if (float a = g_aimComp.load()) {  // head aiming: the camera turned with the head; take that turn back out of the view
+    if (float a = cinema ? 0.f : g_aimComp.load()) {  // head aiming: the camera turned with the head; take that turn back out of the view
         float ca = std::cos(-a), sa = std::sin(-a), nx = F[0] * ca + F[2] * sa, nz = -F[0] * sa + F[2] * ca;
         F[0] = nx; F[2] = nz;
     }
-    if (g_decoupled) {  // decoupled pitch (Phase 2): the game camera's tilt is dropped, the world stays level (y is up)
+    if (g_decoupled && !cinema) {  // decoupled pitch (Phase 2): the game camera's tilt is dropped, the world stays level (y is up)
         float h = std::sqrt(F[0] * F[0] + F[2] * F[2]);
         if (h > 1e-3f) { F[0] /= h; F[1] = 0; F[2] /= h; U[0] = 0; U[1] = 1; U[2] = 0; }
     }
@@ -1284,14 +1302,38 @@ static Gen6Fn o_effBegin, o_effEnd;
 static uint8_t* g_effLists[32]; static std::atomic<int> g_effListN{0};
 static uint8_t* g_effArrSeen[32]; static bool g_effArrOk[32];
 static std::atomic<uint64_t> c_effCamWrites{0};
+// Build 76: lists are kept with the time they last began, and only lists seen in the last second get the eye camera.
+// Before, the first 32 lists were kept for good: after Theater, title and Continue the new level's lists did not fit,
+// so its fires and torches lost their parallax again (Steve, build 75), and stale lists were still written.
+static std::atomic<uint64_t> g_effSeenMs[32];
+static std::atomic<uint64_t> c_effReplaced{0};
 static void EffRemember(uint8_t* list) {
+    const uint64_t now = GetTickCount64();
     int n = g_effListN.load();
-    for (int i = 0; i < n; i++) if (g_effLists[i] == list) return;
-    if (n < 32) { g_effLists[n] = list; g_effListN = n + 1; }
+    for (int i = 0; i < n; i++) if (g_effLists[i] == list) { g_effSeenMs[i] = now; return; }
+    int slot = n;
+    if (n >= 32) {
+        slot = 0;
+        for (int i = 1; i < 32; i++) if (g_effSeenMs[i].load() < g_effSeenMs[slot].load()) slot = i;
+        if (now - g_effSeenMs[slot].load() < 1000) return;  // all 32 in use this second: keep them
+        c_effReplaced++;
+    }
+    g_effSeenMs[slot] = 0;
+    g_effArrSeen[slot] = nullptr;
+    g_effLists[slot] = list;
+    g_effSeenMs[slot] = now;
+    if (slot == n) g_effListN = n + 1;
+}
+static int EffActive() {
+    const uint64_t now = GetTickCount64(); int n = g_effListN.load(), a = 0;
+    for (int i = 0; i < n; i++) if (now - g_effSeenMs[i].load() < 1000) a++;
+    return a;
 }
 static void EffEyeCamera(const uint8_t* rec) {
     int n = g_effListN.load();
+    const uint64_t now = GetTickCount64();
     for (int i = 0; i < n; i++) {
+        if (now - g_effSeenMs[i].load() >= 1000) continue;  // not begun in the last second: stale (old level, title, Theater)
         uint8_t* list = g_effLists[i];
         __try {
             uint8_t* arr = *(uint8_t**)(list + 0x50);
@@ -1979,6 +2021,7 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
                 Log("RATE cutscene rate %s (game %d, headset %d)%s", cine ? "on" : "off", g_gameRateWant, want, altSaved ? ", Rebuilt Stereo paused" : "");
             }
             if (cine) want = g_gameRateWant;
+            { const bool scr = cine && g_set.cutScreen == 0; if (scr != g_cinemaNow.load()) { g_cinemaNow = scr; wxr::SetCinema(scr); } }
             lastWritten = want;
         }
         if (*(int*)(app + 0x484) != want) {
@@ -2261,8 +2304,8 @@ static void __fastcall StatsMaybe() {
           if (lastT) { double span = (now - lastT) * 10000.0; Log("THREADS window thread busy %.0f%%, command thread busy %.0f%% | GPU busy per draw %.2f ms (gaps removed)", span > 0 ? 100.0 * (w - lastWin) / span : 0, span > 0 ? 100.0 * (c - lastCmd) / span : 0, gpu::TakeBusy()); }
           lastWin = w; lastCmd = c; lastT = now;
       }
-      Log("FIX8 bits %d | shadow fits %llu, inside a pair %llu, with the flat lens %llu | effect camera writes %llu (lists %d) | effect list begins %llu, inside a pair %llu, lock timeouts %llu | exposure write-backs skipped (left eye) %llu | fog swapped back %llu | hair steps zeroed (right eye) %llu",
-          g_fix8, (unsigned long long)c_shadowFit.exchange(0), (unsigned long long)c_shadowFitInPair.exchange(0), (unsigned long long)c_shadowFlat.exchange(0), (unsigned long long)c_effCamWrites.exchange(0), g_effListN.load(), (unsigned long long)c_effBegin.exchange(0), (unsigned long long)c_effBeginInPair.exchange(0), (unsigned long long)c_effLockTimeout.exchange(0),
+      Log("FIX8 bits %d | shadow fits %llu, inside a pair %llu, with the flat lens %llu | effect camera writes %llu (lists %d, active %d, replaced %llu) | effect list begins %llu, inside a pair %llu, lock timeouts %llu | exposure write-backs skipped (left eye) %llu | fog swapped back %llu | hair steps zeroed (right eye) %llu",
+          g_fix8, (unsigned long long)c_shadowFit.exchange(0), (unsigned long long)c_shadowFitInPair.exchange(0), (unsigned long long)c_shadowFlat.exchange(0), (unsigned long long)c_effCamWrites.exchange(0), g_effListN.load(), EffActive(), (unsigned long long)c_effReplaced.load(), (unsigned long long)c_effBegin.exchange(0), (unsigned long long)c_effBeginInPair.exchange(0), (unsigned long long)c_effLockTimeout.exchange(0),
           (unsigned long long)c_expoSkipped.exchange(0), (unsigned long long)c_fogSwapped.exchange(0), (unsigned long long)c_hairZeroed.exchange(0));
       Log("NEARZ cascade matrices %llu, near bound lowered %llu | mode %d extra %.0f | casters near z %.0f..%.0f, far z %.0f..%.0f, near jumps over 100 %llu | caster rect cuts the box %llu, record read while reset %llu", (unsigned long long)c_nearCalls.exchange(0), (unsigned long long)c_nearLowered.exchange(0), g_shadowNear.load(), g_nearExtra.load(), g_nearMin, g_nearMax, g_farMin, g_farMax, (unsigned long long)c_nearJumps, (unsigned long long)c_rectCut.exchange(0), (unsigned long long)c_anyZero.exchange(0));
       Log("CACHE shadow cache fix %d | cascade entries %llu, held on the second draw %llu | freeze pulses %llu | freeze object %p | freeze draws %llu, items %llu, empty %llu, on second draw %llu | second draw freezes cleared %llu, cache restored %llu, first draw matrices used %llu", g_cacheFix.load(), (unsigned long long)c_cacheEntries.exchange(0), (unsigned long long)c_cacheHeld.exchange(0), (unsigned long long)c_freezePulses.exchange(0), g_freezeObj ? (void*)*g_freezeObj : nullptr, (unsigned long long)c_freezeDraws.exchange(0), (unsigned long long)c_freezeItems.exchange(0), (unsigned long long)c_freezeEmpty.exchange(0), (unsigned long long)c_freezeSecond.exchange(0), (unsigned long long)c_cacheCleared.exchange(0), (unsigned long long)c_cacheRestored.exchange(0), (unsigned long long)c_cacheCopied.exchange(0));
@@ -2273,7 +2316,7 @@ static void __fastcall StatsMaybe() {
       Log("GPUCULL game's GPU occlusion culling %s (enable byte %d), ticks switched off by the mod %llu | packet +0x256: 0 x%llu, not 0 x%llu",
           g_gpuCull ? "left to the game" : "off while VR runs", g_gpuCullEnable ? *g_gpuCullEnable : -1, (unsigned long long)c_gpuCullOff.exchange(0),
           (unsigned long long)c_pkt256[0].exchange(0), (unsigned long long)c_pkt256[1].exchange(0));
-      { uint64_t two, one; wxr::TakeHudCounts(&two, &one); Log("HUDPATH XR frames with the HUD from both pictures %llu, from one (fallback) %llu | UI covers %.0f%%", (unsigned long long)two, (unsigned long long)one, wxr::HudCoverage() * 100); }
+      { uint64_t two, one; wxr::TakeHudCounts(&two, &one); Log("HUDPATH XR frames with the HUD from both pictures %llu, from one (fallback) %llu | UI covers %.0f%% (see-through %.0f%%)", (unsigned long long)two, (unsigned long long)one, wxr::HudCoverage() * 100, wxr::HudCoverageSoft() * 100); }
       { auto avg = [](std::atomic<uint64_t>& t, std::atomic<uint64_t>& n) { uint64_t nn = n.exchange(0), tt = t.exchange(0); return nn ? QpcMs((int64_t)(tt / nn)) : 0.0; };
         double mx0 = QpcMs((int64_t)t_execMax[0].exchange(0)), mx1 = QpcMs((int64_t)t_execMax[1].exchange(0));
         double e0 = avg(t_exec[0], n_exec[0]), e1 = avg(t_exec[1], n_exec[1]), pr = avg(t_present, n_present), dx = avg(t_dxgi, n_dxgi);
@@ -2372,6 +2415,8 @@ static void Command(const std::string& line) {
     else if (c == "eye") g_eye = a;
     else if (c == "ctl") g_ctl = a != 0;
     else if (c == "freeze") g_freeze = a != 0;
+    else if (c == "cutview") { g_set.cutScreen = (int)a; Log("LAB cutscenes %s", a ? "3D" : "Screen"); }
+    else if (c == "voidsoft") { wxr::SetVoidSoft(a / 100.f); Log("LAB voidsoft %d%%", (int)a); }
     else if (c == "freezevr") { g_freezeLab = a != 0; Log("LAB freezevr %d", (int)a); }
     else if (c == "seq") g_seq = a;
     else if (c == "recenter") wxr::Recenter();
@@ -2789,6 +2834,7 @@ static void InitThread() {
       uint8_t* hs = Need("HAIR_STEP.call", "4C 8D 8D ?? ?? ?? ?? F3 41 0F 10 94 24 ?? ?? ?? ?? 49 8B D7 49 8B CC E8", 0, 23);
       if (hs) HookCall("HAIR_STEP", hs, (void*)H_hair, (void**)&o_hair); else g_fix8 &= ~8; }
     wxr::SetVoidMode(Ini(L"VoidBehindCards", 1));
+    wxr::SetVoidSoft(Ini(L"VoidSoft", 95) / 100.f);  // build 76: see-through full screens (level up) get the void too
     g_gpuCullEnable = Need("GPUCULL_ENABLE.glob", "41 0F B6 C2 45 84 C0 0F 45 C8 84 C9 0F 95 05", 2, 15);
     { uint8_t* site = Need("GPUCULL_UPDATE.call", "44 0F B6 C3 48 8B D6 E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 85 C9", 0, 7);
       if (site) HookCall("GPUCULL_UPDATE", site, (void*)H_gpuCullUpd, (void**)&o_gpuCullUpd); }

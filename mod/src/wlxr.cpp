@@ -106,6 +106,7 @@ struct Slot {
     HANDLE share[4] = {};
     ID3D12Resource* gameTex[4] = {};
     ID3D11ShaderResourceView* hudSrv = nullptr;              // HUD over black, read as sRGB (one-picture fallback)
+    ID3D11ShaderResourceView* eyeSrv = nullptr;              // build 76: left eye read as sRGB (cutscene screen)
     ID3D11ShaderResourceView* hudRaw[2] = {};                // HUD over black and over white, raw bytes
     bool hasHud = false, hasHudW = false;
     std::atomic<int> state{Free};
@@ -243,10 +244,10 @@ static bool CreateRing() {
             return false;
         }
         r->Release();
-        if (e == 2) {
+        if (e == 2 || e == 0) {
             D3D11_SHADER_RESOURCE_VIEW_DESC sv{}; sv.Format = g_bgra ? DXGI_FORMAT_B8G8R8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
             sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; sv.Texture2D.MipLevels = 1;
-            g_dev->CreateShaderResourceView(s.xrTex[2], &sv, &s.hudSrv);
+            g_dev->CreateShaderResourceView(s.xrTex[e], &sv, e == 2 ? &s.hudSrv : &s.eyeSrv);
         }
         if (e >= 2) {
             D3D11_SHADER_RESOURCE_VIEW_DESC sv{}; sv.Format = g_bgra ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -439,6 +440,13 @@ void SetHud(const HudPlacement& h) { std::lock_guard<std::mutex> lk(g_hudMx); g_
 // reticle) stays on the camera's aim line (Steve 2026-11-26: arrows did not follow the reticle).
 static std::atomic<float> g_hudPitch{0.f};
 void SetHudPitch(float radians) { g_hudPitch = radians; }
+// Build 76: in-engine cutscenes on a screen (General > Cutscenes, Screen): the left eye is drawn with the game's own
+// camera and lens, and shown on the HUD panel's place in a black void, like the Theater videos. 30 fps then judders
+// only inside the screen, and the cutscene cameras' stereo (cross-eyed shots, Steve build 75) no longer matters.
+static std::atomic<bool> g_cinema{false};
+void SetCinema(bool on) { if (on != g_cinema.load()) { g_cinema = on; Log("CUTSCENE screen %s", on ? "on: the scene on a screen in a black void" : "off"); } }
+static bool g_void = false;
+static bool PanelsStill() { return g_cinema.load() || g_void; }  // void or cutscene screen: the panel does not tilt with the game camera
 // The game lays its UI out at 16:9 and stretches it over the eye target (compass 1.58 times taller than wide in the HUD
 // picture, RigB 2026-11-26), so the panel is shown at 16:9. Lyall's WoLongFix (its "Fix HUD") already lays the HUD out
 // unstretched in a 16:9 band of the target: with it loaded the panel keeps the target's own shape (RigB 2026-11-26).
@@ -455,7 +463,7 @@ static void HudRect(const float* headPose /*xyz, xyzw*/, float aspect, float out
         out[0] = headPose[0] + at.x; out[1] = headPose[1] + at.y; out[2] = headPose[2] + at.z;
         memcpy(out + 3, headPose + 3, 16);
     } else {
-        float a = g_hudPitch.load() * 0.5f, px[4] = {sinf(a), 0, 0, cosf(a)}, q[4];
+        float a = PanelsStill() ? 0.f : g_hudPitch.load() * 0.5f, px[4] = {sinf(a), 0, 0, cosf(a)}, q[4];
         QMul(g_viewTurn, px, q);
         V3 at = Rotate(q, {h.across, h.height, -h.distance});
         out[0] = g_viewPoint[0] + at.x; out[1] = g_viewPoint[1] + at.y; out[2] = g_viewPoint[2] + at.z;
@@ -841,8 +849,12 @@ static void SeqNow() {
 // cards after Continue, loading), the eyes show black instead of the frozen or half-loaded world behind the card, which
 // flickered in the headset. Coverage is measured from the HUD pictures on a 64x64 copy, read back a frame later.
 static int g_voidMode = 1;                 // ini VoidBehindCards
-static bool g_void = false;
-static float g_coverage = 0;
+static float g_coverage = 0, g_coverageSoft = 0;
+// Build 76: see-through full screens (the rest menu's level up screen, Steve: the character showed through) count with a
+// lower alpha too: void when the UI with alpha over 96 covers more than g_voidSoft (0 = off). ini VoidSoft, lab `voidsoft`.
+static float g_voidSoft = 0.f;
+float HudCoverageSoft() { return g_coverageSoft; }
+void SetVoidSoft(float v) { g_voidSoft = v; }
 static ID3D11Texture2D* g_covTex = nullptr; static ID3D11RenderTargetView* g_covRtv = nullptr; static ID3D11Texture2D* g_covStage[2] = {};
 static int g_covAt = 0, g_covHigh = 0;
 float HudCoverage() { return g_coverage; }
@@ -860,14 +872,15 @@ static void CoverageTick() {
     D3D11_MAPPED_SUBRESOURCE m;
     ID3D11Texture2D* prev = g_covStage[g_covAt ^ 1];
     if (prev && SUCCEEDED(g_ctx->Map(prev, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m))) {
-        int n = 0;
-        for (int y = 0; y < 64; y++) { const uint8_t* r = (const uint8_t*)m.pData + (size_t)y * m.RowPitch; for (int x = 0; x < 64; x++) if (r[x * 4 + 3] > 230) n++; }
+        int n = 0, ns = 0;
+        for (int y = 0; y < 64; y++) { const uint8_t* r = (const uint8_t*)m.pData + (size_t)y * m.RowPitch; for (int x = 0; x < 64; x++) { if (r[x * 4 + 3] > 230) n++; if (r[x * 4 + 3] > 96) ns++; } }
         g_ctx->Unmap(prev, 0);
-        g_coverage = n / 4096.f;
-        bool want = g_void ? g_coverage > 0.45f : g_coverage > 0.65f;
+        g_coverage = n / 4096.f; g_coverageSoft = ns / 4096.f;
+        const bool soft = g_voidSoft > 0 && (g_void ? g_coverageSoft > g_voidSoft - 0.1f : g_coverageSoft > g_voidSoft);
+        bool want = soft || (g_void ? g_coverage > 0.45f : g_coverage > 0.65f);
         // build 67: off also needs 3 readings in a row (Rebuilt Stereo showed single low readings as the card came in)
         g_covHigh = want != g_void ? g_covHigh + 1 : 0;
-        if (want != g_void && g_covHigh >= 3) { g_covHigh = 0; g_void = want; Log("VOID %s (UI covers %.0f%% of the picture)", g_void ? "on: black behind the card" : "off", g_coverage * 100); }
+        if (want != g_void && g_covHigh >= 3) { g_covHigh = 0; g_void = want; Log("VOID %s (UI covers %.0f%% of the picture, %.0f%% with see-through parts)", g_void ? "on: black behind the card" : "off", g_coverage * 100, g_coverageSoft * 100); }
     }
     // draw this frame's HUD alpha into the small target and copy it out
     const float zero[4] = {0, 0, 0, 0};
@@ -896,6 +909,30 @@ static bool CopyEye(int e, XrCompositionLayerProjectionView& out) {
         if (g_projRtv[e][idx]) g_ctx->ClearRenderTargetView(g_projRtv[e][idx], black);
     } else g_ctx->CopyResource(s.images[idx].texture, g_shown->xrTex[e]);
     const Views& v = g_shown->views;
+    static int cinPass = -1; if (g_cinema.load() && cinPass < 0) cinPass = (g_vs && g_ps && g_noCull && g_linear && g_cb) || CreatePanelPass() ? 1 : 0;
+    if (g_cinema.load() && cinPass == 1 && g_shown->eyeSrv && idx < 8) {
+        if (!g_projRtv[e][idx]) {
+            D3D11_RENDER_TARGET_VIEW_DESC rv{}; rv.Format = (DXGI_FORMAT)g_eyeFormat; rv.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+            g_dev->CreateRenderTargetView(s.images[idx].texture, &rv, &g_projRtv[e][idx]);
+        }
+        if (g_projRtv[e][idx]) {
+            const float black[4] = {0, 0, 0, 1};
+            g_ctx->ClearRenderTargetView(g_projRtv[e][idx], black);
+            D3D11_VIEWPORT vp{0, 0, (float)s.w, (float)s.h, 0, 1};
+            g_ctx->RSSetViewports(1, &vp); g_ctx->RSSetState(g_noCull);
+            g_ctx->OMSetRenderTargets(1, &g_projRtv[e][idx], nullptr);
+            g_ctx->OMSetDepthStencilState(nullptr, 0); g_ctx->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+            XrPosef pose; pose.position = {v.pose[e][0], v.pose[e][1], v.pose[e][2]}; pose.orientation = {v.pose[e][3], v.pose[e][4], v.pose[e][5], v.pose[e][6]};
+            XrFovf fov{v.fov[e][0], v.fov[e][1], v.fov[e][2], v.fov[e][3]};
+            float headPose[7] = {(v.pose[0][0] + v.pose[1][0]) * 0.5f, (v.pose[0][1] + v.pose[1][1]) * 0.5f, (v.pose[0][2] + v.pose[1][2]) * 0.5f,
+                                 v.pose[0][3], v.pose[0][4], v.pose[0][5], v.pose[0][6]};
+            float rect[7], size[2], corners[16];
+            HudRect(headPose, g_ringW / (float)g_ringH, rect, size);
+            Corners(rect, size, pose, fov, corners);
+            DrawRect(g_shown->eyeSrv, corners);
+            ID3D11RenderTargetView* none = nullptr; g_ctx->OMSetRenderTargets(1, &none, nullptr);
+        }
+    }
     bool hud = g_shown->hasHud && g_shown->hudSrv;
     if (g_layerInUse == 1 && (g_menuSrv || hud) && idx < 8) {
         if (!g_projRtv[e][idx]) {
