@@ -6,6 +6,11 @@ Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
 **Now (2026-12-05, early):** build 77 on RigA (xinput1_4.dll sha256 aac77cc32d10cb5d..., commit f003e7d): build 76 plus the ghosting thread's Test > Rebuilt hair fill (ini RbClose, default On, commit 2c67fc4). Smoke clean at 72 Hz (`evidence/WoLongVR/2026-12-04/b77/smoke.log`): native 3 to 8 ms per draw, Rebuilt 8.3 to 10 ms.
 
+## Build 80 (2026-12-05, on RigA, sha256 7b7ec7f8fb155f20...)
+- Build 79 plus the ghosting thread's 74g8 (a4b9f5d): Test > Rebuilt outline "Fill gaps" (new default), Test > "Ghost capture" (Off; Armed saves 8 frames of both eyes to vrlab_snaps after the right stick is held full for 0.5 s).
+- RigB smoke with Steve's ini (Rebuilt): fort start, spins, 71.97 fps, 360 ticks per 5 s, no watchdog line.
+- Preset: Rebuilt Stereo, outline Fill gaps, hair fill On, Ghost capture Off, World scale as Steve has it, General > Cutscenes Screen.
+
 ## Build 79 (2026-12-05, on RigA, sha256 939d18122f403e95...)
 - Theater videos: full 72 Hz, no 3D screen under them (they no longer trigger cutscene mode).
 - In-engine cutscenes: 16:9 screen in a black void.
@@ -31,7 +36,7 @@ Performance > Stereo, Rebuilt edge margin, DLSS, Rest screen filter: Steve's sav
 
 **Ghost checks (2026-12-05, lab build 74g4, sha256 2207abbc...):** H3 refuted (each eye's DLSS matrix and vectors span its two ticks, drawn frames not softer than native, left equals right). H4 refuted (jitter sign changes at most 0.19 points). The hair breakup starts in the scene size depth (dithered hair), not in the colour fetch. RE_NOTES 2026-12-05.
 
-**Ghost branch, 2026-12-05 late afternoon (74g9b, on build 79):** Steve's sky (one eye dithered, one smooth) is the rebuilt eye's bilinear sky fetch smoothing the dither while moving (rebuilt / drawn detail 0.80). Sky now fetched at the nearest texel (`rbsky 2`, default): detail 0.99 to 1.00 of the real eye, error unchanged (RE_NOTES "Steve's sky"). Lab only, no menu row. Lab build xinput1_4.dll sha256 014fba72157ca4dbb18d668f39f6ac89f40adfc8b79ef39b2103fbaeb69b2962. For Phase 2 to merge and number. Headset question: does the sky's dither crawl while turning.
+**Ghost branch, 2026-12-05 late afternoon (74g9b, on build 79):** Steve's sky (one eye dithered, one smooth) is the rebuilt eye's bilinear sky fetch smoothing the dither while moving (rebuilt / drawn detail 0.80). Sky now fetched at the nearest texel (`rbsky 2`, default): detail 0.99 to 1.00 of the real eye, error unchanged (RE_NOTES "Steve's sky"). Lab only, no menu row. Lab build xinput1_4.dll sha256 014fba72157ca4dbb18d668f39f6ac89f40adfc8b79ef39b2103fbaeb69b2962 (tested); merged onto build 80 (only the version text differs) as "build 80 + ghost 74g9b", sha256 2bd060f778b990701f892e123b80c4c999bcaec0de26051bafe0f3e403786b69, not launched. For Phase 2 to merge and number. Headset question: does the sky's dither crawl while turning.
 
 **Ghost branch, 2026-12-05 afternoon (74g8, on build 79):** Rebuilt outline default is now Fill gaps (outline 18) with its reach from the eye geometry, so no copy of the character at World scale 1, 2 or 3 (RE_NOTES "Fill gaps for every World scale"). Ghost capture row in the Test tab. Lab build xinput1_4.dll sha256 b4834d2c2777c1974e0156a2353a8642cd91bf6d4061ea8c2153eee724d9d84e. For Phase 2 to merge and number.
 
