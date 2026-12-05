@@ -713,7 +713,7 @@ exe 1.0.26.0. Evidence C:\VRLab\evidence\WoLongVR\2026-12-05\ghost_ws (raw dumps
 | Picture | Panel | Auto |
 | DLSS | Balanced | Balanced / Performance / Ultra Perf. |
 | Headset | Pimax Dream Air, SteamVR 2.19.6, views parallel (sun at the same pixel in both eyes) | null driver |
-| Pacing | 72 Hz in play (360 pairs per 5 s, VIEWS lag 0), 0 dropped; fpsVR 11080 of 29408 frames reprojected, all in cutscenes (game at 30) | 72 |
+| Pacing | 72 Hz in play (360 pairs per 5 s, VIEWS lag 0), 0 dropped; fpsVR 11080 of 29408 frames reprojected, mostly in cutscenes (game at 30 for about 170 s) | 72 |
 His snapshot WoLongVR_20261205_071800 (evidence ghost_round3\steve_071800_L_player.jpg): the left eye shows a dotted copy of the whole body (back, arm, spear) beside the real one, about 150 px at snapshot scale. The other eye is clean.
 
 **Cause (shader reading plus runs):** in the rebuilt eye, the band beside the character that the drawn eye cannot see (as wide as the stereo parallax) must come from the eye's own last picture, which is two ticks old. In a spin, the side the camera reveals was behind the character in that picture too, so neither picture has the spot. Resolve (outline 2, default) then takes a far guess and fetches the drawn eye at about the same place: the character itself. At World scale 1 that band is a thin outline; at 3 it is a full copy of the body. It shows in one eye per spin direction: the left eye in spins to the right, the right eye in spins to the left. Build 75's Resolve2 (outline bit 16) was written for exactly this, but was scored in the native lab pair (held picture one tick old, band 1x), where the case barely exists: "no measurable change" then.
