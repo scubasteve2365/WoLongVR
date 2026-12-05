@@ -40,7 +40,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 74";
+static const char* kVersion = "build 76";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -146,6 +146,7 @@ static FrustumFn g_frustum = nullptr;
 
 static std::atomic<bool> g_camDump{false}, g_ctl{false}, g_freeze{false};
 static std::atomic<bool> g_freezeLab{false};
+static std::atomic<int> g_cineRate{1}; static std::atomic<bool> g_cineNow{false}; static int g_gameRateWant = 0;  // build 75 cutscene rate
 static std::atomic<float> g_eye{0.f}, g_seq{0.f}, g_slotOff{0.f};
 static std::atomic<int> g_slot{0};
 static std::atomic<int> g_statsMs{5000};
@@ -264,19 +265,37 @@ static void MoveSideways(uint8_t* c, float m, bool rebuild) {
 
 // Eye camera: the game camera's pose times the head pose relative to the recenter point, with the eye's own lens.
 // The game camera's axes: right = forward x up (proven by the stereo check), up, back. Units: centimetres.
-static void HeadCamera(uint8_t* c, int e, const wxr::Views& v) {
+static std::atomic<bool> g_cinemaNow{false};  // build 76: cutscene on a screen right now (General > Cutscenes, Screen)
+static void HeadCamera(uint8_t* c, int e, const wxr::Views& vIn) {
     float* f = (float*)c;
+    // Cutscene screen: both eyes (and culling) get the game's own camera and lens (vertical FOV at +0x148), shaped to the
+    // eye picture, so the picture is the flat game's view; the XR side shows it on a screen.
+    const bool cinema = g_cinemaNow.load();
+    wxr::Views cv;
+    if (cinema) {
+        cv = vIn;
+        float th = std::tan(*(float*)(c + 0x148) * 0.5f);
+        if (!(th > 0.05f && th < 5.f)) th = std::tan(0.4363f);
+        float lw = std::tan(vIn.fov[0][1]) - std::tan(vIn.fov[0][0]), lh = std::tan(vIn.fov[0][2]) - std::tan(vIn.fov[0][3]);
+        float tw = th * (lh > 1e-3f ? lw / lh : 1.f);
+        for (int k = 0; k < 2; k++) {
+            cv.local[k][0] = cv.local[k][1] = cv.local[k][2] = 0;
+            cv.rot[k][0] = cv.rot[k][1] = cv.rot[k][2] = 0; cv.rot[k][3] = 1;
+            cv.fov[k][0] = -std::atan(tw); cv.fov[k][1] = std::atan(tw); cv.fov[k][2] = std::atan(th); cv.fov[k][3] = -std::atan(th);
+        }
+    }
+    const wxr::Views& v = cinema ? cv : vIn;
     float E[3] = {f[4], f[5], f[6]}, T[3] = {f[8], f[9], f[10]}, U[3] = {f[12], f[13], f[14]};
     float F[3] = {T[0] - E[0], T[1] - E[1], T[2] - E[2]};
     float dist = std::sqrt(F[0] * F[0] + F[1] * F[1] + F[2] * F[2]);
     if (dist < 1e-3f) return;
     for (auto& x : F) x /= dist;
     if (e == 0) g_camPitch = std::asin(std::fmax(-1.f, std::fmin(1.f, F[1])));
-    if (float a = g_aimComp.load()) {  // head aiming: the camera turned with the head; take that turn back out of the view
+    if (float a = cinema ? 0.f : g_aimComp.load()) {  // head aiming: the camera turned with the head; take that turn back out of the view
         float ca = std::cos(-a), sa = std::sin(-a), nx = F[0] * ca + F[2] * sa, nz = -F[0] * sa + F[2] * ca;
         F[0] = nx; F[2] = nz;
     }
-    if (g_decoupled) {  // decoupled pitch (Phase 2): the game camera's tilt is dropped, the world stays level (y is up)
+    if (g_decoupled && !cinema) {  // decoupled pitch (Phase 2): the game camera's tilt is dropped, the world stays level (y is up)
         float h = std::sqrt(F[0] * F[0] + F[2] * F[2]);
         if (h > 1e-3f) { F[0] /= h; F[1] = 0; F[2] /= h; U[0] = 0; U[1] = 1; U[2] = 0; }
     }
@@ -799,6 +818,12 @@ static std::atomic<uint64_t> c_pSaved{0}, c_pMono{0}, c_pDirect{0}, c_pHud{0}, c
 static ID3D12Resource* g_hudTexW = nullptr;    // build 4: the UI over white, from the right eye draw
 static std::atomic<int> g_hudSavedW{0};
 static int g_altWhiteMode = 2;      // lab command altwhite; 2 = right-eye draws (build 67: the game can run two UI passes in one draw, so draw parity mixed them)
+static int g_cbFlags = 0;  // command thread: flags of the callback running now (build 75 UI over black and white in one draw)
+// Build 75, Rebuilt Stereo (Steve, build 74: NPC names and prompts like RT Rest doubled): the HUD panel took the UI over
+// black from left-eye draws and over white from right-eye draws, one tick and one eye apart, so labels placed in the world
+// sat in two places. With g_uiDual the left-eye draw runs the UI layout twice, over black then over white; right-eye draws
+// keep no HUD picture. Lab `uidual`, ini UiDual (default 1).
+static std::atomic<int> g_uiDual{1};
 static bool g_altWhiteNow = false;  // command thread: this alternate-eye draw's UI goes over white (build 67)
 static int g_hudWhite = 1;                     // ini HudWhite: right eye's UI drawn over white for exact HUD coverage
 static std::atomic<int> g_saved[2] = {};      // set when the callback copied this eye's picture in the current draw
@@ -827,8 +852,9 @@ static void UiAfterRaw(void** pair, uint64_t eye) {
     auto* statePtr = *(uint32_t**)(tex + 0x18);
     if (!res || !statePtr) { c_uiCallbackFail++; return; }
     bool hud0 = g_altEye ? !g_altWhiteNow : eye == 0;  // build 67: in alternate eye, every other draw's UI goes over white
+    if (g_cbFlags & 0x4000) hud0 = false; else if (g_cbFlags & 0x1000) hud0 = true;  // build 75 dual pass
     ID3D12Resource*& hudDst = hud0 ? g_hudTex : g_hudTexW;
-    bool takeHud = (hud0 || g_hudWhite) && EnsureTex(res, hudDst);
+    bool takeHud = !(g_cbFlags & 0x8000) && (hud0 || g_hudWhite) && EnsureTex(res, hudDst);
     D3D12_RESOURCE_STATES st = (D3D12_RESOURCE_STATES)*statePtr;
     D3D12_RESOURCE_BARRIER b[2] = {};
     for (auto& x : b) { x.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; x.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; }
@@ -912,7 +938,7 @@ static void UiCopyRaw(void** pair, uint64_t eye) {
             c.Transition.StateBefore = st; c.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
             if (st != D3D12_RESOURCE_STATE_RENDER_TARGET) list->ResourceBarrier(1, &c);
             const float zero[4] = {0, 0, 0, 0}, white[4] = {1, 1, 1, 1};
-            list->ClearRenderTargetView(h, (g_altEye ? g_altWhiteNow : (eye == 1 && g_hudWhite)) ? white : zero, 0, nullptr);
+            list->ClearRenderTargetView(h, !(g_cbFlags & 0x1000) && (g_altEye ? g_altWhiteNow : (eye == 1 && g_hudWhite)) ? white : zero, 0, nullptr);
             if (st != D3D12_RESOURCE_STATE_RENDER_TARGET) { std::swap(c.Transition.StateBefore, c.Transition.StateAfter); list->ResourceBarrier(1, &c); }
         }
     }
@@ -1024,9 +1050,33 @@ static void NodeGpuStamp(ID3D12GraphicsCommandList* list, uint64_t arg) {
     if (arg & 0x800) { list->ResolveQueryData(ng::heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, (UINT)i, ng::rb, 0); ng::state = 3; return; }
     if (i < ng::kN) { list->EndQuery(ng::heap, D3D12_QUERY_TYPE_TIMESTAMP, (UINT)i); ng::listAt[i] = list; }
 }
+static void UiClearWhiteRaw(void** pair) {  // build 75: the target cleared to white for the second UI pass (3D picture already saved)
+    auto* list = (ID3D12GraphicsCommandList*)pair[0];
+    uint8_t* ctx = (uint8_t*)pair[1];
+    int si = *(int*)(ctx + 0x24); if (si < 0) { c_uiCallbackFail++; return; }
+    uint8_t* tex = *(uint8_t**)(*(uint8_t**)(ctx + 0x18) + si * 0x268 + 0x10); if (!tex) { c_uiCallbackFail++; return; }
+    auto* res = *(ID3D12Resource**)(tex + 0x10); auto* statePtr = *(uint32_t**)(tex + 0x18);
+    if (!res || !statePtr) { c_uiCallbackFail++; return; }
+    static ID3D12DescriptorHeap* heap = nullptr;
+    ID3D12Device* dev = nullptr; if (FAILED(res->GetDevice(__uuidof(ID3D12Device), (void**)&dev))) return;
+    if (!heap) { D3D12_DESCRIPTOR_HEAP_DESC hd{}; hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV; hd.NumDescriptors = 1; dev->CreateDescriptorHeap(&hd, __uuidof(ID3D12DescriptorHeap), (void**)&heap); }
+    if (heap) {
+        D3D12_CPU_DESCRIPTOR_HANDLE h = heap->GetCPUDescriptorHandleForHeapStart(); dev->CreateRenderTargetView(res, nullptr, h);
+        D3D12_RESOURCE_STATES st = (D3D12_RESOURCE_STATES)*statePtr;
+        D3D12_RESOURCE_BARRIER c{}; c.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; c.Transition.pResource = res; c.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        c.Transition.StateBefore = st; c.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        if (st != D3D12_RESOURCE_STATE_RENDER_TARGET) list->ResourceBarrier(1, &c);
+        const float white[4] = {1, 1, 1, 1}; list->ClearRenderTargetView(h, white, 0, nullptr);
+        if (st != D3D12_RESOURCE_STATE_RENDER_TARGET) { std::swap(c.Transition.StateBefore, c.Transition.StateAfter); list->ResourceBarrier(1, &c); }
+    }
+    dev->Release();
+}
+static std::atomic<uint64_t> c_uiDualPasses{0};
 static void __fastcall UiCopyCallback(void** pair, uint64_t arg) {
     __try { if (arg & 0xc00) { NodeGpuStamp((ID3D12GraphicsCommandList*)pair[0], arg); return; }
             if (arg & 0x200) { g_cmdEye = (arg & 0xff) == 0xff ? -1 : (int)(arg & 1); g_cmdVPSeq = (uint32_t)(arg >> 16); return; }
+            g_cbFlags = (int)(arg & 0xf000);
+            if (arg & 0x2000) { UiClearWhiteRaw(pair); return; }
             if (arg & 0x100) UiAfterRaw(pair, arg & 0xff); else { UiCopyRaw(pair, arg & 0xff); g_savedNo[arg & 1] = (uint32_t)(arg >> 16); } } __except (EXCEPTION_EXECUTE_HANDLER) { c_uiCallbackFail++; }
 }
 static bool WriteCallback(uint8_t* device, uint64_t arg) {
@@ -1063,7 +1113,7 @@ static void DevSetRebuilt(bool on) {
     Log("STEREO %s", on ? "Rebuilt Stereo" : "Native");
 }
 // Record side, window thread: callback words, then (HUD panel mode) the clear.
-static bool InsertUiCopy(uint8_t* device, int eye) {
+static bool InsertUiCopy(uint8_t* device, int eye, uint64_t flags = 0) {
     if (!device || !g_cbTableOk) return false;
     // Mode 2 from the very first frames crashed the game and the D3D11 driver at about 5 s (RigB, 2026-11-21, build 3,
     // both picture modes); switched on later by command it ran fine. So the split starts once the game has shown a steady
@@ -1081,7 +1131,7 @@ static bool InsertUiCopy(uint8_t* device, int eye) {
     uint32_t no = ++g_drawNo;
     g_viewRing[no & 15] = g_drawViews;
     if (g_rbMode >= 2) RbNoteDraw(no);  // build 74g: this draw's rebuild matrices under its number
-    if (!WriteCallback(device, (uint64_t)eye | ((uint64_t)no << 16))) return false;
+    if (!WriteCallback(device, (uint64_t)eye | flags | ((uint64_t)no << 16))) return false;
     return true;
 }
 
@@ -1175,10 +1225,18 @@ static uint64_t __fastcall H_nodeRun(uint8_t* entry, uint8_t* engine, uint32_t f
     if (g_hudPanel && vt == kVtLayout && sawOutput && g_vrOn && (g_drawEye == 0 || g_drawEye == 1) && engine) {
         uint8_t* rr = *(uint8_t**)(engine + 0xe0);
         uint8_t* device = rr ? *(uint8_t**)(rr + 0x18) : nullptr;
-        if (InsertUiCopy(device, g_drawEye)) {
+        const bool dual = g_uiDual.load() && g_altEye && g_hudPanel >= 2 && g_hudWhite;
+        const uint64_t fl = !dual ? 0 : g_drawEye == 0 ? 0x1000 : 0x9000;  // left: black then white; right: black, no HUD picture
+        if (InsertUiCopy(device, g_drawEye, fl)) {
             sawOutput = false;  // once per draw
             uint64_t r = o_nodeRun(entry, engine, frameId, vd);
-            if (g_hudPanel >= 2) WriteCallback(device, (uint64_t)g_drawEye | 0x100);
+            if (g_hudPanel >= 2) WriteCallback(device, (uint64_t)g_drawEye | 0x100 | fl);
+            if (dual && g_drawEye == 0) {  // build 75: the same UI again over white, from the same draw
+                WriteCallback(device, (uint64_t)g_drawEye | 0x2000);
+                o_nodeRun(entry, engine, frameId, vd);
+                WriteCallback(device, (uint64_t)g_drawEye | 0x100 | 0x4000);
+                c_uiDualPasses++;
+            }
             return r;
         }
     }
@@ -1245,14 +1303,38 @@ static Gen6Fn o_effBegin, o_effEnd;
 static uint8_t* g_effLists[32]; static std::atomic<int> g_effListN{0};
 static uint8_t* g_effArrSeen[32]; static bool g_effArrOk[32];
 static std::atomic<uint64_t> c_effCamWrites{0};
+// Build 76: lists are kept with the time they last began, and only lists seen in the last second get the eye camera.
+// Before, the first 32 lists were kept for good: after Theater, title and Continue the new level's lists did not fit,
+// so its fires and torches lost their parallax again (Steve, build 75), and stale lists were still written.
+static std::atomic<uint64_t> g_effSeenMs[32];
+static std::atomic<uint64_t> c_effReplaced{0};
 static void EffRemember(uint8_t* list) {
+    const uint64_t now = GetTickCount64();
     int n = g_effListN.load();
-    for (int i = 0; i < n; i++) if (g_effLists[i] == list) return;
-    if (n < 32) { g_effLists[n] = list; g_effListN = n + 1; }
+    for (int i = 0; i < n; i++) if (g_effLists[i] == list) { g_effSeenMs[i] = now; return; }
+    int slot = n;
+    if (n >= 32) {
+        slot = 0;
+        for (int i = 1; i < 32; i++) if (g_effSeenMs[i].load() < g_effSeenMs[slot].load()) slot = i;
+        if (now - g_effSeenMs[slot].load() < 1000) return;  // all 32 in use this second: keep them
+        c_effReplaced++;
+    }
+    g_effSeenMs[slot] = 0;
+    g_effArrSeen[slot] = nullptr;
+    g_effLists[slot] = list;
+    g_effSeenMs[slot] = now;
+    if (slot == n) g_effListN = n + 1;
+}
+static int EffActive() {
+    const uint64_t now = GetTickCount64(); int n = g_effListN.load(), a = 0;
+    for (int i = 0; i < n; i++) if (now - g_effSeenMs[i].load() < 1000) a++;
+    return a;
 }
 static void EffEyeCamera(const uint8_t* rec) {
     int n = g_effListN.load();
+    const uint64_t now = GetTickCount64();
     for (int i = 0; i < n; i++) {
+        if (now - g_effSeenMs[i].load() >= 1000) continue;  // not begun in the last second: stale (old level, title, Theater)
         uint8_t* list = g_effLists[i];
         __try {
             uint8_t* arr = *(uint8_t**)(list + 0x50);
@@ -1924,6 +2006,25 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
             }
             want = (want + div - 1) / div;
         }
+        {   // Build 75 (Steve, build 74: in-engine Theater scenes ran at about 2x, flames out of place): the game asks for 30
+            // ticks a second in in-engine cutscenes and steps the scene a fixed 1/30 per tick, whatever the time step. The mod
+            // used to put the headset rate back (72: 2.4x, RigB 144: 4.8x; flat run 73 s, with the mod about 19 s). Now the
+            // game's own lower rate is kept while it asks for it; each tick is shown for several headset frames (the runtime
+            // reprojects head turns), and Rebuilt Stereo draws both eyes per tick meanwhile. Ini CutsceneRate, lab `cinerate`.
+            static int lastWritten = 0; static bool altSaved = false;
+            const int cur = *(int*)(app + 0x484);
+            if (cur > 0 && cur != lastWritten && cur != g_gameRateWant) { Log("RATE the game asks for %d ticks a second", cur); g_gameRateWant = cur; }
+            const bool cine = g_cineRate.load() && g_mode == 1 && g_gameRateWant > 0 && g_gameRateWant <= 40 && g_gameRateWant < want;
+            if (cine != g_cineNow.load()) {
+                g_cineNow = cine;
+                if (cine && g_altEye) { altSaved = true; g_altEye = 0; g_altHave[0] = g_altHave[1] = false; }
+                if (!cine && altSaved) { altSaved = false; g_altEye = 1; g_altHave[0] = g_altHave[1] = false; }
+                Log("RATE cutscene rate %s (game %d, headset %d)%s", cine ? "on" : "off", g_gameRateWant, want, altSaved ? ", Rebuilt Stereo paused" : "");
+            }
+            if (cine) want = g_gameRateWant;
+            { const bool scr = cine && g_set.cutScreen == 0; if (scr != g_cinemaNow.load()) { g_cinemaNow = scr; wxr::SetCinema(scr); } }
+            lastWritten = want;
+        }
         if (*(int*)(app + 0x484) != want) {
             Log("RATE game frame rate %d -> %d (%s at %d Hz)", *(int*)(app + 0x484), want, g_mode == 1 ? "one tick per headset frame, drawn once per eye" : "two engine frames per headset frame", hz);
             *(int*)(app + 0x484) = want; *(int*)(app + 0x48c) = want;
@@ -2199,12 +2300,13 @@ static void __fastcall StatsMaybe() {
           auto cpu = [](DWORD tid) -> uint64_t { HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, tid); if (!h) return 0; FILETIME a, b, k, u; uint64_t r = 0;
               if (GetThreadTimes(h, &a, &b, &k, &u)) r = ((uint64_t)k.dwHighDateTime << 32 | k.dwLowDateTime) + ((uint64_t)u.dwHighDateTime << 32 | u.dwLowDateTime); CloseHandle(h); return r; };
           ULONGLONG now = GetTickCount64(); uint64_t w = g_tidPresent ? cpu(g_tidPresent) : 0, c = g_cmdTid ? cpu(g_cmdTid) : 0;
+          { static uint64_t lastDual = 0; uint64_t d = c_uiDualPasses.load(); if (d != lastDual) { Log("UIDUAL second UI passes %llu", (unsigned long long)(d - lastDual)); lastDual = d; } }
           { static uint64_t lastSk = 0; uint64_t sk = dg::skipped.load(); if (sk != lastSk) { Log("REST filter draws left out %llu (Fast %d)", (unsigned long long)(sk - lastSk), (int)g_restFast.load()); lastSk = sk; } }
           if (lastT) { double span = (now - lastT) * 10000.0; Log("THREADS window thread busy %.0f%%, command thread busy %.0f%% | GPU busy per draw %.2f ms (gaps removed)", span > 0 ? 100.0 * (w - lastWin) / span : 0, span > 0 ? 100.0 * (c - lastCmd) / span : 0, gpu::TakeBusy()); }
           lastWin = w; lastCmd = c; lastT = now;
       }
-      Log("FIX8 bits %d | shadow fits %llu, inside a pair %llu, with the flat lens %llu | effect camera writes %llu (lists %d) | effect list begins %llu, inside a pair %llu, lock timeouts %llu | exposure write-backs skipped (left eye) %llu | fog swapped back %llu | hair steps zeroed (right eye) %llu",
-          g_fix8, (unsigned long long)c_shadowFit.exchange(0), (unsigned long long)c_shadowFitInPair.exchange(0), (unsigned long long)c_shadowFlat.exchange(0), (unsigned long long)c_effCamWrites.exchange(0), g_effListN.load(), (unsigned long long)c_effBegin.exchange(0), (unsigned long long)c_effBeginInPair.exchange(0), (unsigned long long)c_effLockTimeout.exchange(0),
+      Log("FIX8 bits %d | shadow fits %llu, inside a pair %llu, with the flat lens %llu | effect camera writes %llu (lists %d, active %d, replaced %llu) | effect list begins %llu, inside a pair %llu, lock timeouts %llu | exposure write-backs skipped (left eye) %llu | fog swapped back %llu | hair steps zeroed (right eye) %llu",
+          g_fix8, (unsigned long long)c_shadowFit.exchange(0), (unsigned long long)c_shadowFitInPair.exchange(0), (unsigned long long)c_shadowFlat.exchange(0), (unsigned long long)c_effCamWrites.exchange(0), g_effListN.load(), EffActive(), (unsigned long long)c_effReplaced.load(), (unsigned long long)c_effBegin.exchange(0), (unsigned long long)c_effBeginInPair.exchange(0), (unsigned long long)c_effLockTimeout.exchange(0),
           (unsigned long long)c_expoSkipped.exchange(0), (unsigned long long)c_fogSwapped.exchange(0), (unsigned long long)c_hairZeroed.exchange(0));
       Log("NEARZ cascade matrices %llu, near bound lowered %llu | mode %d extra %.0f | casters near z %.0f..%.0f, far z %.0f..%.0f, near jumps over 100 %llu | caster rect cuts the box %llu, record read while reset %llu", (unsigned long long)c_nearCalls.exchange(0), (unsigned long long)c_nearLowered.exchange(0), g_shadowNear.load(), g_nearExtra.load(), g_nearMin, g_nearMax, g_farMin, g_farMax, (unsigned long long)c_nearJumps, (unsigned long long)c_rectCut.exchange(0), (unsigned long long)c_anyZero.exchange(0));
       Log("CACHE shadow cache fix %d | cascade entries %llu, held on the second draw %llu | freeze pulses %llu | freeze object %p | freeze draws %llu, items %llu, empty %llu, on second draw %llu | second draw freezes cleared %llu, cache restored %llu, first draw matrices used %llu", g_cacheFix.load(), (unsigned long long)c_cacheEntries.exchange(0), (unsigned long long)c_cacheHeld.exchange(0), (unsigned long long)c_freezePulses.exchange(0), g_freezeObj ? (void*)*g_freezeObj : nullptr, (unsigned long long)c_freezeDraws.exchange(0), (unsigned long long)c_freezeItems.exchange(0), (unsigned long long)c_freezeEmpty.exchange(0), (unsigned long long)c_freezeSecond.exchange(0), (unsigned long long)c_cacheCleared.exchange(0), (unsigned long long)c_cacheRestored.exchange(0), (unsigned long long)c_cacheCopied.exchange(0));
@@ -2215,7 +2317,7 @@ static void __fastcall StatsMaybe() {
       Log("GPUCULL game's GPU occlusion culling %s (enable byte %d), ticks switched off by the mod %llu | packet +0x256: 0 x%llu, not 0 x%llu",
           g_gpuCull ? "left to the game" : "off while VR runs", g_gpuCullEnable ? *g_gpuCullEnable : -1, (unsigned long long)c_gpuCullOff.exchange(0),
           (unsigned long long)c_pkt256[0].exchange(0), (unsigned long long)c_pkt256[1].exchange(0));
-      { uint64_t two, one; wxr::TakeHudCounts(&two, &one); Log("HUDPATH XR frames with the HUD from both pictures %llu, from one (fallback) %llu | UI covers %.0f%%", (unsigned long long)two, (unsigned long long)one, wxr::HudCoverage() * 100); }
+      { uint64_t two, one; wxr::TakeHudCounts(&two, &one); Log("HUDPATH XR frames with the HUD from both pictures %llu, from one (fallback) %llu | UI covers %.0f%% (see-through %.0f%%)", (unsigned long long)two, (unsigned long long)one, wxr::HudCoverage() * 100, wxr::HudCoverageSoft() * 100); }
       { auto avg = [](std::atomic<uint64_t>& t, std::atomic<uint64_t>& n) { uint64_t nn = n.exchange(0), tt = t.exchange(0); return nn ? QpcMs((int64_t)(tt / nn)) : 0.0; };
         double mx0 = QpcMs((int64_t)t_execMax[0].exchange(0)), mx1 = QpcMs((int64_t)t_execMax[1].exchange(0));
         double e0 = avg(t_exec[0], n_exec[0]), e1 = avg(t_exec[1], n_exec[1]), pr = avg(t_present, n_present), dx = avg(t_dxgi, n_dxgi);
@@ -2314,6 +2416,8 @@ static void Command(const std::string& line) {
     else if (c == "eye") g_eye = a;
     else if (c == "ctl") g_ctl = a != 0;
     else if (c == "freeze") g_freeze = a != 0;
+    else if (c == "cutview") { g_set.cutScreen = (int)a; Log("LAB cutscenes %s", a ? "3D" : "Screen"); }
+    else if (c == "voidsoft") { wxr::SetVoidSoft(a / 100.f); Log("LAB voidsoft %d%%", (int)a); }
     else if (c == "freezevr") { g_freezeLab = a != 0; Log("LAB freezevr %d", (int)a); }
     else if (c == "seq") g_seq = a;
     else if (c == "recenter") wxr::Recenter();
@@ -2450,6 +2554,8 @@ static void Command(const std::string& line) {
     else if (c == "hist") { g_hist = (int)a; HistReset(); if (g_slReset) *g_slReset = 1; }
     else if (c == "lensfields") g_lensFields = (int)a;
     else if (c == "hudwhite") g_hudWhite = (int)a;
+    else if (c == "cinerate") { g_cineRate = (int)a; Log("LAB cinerate %d", (int)a); }
+    else if (c == "uidual") { g_uiDual = (int)a; Log("LAB uidual %d", (int)a); }
     else if (c == "altwhite") { g_altWhiteMode = (int)a; Log("ALTUI white on mode %d", g_altWhiteMode); }
     else if (c == "hudpanel" && g_cbTableOk) g_hudPanel = (int)a;
     else if (c == "uipair" && g_resIdRender && n >= 3) { *(int*)(g_resIdRender - 8) = (int)a; *(int*)(g_resIdRender - 4) = (int)b; }
@@ -2735,6 +2841,7 @@ static void InitThread() {
       uint8_t* hs = Need("HAIR_STEP.call", "4C 8D 8D ?? ?? ?? ?? F3 41 0F 10 94 24 ?? ?? ?? ?? 49 8B D7 49 8B CC E8", 0, 23);
       if (hs) HookCall("HAIR_STEP", hs, (void*)H_hair, (void**)&o_hair); else g_fix8 &= ~8; }
     wxr::SetVoidMode(Ini(L"VoidBehindCards", 1));
+    wxr::SetVoidSoft(Ini(L"VoidSoft", 95) / 100.f);  // build 76: see-through full screens (level up) get the void too
     g_gpuCullEnable = Need("GPUCULL_ENABLE.glob", "41 0F B6 C2 45 84 C0 0F 45 C8 84 C9 0F 95 05", 2, 15);
     { uint8_t* site = Need("GPUCULL_UPDATE.call", "44 0F B6 C3 48 8B D6 E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 85 C9", 0, 7);
       if (site) HookCall("GPUCULL_UPDATE", site, (void*)H_gpuCullUpd, (void**)&o_gpuCullUpd); }
@@ -2772,6 +2879,8 @@ static void InitThread() {
 
     LoadSettings();
     g_restFast = g_set.restFilter == 0;
+    g_cineRate = Ini(L"CutsceneRate", 1);
+    g_uiDual = Ini(L"UiDual", 1); Log("UIDUAL %d (Rebuilt Stereo: HUD over black and white from the same draw)", g_uiDual.load());
     HookKeyboard();
     if (Ini(L"VR", 1)) {
         wxr::SetLogger(Log);

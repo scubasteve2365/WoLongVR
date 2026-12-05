@@ -103,6 +103,7 @@ You can change any of them in the game afterwards. To get back to the VR setting
 ## Good to know
 
 - Video cutscenes and loading cards show on the HUD panel, with black around them.
+- In-engine cutscenes run at the game's own 30 frames a second, as in the flat game, so they play at the right speed. Turning your head stays smooth; the scene itself moves at 30.
 - In Rebuilt Stereo, glowing flames and some thin branches can look slightly doubled while you turn quickly. Native has none of this.
 - With a PS5 DualSense, turn Steam Input on for the game. The mod is tested with Xbox style pads.
 - Online play is blocked by the mod and was never tested.

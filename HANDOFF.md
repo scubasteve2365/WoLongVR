@@ -2,6 +2,16 @@
 
 Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
+**Now (2026-12-04, night):** build 76 on RigA (xinput1_4.dll sha256 e2a85416cba88178...). Fires and torches after Theater fixed (effect lists age out instead of a fixed 32). New General > Cutscenes: Screen (default) puts in-engine cutscenes on a screen in a black void at the HUD's place, 3D is build 75's way. See-through full screens (rest menu, level up) get the black void (VoidSoft 95 %), and the HUD panel stops tilting while the void or the cutscene screen is up. 72 fps 3D cutscenes need the scene clock, not found (RE_NOTES build 76). Cross-eyed shots not reproduced at RigB's lens.
+
+## Build 76 presets
+Performance tab: Steve's saved choices. General > Cutscenes: Screen (new default). Test > Rebuilt outline: Character only.
+
+**Now (2026-12-04, late evening):** build 75 on RigA (xinput1_4.dll sha256 5a0396c6ed2adb68..., handed off 18:55 Eastern). Rebuilt Stereo draws the in-world HUD (NPC names, Rest prompt) once over black and once over white from the same draw (ini UiDual 1, lab `uidual`): prompt mismatch between eyes 0 to 5 px, was 35 to 80. In-engine cutscenes (game asks for 30 ticks) now run at the game's rate with alternate eye paused (ini CutsceneRate 1, lab `cinerate`): theater cutscene 73 s, same as flat. Theater videos (pre-rendered) still judder: they play at their own frame rate on the 72 Hz panel, no interpolation tried. Smoke 2026-12-04 at 72 Hz (evidence/WoLongVR/2026-12-04/b75/smoke.log): native 5 to 6 ms GPU per draw, Rebuilt 11 ms, no crash. Ghosting itself is in the separate ghosting thread (lock owner "ghost" in session_lock.json; this thread uses owner "phase2" via tools/lock.sh).
+
+## Build 75 presets
+Performance > Stereo, Rebuilt edge margin, DLSS, Rest screen filter: Steve's saved choices. Test > Rebuilt outline: Character only. UiDual and CutsceneRate on (ini, no menu row).
+
 **Closed depth (2026-12-05, lab build 74g5, sha256 1a4a256e...):** Close pass for the rebuild only, lab `rbclose 2 8`, default off. Real Rebuilt spins: hair excess edge energy 0.33 to 0.23 (Ultra Perf.), 0.21 to 0.14 (Perf.); paired box -0.22 to -0.29 points; no outline growth, whole picture better, no GPU change seen (pass cost not verified). Fire strands still break up. Needs a Test row "Rebuilt hair fill" (ini RbClose) before Steve can try it. RE_NOTES 2026-12-05 closed depth.
 
 **Ghost checks (2026-12-05, lab build 74g4, sha256 2207abbc...):** H3 refuted (each eye's DLSS matrix and vectors span its two ticks, drawn frames not softer than native, left equals right). H4 refuted (jitter sign changes at most 0.19 points). The hair breakup starts in the scene size depth (dithered hair), not in the colour fetch. RE_NOTES 2026-12-05.
