@@ -682,3 +682,13 @@ r 2 standing with head sway: -0.02 box, 0.00 whole. 3 to 6 frames per row. The w
 **Cost:** GPU per draw (left + right) standing in Rebuilt Stereo, r 2 / off alternating: Ultra Perf. 16.75 to 16.96 / 16.73 to 16.83 ms, Performance 17.13 to 17.22 / 17.15 to 17.19 ms: no difference visible. This counter may not include the rebuild's own command list, so the pass cost itself is not verified (estimate: 25 texel reads per texel per eye at scene size, well under 0.3 ms).
 
 **Recommendation:** r 2, min 8 as the default once Steve has seen it. It removes about a quarter of the hair breakup at Ultra Performance and about a third at Performance (excess edge energy 0.33 to 0.23, 0.21 to 0.14), not all of it. Menu: a Test row "Rebuilt hair fill" Off / On (r 2, min 8), ini RbClose.
+
+## 2026-12-05 (RigB, 72 Hz null, DLSS Balanced, ghost lab build 74g6): Rebuilt hair fill menu row, smoke, pass cost
+74g6 = origin/main 07f4bb3 (Phase 2 build 76) merged with the ghost branch, plus Test row "Rebuilt hair fill" (Off / On, live, ini [Settings] RbClose, default On = closed depth r 2 min 8; lab `rbclose r min` kept) and GPU timestamps around each rebuild command list (log RBTIME, per rebuild, without / with the hair fill / paired second). xinput1_4.dll sha256 02ad687c25c7448f1b1ccb1bb7105792def9aa6331b20b85cde5b7e11e734a0d, exe 1.0.26.0, sigcheck 200 of 200. Version string still "build 76" (Phase 2 sets 77 when it merges).
+Smoke (tools/gh_smoke.sh, evidence 2026-12-05\ghost_smoke74g6, one launch, ini without RbClose and StereoMode 1):
+- `STEREO Rebuilt Stereo (from the ini)`; no RbClose key gave the fill On (RBCLOSE 361 closed rebuilds per 5 s, r 2 min 8); the ini got RbClose=1.000 when the menu saved.
+- Menu Test > Rebuilt hair fill toggled Off and On (MENU lines, menu_on.png, menu_off.png); rebuilds 360 to 361 per 5 s throughout, 0 busy.
+- Native stereo (rebuild 0, alteye 0) with the row On: no rebuild, no RBCLOSE, no RBTIME lines after the switch (the pass runs only inside the rebuild).
+- General > Cutscenes (Phase 2's row) shows and toggles Screen to 3D and back (MENU lines, menu_cut.png, menu_cut3d.png).
+- 0 exceptions.
+Pass cost by GPU timestamps, per rebuild (one per tick), standing and spinning at the fort, DLSS Balanced 4200x3652 output, 1400x1217 scene (RigB is GPU-bound): without the fill 0.635 to 0.782 ms, with it 0.957 to 1.077 ms, so the fill adds about 0.3 ms per rebuild (0.25 to 0.33 ms across the windows), at the top of the 0.3 ms budget.

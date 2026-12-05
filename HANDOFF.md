@@ -12,6 +12,8 @@ Performance tab: Steve's saved choices. General > Cutscenes: Screen (new default
 ## Build 75 presets
 Performance > Stereo, Rebuilt edge margin, DLSS, Rest screen filter: Steve's saved choices. Test > Rebuilt outline: Character only. UiDual and CutsceneRate on (ini, no menu row).
 
+**Hair fill ready to merge (2026-12-05, lab build 74g6, sha256 02ad687c...):** branch claude/project-thread-gwd224 has origin/main 07f4bb3 merged plus Test > Rebuilt hair fill (On default, ini RbClose). Smoke clean (RE_NOTES 2026-12-05 74g6). Cost about 0.3 ms GPU per rebuild. Phase 2 merges it into build 77.
+
 **Closed depth (2026-12-05, lab build 74g5, sha256 1a4a256e...):** Close pass for the rebuild only, lab `rbclose 2 8`, default off. Real Rebuilt spins: hair excess edge energy 0.33 to 0.23 (Ultra Perf.), 0.21 to 0.14 (Perf.); paired box -0.22 to -0.29 points; no outline growth, whole picture better, no GPU change seen (pass cost not verified). Fire strands still break up. Needs a Test row "Rebuilt hair fill" (ini RbClose) before Steve can try it. RE_NOTES 2026-12-05 closed depth.
 
 **Ghost checks (2026-12-05, lab build 74g4, sha256 2207abbc...):** H3 refuted (each eye's DLSS matrix and vectors span its two ticks, drawn frames not softer than native, left equals right). H4 refuted (jitter sign changes at most 0.19 points). The hair breakup starts in the scene size depth (dithered hair), not in the colour fetch. RE_NOTES 2026-12-05.
