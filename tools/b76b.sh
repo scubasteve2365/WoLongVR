@@ -19,7 +19,7 @@ $L cmd "cutview 0" >/dev/null; sleep 4; $HS $E/scr_3.png >/dev/null 2>&1
 while [ $(( $(date +%s) - T0 )) -lt 85 ]; do sleep 2; done
 cp $G/WoLongVR.log $E/theater.log
 $L pad "b:150 wait:1500 b:150 wait:1500 b:150 wait:3000" >/dev/null
-$L pad "up:100 wait:400 up:100 wait:400 up:100 wait:600 a:200 wait:2500 a:200" >/dev/null
+echo "title Continue after Theater is not automated (cursor position unknown): stop"; $L stop >/dev/null; exit 0
 sleep 45; $L pad "wait:1000 a:200 wait:3000" >/dev/null; sleep 20
 $HS $E/world.png >/dev/null 2>&1
 step() { sleep 3; $HS $E/$1.png >/dev/null 2>&1; sleep 5; grep "UI covers" $G/WoLongVR.log | tail -1 | grep -o "UI covers.*" | sed "s/^/$1: /"; }

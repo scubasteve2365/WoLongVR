@@ -19,7 +19,7 @@ wait; echo "scene + scan $(( $(date +%s) - T0 )) s"
 while [ $(( $(date +%s) - T0 )) -lt 85 ]; do sleep 2; done
 cp $G/WoLongVR.log $E/theater.log
 $L pad "b:150 wait:1500 b:150 wait:1500 b:150 wait:3000" >/dev/null
-$L pad "up:100 wait:400 up:100 wait:400 up:100 wait:600 a:200 wait:2500 a:200" >/dev/null
+echo "title Continue after Theater is not automated (cursor position unknown): stop"; $L stop >/dev/null; exit 0
 sleep 40; $L pad "wait:1000 a:200 wait:3000" >/dev/null; sleep 25
 cp $G/WoLongVR.log $E/after.log
 $L stop >/dev/null; sleep 2; py -3.12 games/WoLongVR/tools/nullhz.py 144 >/dev/null
