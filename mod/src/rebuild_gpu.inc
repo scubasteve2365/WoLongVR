@@ -415,7 +415,41 @@ static ID3D12Resource* g_rbMvFixTex = nullptr;
 static ID3D12Resource* g_rbMvTileTex = nullptr;  // build 67: per-tile span fit (R32G32_FLOAT)
 static int g_rbMvAt = 0;
 static std::atomic<uint64_t> c_rbMvFix{0};
-struct RbConst { float srcInv[16], dstVP[16], dstInv[16], srcVP[16]; uint32_t ds[2], os[2]; float heldInv[16], heldVP[16]; uint32_t own; float nearer; uint32_t pad[2]; float srcPrev[16], heldPrev[16]; float moveThr; float lumThr; float srcJit[2]; float heldJit[2]; float jitSign; float viz; };
+// ghost 74g5: closed depth for the rebuild only (never for the game or DLSS). The game draws the hair plume into its depth as
+// scattered dots with background depth between them, so in the splat the dots and the background between them travelled
+// apart. A texel clearly farther than the nearest depth within radius closeR, with at least closeMin texels near that
+// nearest depth on opposite sides of it (a hole between dots, not open background beside a solid edge), takes the nearest
+// depth and the motion vector of the texel that supplied it. Lab `rbclose r min` / `rbcloseb r min` (paired B).
+static const char kRbCloseHlsl[] =
+"cbuffer C : register(b0) { float4 s0[16]; uint2 ds; uint2 os; float4 s1[19]; uint closeR; uint closeMin; float closeTol; float closeFar; };\n"
+"Texture2D<float> inD : register(t1);\n"
+"Texture2D<float2> inM : register(t4);\n"
+"RWTexture2D<float> outD : register(u0);\n"
+"RWTexture2D<float2> outM : register(u1);\n"
+"[numthreads(16, 16, 1)] void Close(uint2 id : SV_DispatchThreadID) {\n"
+"    if (any(id >= ds)) return;\n"
+"    int R = (int)closeR; float d = inD[id]; float nb = d; int2 ni = int2(id);\n"
+"    for (int y = -R; y <= R; y++) for (int x = -R; x <= R; x++) { int2 t = clamp(int2(id) + int2(x, y), int2(0, 0), int2(ds) - 1); float v = inD[t]; if (v > nb) { nb = v; ni = t; } }\n"
+"    float od = d; float2 om = inM[id];\n"
+"    if (nb > 0 && nb > d * closeFar) {\n"
+"        uint cnt = 0, side = 0;\n"
+"        for (int y2 = -R; y2 <= R; y2++) for (int x2 = -R; x2 <= R; x2++) {\n"
+"            int2 t = clamp(int2(id) + int2(x2, y2), int2(0, 0), int2(ds) - 1);\n"
+"            if (inD[t] * closeTol < nb) continue;\n"
+"            cnt++;\n"
+"            if (x2 > 0 && y2 > 0) side |= 1u; else if (x2 < 0 && y2 < 0) side |= 2u; else if (x2 > 0 && y2 < 0) side |= 4u; else if (x2 < 0 && y2 > 0) side |= 8u;\n"
+"            else if (y2 == 0 && x2 > 0) side |= 16u; else if (y2 == 0 && x2 < 0) side |= 32u; else if (x2 == 0 && y2 > 0) side |= 64u; else if (x2 == 0 && y2 < 0) side |= 128u;\n"
+"        }\n"
+"        bool opp = (side & 3u) == 3u || (side & 12u) == 12u || (side & 48u) == 48u || (side & 192u) == 192u;\n"
+"        if (cnt >= closeMin && opp) { od = nb; om = inM[ni]; }\n"
+"    }\n"
+"    outD[id] = od; outM[id] = om;\n"
+"}\n";
+static std::atomic<int> g_rbCloseR{0}, g_rbCloseMin{3}, g_rbCloseRB{-1}, g_rbCloseMinB{3}; static std::atomic<float> g_rbCloseTol{1.07f};
+static ID3D12PipelineState* g_rbPsoClose = nullptr; static ID3D12DescriptorHeap* g_rbHeapC = nullptr;
+static ID3D12Resource *g_rbCD[2] = {}, *g_rbCM[2] = {};
+static std::atomic<uint64_t> c_rbClose{0};
+struct RbConst { float srcInv[16], dstVP[16], dstInv[16], srcVP[16]; uint32_t ds[2], os[2]; float heldInv[16], heldVP[16]; uint32_t own; float nearer; uint32_t pad[2]; float srcPrev[16], heldPrev[16]; float moveThr; float lumThr; float srcJit[2]; float heldJit[2]; float jitSign; float viz; uint32_t closeR, closeMin; float closeTol, closeFar; };
 static std::atomic<float> g_rbLumThr{0.35f};  // relative brightness change that counts as a moved shadow (lab `rblum`)
 static std::atomic<float> g_rbMoveThr{0.0015f};  // uv a draw: moving by itself above this (lab `rbmove`)
 static std::atomic<float> g_rbNearer{1.07f};  // drawn eye where it sees something this much nearer (reversed Z ratio); lab `rbnear`
@@ -509,6 +543,15 @@ static bool RbInitGpu(ID3D12Device* dev) {
     for (auto& a : g_rbAlloc) if (FAILED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, __uuidof(ID3D12CommandAllocator), (void**)&a))) { g_rbRoot = nullptr; return false; }
     if (FAILED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, g_rbAlloc[0], nullptr, __uuidof(ID3D12GraphicsCommandList), (void**)&g_rbList))) { g_rbRoot = nullptr; return false; }
     g_rbList->Close();
+    {   // ghost 74g5: the close pass (optional: the rebuild runs without it if this fails)
+        ID3DBlob *cb = nullptr, *ce = nullptr;
+        if (FAILED(compile(kRbCloseHlsl, sizeof kRbCloseHlsl - 1, "close", nullptr, nullptr, "Close", "cs_5_0", 0, 0, &cb, &ce))) Log("REBUILD shader Close: %s", ce ? (const char*)ce->GetBufferPointer() : "?");
+        else {
+            D3D12_COMPUTE_PIPELINE_STATE_DESC pd{}; pd.pRootSignature = g_rbRoot; pd.CS.pShaderBytecode = cb->GetBufferPointer(); pd.CS.BytecodeLength = cb->GetBufferSize();
+            D3D12_DESCRIPTOR_HEAP_DESC hc{}; hc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; hc.NumDescriptors = 12 * 2 * kRbRing; hc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+            if (FAILED(dev->CreateComputePipelineState(&pd, __uuidof(ID3D12PipelineState), (void**)&g_rbPsoClose)) || FAILED(dev->CreateDescriptorHeap(&hc, __uuidof(ID3D12DescriptorHeap), (void**)&g_rbHeapC))) { g_rbPsoClose = nullptr; Log("REBUILD close pass unavailable"); }
+        }
+    }
     if (FAILED(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), (void**)&g_rbFence))) { g_rbRoot = nullptr; return false; }
     g_rbDev = dev; g_rbDev->AddRef(); g_rbGpuFailed = false;
     Log("REBUILD compute ready (5 passes)");
@@ -573,16 +616,29 @@ static bool RbRunAs(ID3D12CommandQueue* q, int src, int dst, int mode, bool seco
     if (second && g_rbJitBOn) {  // ghost H4: lab `rbjitb sx sy` gives the paired B its own jitter sign per axis (0 = no jitter correction)
         k.srcJit[0] *= g_rbJitBx; k.srcJit[1] *= g_rbJitBy; k.heldJit[0] *= g_rbJitBx; k.heldJit[1] *= g_rbJitBy; k.jitSign = 1.f;
     }
+    k.closeR = (uint32_t)(second && g_rbCloseRB >= 0 ? g_rbCloseRB.load() : g_rbCloseR.load()); k.closeMin = (uint32_t)(second && g_rbCloseRB >= 0 ? g_rbCloseMinB.load() : g_rbCloseMin.load());
+    k.closeTol = g_rbCloseTol; k.closeFar = second && g_rbNearB > 0 ? g_rbNearB : g_rbNearer.load();
+    bool closeOn = k.closeR > 0 && g_rbPsoClose && g_rbHeapC;
+    if (closeOn && (!g_rbCD[0] || g_rbCD[0]->GetDesc().Width != g_rbW || g_rbCD[0]->GetDesc().Height != g_rbH)) {
+        for (int e = 0; e < 2; e++) {
+            if (g_rbCD[e]) g_rbCD[e]->Release(); if (g_rbCM[e]) g_rbCM[e]->Release();
+            g_rbCD[e] = RbTexture(g_rbDev, g_rbW, g_rbH, DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            g_rbCM[e] = RbTexture(g_rbDev, g_rbW, g_rbH, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        }
+        Log("REBUILD close textures %ux%u", g_rbW, g_rbH);
+    }
+    if (closeOn && (!g_rbCD[0] || !g_rbCD[1] || !g_rbCM[0] || !g_rbCM[1])) closeOn = false;
     k.nearer = second && g_rbNearB > 0 ? g_rbNearB : g_rbNearer.load(); k.viz = (second && g_rbVizB) || g_rbVizAll ? 1.f : 0.f; k.pad[0] = (uint32_t)(second && g_rbFiltB >= 0 ? g_rbFiltB : g_rbFilter.load()); k.pad[1] = (uint32_t)(second && g_rbEdgeB >= 0 ? g_rbEdgeB : g_rbEdge.load());
     static_assert(sizeof(RbConst) <= 768, "constants"); memcpy(g_rbCbMem + 768 * a, &k, sizeof k);
     D3D12_CPU_DESCRIPTOR_HANDLE h = g_rbHeap->GetCPUDescriptorHandleForHeapStart(); h.ptr += (SIZE_T)g_rbInc * 12 * a;
     D3D12_SHADER_RESOURCE_VIEW_DESC sv{}; sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D; sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; sv.Texture2D.MipLevels = 1;
     sv.Format = cd.Format; g_rbDev->CreateShaderResourceView(g_saveTex[src], &sv, h); h.ptr += g_rbInc;
-    sv.Format = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS; g_rbDev->CreateShaderResourceView(g_rbDepth[src], &sv, h); h.ptr += g_rbInc;
+    int hEye = own ? dst : src;
+    auto depthSrv = [&](int e) { if (closeOn) { sv.Format = DXGI_FORMAT_R32_FLOAT; g_rbDev->CreateShaderResourceView(g_rbCD[e], &sv, h); } else { sv.Format = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS; g_rbDev->CreateShaderResourceView(g_rbDepth[e], &sv, h); } h.ptr += g_rbInc; };
+    auto mvSrv = [&](int e) { sv.Format = DXGI_FORMAT_R16G16_FLOAT; g_rbDev->CreateShaderResourceView(closeOn ? g_rbCM[e] : g_rbMv[e], &sv, h); h.ptr += g_rbInc; };
+    depthSrv(src);
     sv.Format = cd.Format; g_rbDev->CreateShaderResourceView(own ? g_saveTex[dst] : g_saveTex[src], &sv, h); h.ptr += g_rbInc;
-    sv.Format = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS; g_rbDev->CreateShaderResourceView(own ? g_rbDepth[dst] : g_rbDepth[src], &sv, h); h.ptr += g_rbInc;
-    sv.Format = DXGI_FORMAT_R16G16_FLOAT; g_rbDev->CreateShaderResourceView(g_rbMv[src], &sv, h); h.ptr += g_rbInc;
-    g_rbDev->CreateShaderResourceView(own ? g_rbMv[dst] : g_rbMv[src], &sv, h); h.ptr += g_rbInc;
+    depthSrv(hEye); mvSrv(src); mvSrv(hEye);
     D3D12_UNORDERED_ACCESS_VIEW_DESC uv{}; uv.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
     uv.Format = DXGI_FORMAT_R32_UINT; g_rbDev->CreateUnorderedAccessView(g_rbMap, nullptr, &uv, h); h.ptr += g_rbInc;
     uv.Format = cd.Format; g_rbDev->CreateUnorderedAccessView(out, nullptr, &uv, h); h.ptr += g_rbInc;
@@ -591,8 +647,31 @@ static bool RbRunAs(ID3D12CommandQueue* q, int src, int dst, int mode, bool seco
     RbBarrier(l, g_saveTex[src], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     if (own) RbBarrier(l, g_saveTex[dst], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     RbBarrier(l, out, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    l->SetComputeRootSignature(g_rbRoot); l->SetDescriptorHeaps(1, &g_rbHeap);
+    l->SetComputeRootSignature(g_rbRoot);
     l->SetComputeRootConstantBufferView(0, g_rbCb->GetGPUVirtualAddress() + 768 * a);
+    if (closeOn) {  // ghost 74g5: closed depth and vectors of the drawn eye and of the held eye, for this rebuild only
+        l->SetDescriptorHeaps(1, &g_rbHeapC); l->SetPipelineState(g_rbPsoClose);
+        int eyes[2] = {src, hEye}; int ne = hEye == src ? 1 : 2;
+        for (int i = 0; i < ne; i++) {
+            int e = eyes[i];
+            D3D12_CPU_DESCRIPTOR_HANDLE c = g_rbHeapC->GetCPUDescriptorHandleForHeapStart(); c.ptr += (SIZE_T)g_rbInc * (24 * a + 12 * i);
+            D3D12_CPU_DESCRIPTOR_HANDLE c1 = c, c4 = c, u0 = c, u1 = c; c1.ptr += g_rbInc * 1; c4.ptr += g_rbInc * 4; u0.ptr += g_rbInc * 6; u1.ptr += g_rbInc * 7;
+            sv.Format = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS; g_rbDev->CreateShaderResourceView(g_rbDepth[e], &sv, c1);
+            sv.Format = DXGI_FORMAT_R16G16_FLOAT; g_rbDev->CreateShaderResourceView(g_rbMv[e], &sv, c4);
+            D3D12_UNORDERED_ACCESS_VIEW_DESC cu{}; cu.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+            cu.Format = DXGI_FORMAT_R32_FLOAT; g_rbDev->CreateUnorderedAccessView(g_rbCD[e], nullptr, &cu, u0);
+            cu.Format = DXGI_FORMAT_R16G16_FLOAT; g_rbDev->CreateUnorderedAccessView(g_rbCM[e], nullptr, &cu, u1);
+            RbBarrier(l, g_rbCD[e], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            RbBarrier(l, g_rbCM[e], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            D3D12_GPU_DESCRIPTOR_HANDLE cg = g_rbHeapC->GetGPUDescriptorHandleForHeapStart(); cg.ptr += (UINT64)g_rbInc * (24 * a + 12 * i);
+            l->SetComputeRootDescriptorTable(1, cg);
+            l->Dispatch((g_rbW + 15) / 16, (g_rbH + 15) / 16, 1);
+            RbBarrier(l, g_rbCD[e], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            RbBarrier(l, g_rbCM[e], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        }
+        c_rbClose++;
+    }
+    l->SetDescriptorHeaps(1, &g_rbHeap);
     D3D12_GPU_DESCRIPTOR_HANDLE gh = g_rbHeap->GetGPUDescriptorHandleForHeapStart(); gh.ptr += (UINT64)g_rbInc * 12 * a;
     l->SetComputeRootDescriptorTable(1, gh);
     D3D12_RESOURCE_BARRIER ub{}; ub.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; ub.UAV.pResource = g_rbMap;
