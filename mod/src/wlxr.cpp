@@ -152,7 +152,7 @@ static bool CreateDeviceForRuntime(const LUID& want) {
 }
 
 // Flat panels drawn into the eyes' projection images (Steady). From Trine 5 VR's stage pass (same author, MIT).
-static ID3D11VertexShader* g_vs; static ID3D11PixelShader* g_ps; static ID3D11PixelShader* g_psHud; static ID3D11PixelShader* g_psHud2; static ID3D11Buffer* g_cb;
+static ID3D11VertexShader* g_vs; static ID3D11PixelShader* g_ps; static ID3D11PixelShader* g_psHud; static ID3D11PixelShader* g_psHud2; static ID3D11PixelShader* g_psHud3; static ID3D11Buffer* g_cb;
 static ID3D11SamplerState* g_linear; static ID3D11RasterizerState* g_noCull; static ID3D11BlendState* g_alphaBlend; static ID3D11BlendState* g_hudBlend;
 static const char* kPanelShader = R"(
 Texture2D src : register(t0);
@@ -184,6 +184,14 @@ float4 psHud2(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     float3 c = saturate(b / a);
     return float4(ToLinear(c) * a, a);
 }
+// Build 86 (Steve, Quest: black blocks beside the cutscene screen): on an eye picture narrower than 16:9 the game's UI puts
+// solid black bars at both sides (RigB at Quest size: 98 px each side, 93 % of the height). Over the cutscene screen,
+// solid black UI is left out so the scene shows; text and its soft shadow stay.
+float4 psHud3(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    float4 o = psHud2(pos, uv);
+    if (o.a > 0.97 && max(o.r, max(o.g, o.b)) < 0.004) return float4(0, 0, 0, 0);
+    return o;
+}
 )";
 static bool CreatePanelPass() {
     HMODULE dc = LoadLibraryA("d3dcompiler_47.dll");
@@ -198,6 +206,7 @@ static bool CreatePanelPass() {
     g_dev->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &g_vs);
     g_dev->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &g_ps);
     { ID3DBlob* hb = nullptr; if (SUCCEEDED(compile(kPanelShader, n, "panel", nullptr, nullptr, "psHud", "ps_5_0", 0, 0, &hb, &err))) { g_dev->CreatePixelShader(hb->GetBufferPointer(), hb->GetBufferSize(), nullptr, &g_psHud); hb->Release(); } }
+    { ID3DBlob* hb = nullptr; if (SUCCEEDED(compile(kPanelShader, n, "panel", nullptr, nullptr, "psHud3", "ps_5_0", 0, 0, &hb, &err))) { g_dev->CreatePixelShader(hb->GetBufferPointer(), hb->GetBufferSize(), nullptr, &g_psHud3); hb->Release(); } }
     { ID3DBlob* hb = nullptr; if (SUCCEEDED(compile(kPanelShader, n, "panel", nullptr, nullptr, "psHud2", "ps_5_0", 0, 0, &hb, &err))) { g_dev->CreatePixelShader(hb->GetBufferPointer(), hb->GetBufferSize(), nullptr, &g_psHud2); hb->Release(); }
       else Log("XR HUD shader 2 error %s", err ? (const char*)err->GetBufferPointer() : "?"); }
     vsb->Release(); psb->Release();
@@ -447,6 +456,8 @@ void SetHudPitch(float radians) { g_hudPitch = radians; }
 // camera and lens, and shown on the HUD panel's place in a black void, like the Theater videos. 30 fps then judders
 // only inside the screen, and the cutscene cameras' stereo (cross-eyed shots, Steve build 75) no longer matters.
 static std::atomic<bool> g_cinema{false};
+static std::atomic<bool> g_rateHold{false};
+void SetRateHold(bool on) { if (on != g_rateHold.load()) { g_rateHold = on; Log("CUTSCENE video inside a scene: game kept at the scene rate %s", on ? "on" : "off"); } }
 void SetCinema(bool on) { if (on != g_cinema.load()) { g_cinema = on; Log("CUTSCENE screen %s", on ? "on: the scene on a screen in a black void" : "off"); } }
 static bool g_void = false;
 bool VoidNow() { return g_void; }
@@ -503,7 +514,9 @@ static void DrawRect(ID3D11ShaderResourceView* srv, const float* corners, ID3D11
 static ID3D11ShaderResourceView* g_menuSrv;  // this frame's menu, null when hidden
 static uint64_t c_hud2 = 0, c_hud1 = 0;
 static void HudDraw(const float* corners) {
-    if (g_shown->hasHudW && g_psHud2 && g_shown->hudRaw[0] && g_shown->hudRaw[1]) { c_hud2++; DrawRect(g_shown->hudRaw[0], corners, g_psHud2, g_shown->hudRaw[1]); }
+    if (g_shown->hasHudW && g_psHud2 && g_shown->hudRaw[0] && g_shown->hudRaw[1]) { c_hud2++;
+        ID3D11PixelShader* ps = (g_cinema.load() && !g_void && g_psHud3) ? g_psHud3 : g_psHud2;
+        DrawRect(g_shown->hudRaw[0], corners, ps, g_shown->hudRaw[1]); }
     else { c_hud1++; DrawRect(g_shown->hudSrv, corners, g_psHud); }
 }
 void TakeHudCounts(uint64_t* two, uint64_t* one) { *two = c_hud2; *one = c_hud1; c_hud2 = c_hud1 = 0; }
@@ -1105,7 +1118,7 @@ static void XrThread() {
         // fpsVR and the runtime's own reprojection or motion smoothing fills in, like any other game. The game itself
         // never waits for this thread. Ini TrueRate.
         // Build 83: not while the cutscene screen is smoothed: the in-between pictures need every headset frame.
-        if (g_trueRate && g_ringReady && g_shown && !(g_cinema.load() && !g_void && g_cinSmooth.load() > 0)) {
+        if (g_trueRate && g_ringReady && g_shown && !(g_cinema.load() && !g_void && g_cinSmooth.load() > 0) && !g_rateHold.load()) {
             double tw = Ms();
             while (!HasNewPair() && Ms() - tw < 100.0) Sleep(1);
         }

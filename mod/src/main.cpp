@@ -40,7 +40,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 85";
+static const char* kVersion = "build 86";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -2098,7 +2098,7 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
             // in; build 83 took the 30 asked at the video's start as "a video, no cutscene" and the in-engine part ran in 3D at
             // 72, too fast). Now the request stays armed through a video. When the void clears, the HUD decides: an in-engine
             // scene has no HUD (RigB: 0 % UI, 0 % see-through), gameplay has it (minimap, bars: 54 to 65 % see-through).
-            static bool prevVideo = false;
+            static bool prevVideo = false, prevVideoHold = false;
             const float hudSoft = wxr::HudCoverageSoft();
             // build 85: a void (video, card, menu) inside a scene no longer ends it; when the void clears, the HUD decides:
             // HUD up = gameplay (scene over), no HUD = the scene goes on (Theater entry 2: in-engine, a full-screen video, in-engine again)
@@ -2117,7 +2117,14 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
                 if (!cine && altSaved) { altSaved = false; g_altEye = 1; g_altHave[0] = g_altHave[1] = false; }
                 Log("RATE cutscene rate %s (game %d, headset %d)%s", cine ? "on" : "off", g_gameRateWant, want, altSaved ? ", Rebuilt Stereo paused" : "");
             }
-            if (cine) want = g_gameRateWant;
+            // Build 86 (Steve, build 85: entry 2 still fast at the start): the video or card parts inside a scene can be stepped
+            // by the game's ticks too, so while a scene is armed the game keeps its asked rate under a void for up to 12 s from
+            // the void (or the request), then the headset rate again (a menu after the scene, a long pre-made video by the clock).
+            static ULONGLONG voidSince = 0; if (video && !prevVideoHold) voidSince = GetTickCount64(); prevVideoHold = video;
+            const ULONGLONG holdFrom = voidSince > armedAt ? voidSince : armedAt;
+            const bool hold = armed && video && g_cineRate.load() && g_mode == 1 && g_gameRateWant > 0 && g_gameRateWant <= 40 && g_gameRateWant < want && GetTickCount64() - holdFrom < 12000;
+            wxr::SetRateHold(hold);
+            if (cine || hold) want = g_gameRateWant;
             { const bool scr = cine && g_set.cutScreen == 0; if (scr != g_cinemaNow.load()) { g_cinemaNow = scr; wxr::SetCinema(scr); } }
             lastWritten = want;
         }

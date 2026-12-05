@@ -61,6 +61,7 @@ float HudCoverage();  // 1: black eyes while the UI covers most of the picture
 float HudCoverageSoft();
 void SetVoidSoft(float v);
 void SetCinema(bool on);
+void SetRateHold(bool on);
 bool VoidNow();
 void SetCinSmooth(int mode);  // build 83: cutscene smoothing 0 Off, 1 Blend, 2 Motion
 int CinSmooth();
