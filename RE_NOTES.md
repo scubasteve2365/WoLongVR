@@ -635,3 +635,32 @@ Whole picture changes 0.09 or less. Flipping x is a little better in all four co
 **Where the breakup is.**
 - Still vs spin: in the same-frame lab the rebuilt hair matches the real eye both standing with head sway and in a slow spin (ghost_chk_up\hair_still_vs_spin_real_rebuilt.png); in real alternate eye mode it breaks up during full speed spins (ghost_chk_up\hair_drawn_native_vs_rebuiltmode.png, last two tiles). Real alternate eye standing still was not captured, so not verified there.
 - Depth, not colour: in the scene size depth the hair plume is already a cloud of separate pixels (dithered hair), while the spikes and horns are solid (ghost_chk_up\mvspin_1_depth0_hair.png at 1400x1217; ghost_chk_p\mvsway_1_depth0_hair.png at 2100x1826, standing still, speckled edge). The splat can only move what the depth holds, so the gaps between hair pixels take the background.
+
+## 2026-12-05 (RigB, 72 Hz null, ghost lab build 74g5): closed depth for dithered hair
+74g5 = 74g4 plus a Close pass for the rebuild only (never for the game or DLSS): for each depth texel of the drawn eye and of the held eye, nearest = largest depth (reversed Z) within radius r; if the texel is more than `nearer` (1.07) farther than that, and at least `min` texels of the window are within 7 % of nearest, with such texels on opposite sides (opposite quadrants or both ends of a row or column, which a hole between dots has and a pixel just outside a solid edge does not), it takes nearest and the motion vector of the texel that supplied it. Every later read (both splats, PickDepth, the edge rules) uses the closed depth and vectors. Lab `rbclose r min`, `rbcloseb r min` (paired B), `rbclosetol`; log RBCLOSE. Default off. xinput1_4.dll sha256 1a4a256e97712db113e05dcda51b4414d4cd93cc682d6e9ad671b23299317c17, exe 1.0.26.0. Script tools/gh_close.sh, scorer tools/gh_close_score.py.
+
+**Dot pattern (before choosing r):** in the scene size depth the hair gaps are 3 texels at the median, 80 % at most 4, 90 % at most 6, the same at Ultra Performance (1400x1217) and Performance (2100x1826) (2026-12-05 ghost_chk crops). The motion vectors are dotted the same way: Performance, full speed spin, hair zone: vector length 4.1 texels on the dots (character solid 4.5) and 65 in the gaps (background 74); Ultra Performance 30 on dots, 50 in gaps (solid 4, background 58; the coarser zone mixes in more background). Radius 1, 2 and 3 tested; min 3, 8 and 16 (a third of the window).
+
+**Real Rebuilt Stereo, full speed spins both ways (eyesnc, 32 rebuilt and 32 drawn frames per row), hair band edge energy, rebuilt / drawn:**
+| r | Ultra Perf. | Performance |
+|---|---|---|
+| 0 (off) | 1.33 | 1.21 |
+| 1 | 1.34 | 1.10 |
+| 2 | 1.23 | 1.14 |
+| 3 | 1.20 | 1.12 |
+Crops (ghost_close_up\spin_hair_by_r.png, ghost_close_p\spin_hair_by_r.png): the hair plume holds together with r 2 and 3; the glowing fire strands around the head still break into dotted lines (likely not in the depth at all), spike and horn outlines do not grow.
+
+**Standing still with head sway, real Rebuilt Stereo (not captured before):** rebuilt hair 0.90 to 0.92 of drawn (slightly softer, no breakup), r 2 the same (0.89 to 0.90). So the breakup is a fast motion problem.
+
+**Native lab paired on the same frame (A = off), box share off by more than 24, B-A (spread):**
+| r | UP spin left | UP spin right | Perf spin left | Perf spin right | whole picture |
+|---|---|---|---|---|---|
+| 0 control | 0.00 (0.00) | 0.00 (0.00) | 0.00 (0.00) | 0.00 (0.00) | 0.00 |
+| 1 | -0.23 (0.08) | -0.19 (0.03) | -0.21 (0.12) | -0.24 (0.08) | -0.07 to -0.13 |
+| 2 | -0.27 (0.14) | -0.29 (0.17) | -0.27 (0.20) | -0.22 (0.10) | -0.11 to -0.14 |
+| 3 | -0.12 (0.05) | -0.23 (0.18) | -0.07 (0.10) | -0.09 (0.22) | -0.05 to -0.10 |
+r 2 standing with head sway: -0.02 box, 0.00 whole. 3 to 6 frames per row. The whole picture improves too, so branches and grass are not hurt (paired_still_tree_real_A_B.png).
+
+**Cost:** GPU per draw (left + right) standing in Rebuilt Stereo, r 2 / off alternating: Ultra Perf. 16.75 to 16.96 / 16.73 to 16.83 ms, Performance 17.13 to 17.22 / 17.15 to 17.19 ms: no difference visible. This counter may not include the rebuild's own command list, so the pass cost itself is not verified (estimate: 25 texel reads per texel per eye at scene size, well under 0.3 ms).
+
+**Recommendation:** r 2, min 8 as the default once Steve has seen it. It removes about a quarter of the hair breakup at Ultra Performance and about a third at Performance (excess edge energy 0.33 to 0.23, 0.21 to 0.14), not all of it. Menu: a Test row "Rebuilt hair fill" Off / On (r 2, min 8), ini RbClose.

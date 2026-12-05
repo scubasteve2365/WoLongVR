@@ -2,6 +2,8 @@
 
 Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
+**Closed depth (2026-12-05, lab build 74g5, sha256 1a4a256e...):** Close pass for the rebuild only, lab `rbclose 2 8`, default off. Real Rebuilt spins: hair excess edge energy 0.33 to 0.23 (Ultra Perf.), 0.21 to 0.14 (Perf.); paired box -0.22 to -0.29 points; no outline growth, whole picture better, no GPU change seen (pass cost not verified). Fire strands still break up. Needs a Test row "Rebuilt hair fill" (ini RbClose) before Steve can try it. RE_NOTES 2026-12-05 closed depth.
+
 **Ghost checks (2026-12-05, lab build 74g4, sha256 2207abbc...):** H3 refuted (each eye's DLSS matrix and vectors span its two ticks, drawn frames not softer than native, left equals right). H4 refuted (jitter sign changes at most 0.19 points). The hair breakup starts in the scene size depth (dithered hair), not in the colour fetch. RE_NOTES 2026-12-05.
 
 **Ghost branch (claude/project-thread-gwd224, 2026-12-04 late):** lab builds 74g1 to 74g3 for the character ghost in Rebuilt Stereo, not handed to RigA. Best lab build 74g3, xinput1_4.dll sha256 6477f60b192d554c6f056f2a21a5d465ab6e326e727715ec2c7a44db9efbea7c. Resolve2 (outline 18) and the matrix ring: no measurable change. Fringe rule (outline 66): 2 to 4 % less error in the character box at DLSS Performance and Ultra Performance, not a fix. The visible ghost is thin detail (hair, fur, spike tips, branches) breaking in the rebuilt frames. RE_NOTES 2026-12-04 ghost section. To adopt 66 the Test > Rebuilt outline row needs a new entry (merge with Phase 2's main.cpp: InsertUiCopy and the command parser overlap).

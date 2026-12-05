@@ -120,7 +120,7 @@ for e in (0, 1):
         h, w = d.shape; z = (slice(int(h * .25), int(h * .60)), slice(int(w * .38), int(w * .62)))
         dz, mz = d[z], mv[z]
         near = dz > np.percentile(dz, 90) * 0.93
-        k = 4; pad = np.pad(near.astype(float), k); cs = np.cumsum(np.cumsum(pad, 0), 1); n = 2 * k + 1
+        k = 4; pad = np.pad(near.astype(float), k); cs = np.pad(np.cumsum(np.cumsum(pad, 0), 1), ((1, 0), (1, 0))); n = 2 * k + 1
         dens = (cs[n:, n:] - cs[:-n, n:] - cs[n:, :-n] + cs[:-n, :-n])[:dz.shape[0], :dz.shape[1]] / n / n
         zone = (dens > .25) & (dens < .85)
         mag = np.linalg.norm(mz, axis=2) * np.array([w, h]).mean()
