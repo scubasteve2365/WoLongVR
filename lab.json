@@ -46,6 +46,10 @@
       {
         "root": "game",
         "path": "WoLongVR.ini"
+      },
+      {
+        "root": "game",
+        "path": "WoLongVR_hang.dmp"
       }
     ]
   }

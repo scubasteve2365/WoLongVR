@@ -40,7 +40,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 81";
+static const char* kVersion = "build 82";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -394,6 +394,42 @@ static const char* CrumbName(int c) {
     default: return "unknown";
     }
 }
+// Build 82: on a freeze, log the stuck threads' call stacks (module+offset) and write a minidump next to the log.
+static std::atomic<DWORD> g_tidTickW{0}, g_tidPresentW{0};
+static void LogStack(DWORD tid, const char* name) {
+    if (!tid || tid == GetCurrentThreadId()) return;
+    HANDLE t = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, tid);
+    if (!t) { Log("WATCHDOG %s thread %lu: cannot open", name, tid); return; }
+    char line[1600]; int n = snprintf(line, sizeof line, "WATCHDOG %s thread %lu stack:", name, tid);
+    if (SuspendThread(t) != (DWORD)-1) {
+        CONTEXT c{}; c.ContextFlags = CONTEXT_FULL;
+        if (GetThreadContext(t, &c)) {
+            for (int i = 0; i < 28 && c.Rip && n < (int)sizeof line - 80; i++) {
+                HMODULE m = nullptr; char mn[64] = "?";
+                if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)c.Rip, &m) && m) {
+                    char full[MAX_PATH]; GetModuleFileNameA(m, full, MAX_PATH); const char* b = strrchr(full, 92);snprintf(mn, sizeof mn, "%s", b ? b + 1 : full);
+                }
+                n += snprintf(line + n, sizeof line - n, " %s+%llx", mn, (unsigned long long)(c.Rip - (DWORD64)m));
+                DWORD64 base = 0; PRUNTIME_FUNCTION f = RtlLookupFunctionEntry(c.Rip, &base, nullptr);
+                if (!f) { if (!c.Rsp) break; c.Rip = *(DWORD64*)c.Rsp; c.Rsp += 8; continue; }
+                void* hd = nullptr; DWORD64 ef = 0;
+                RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, c.Rip, f, &c, &hd, &ef, nullptr);
+            }
+        }
+        ResumeThread(t);
+    }
+    CloseHandle(t); Log("%s", line);
+}
+static void WriteHangDump() {
+    typedef BOOL(WINAPI * MDW)(HANDLE, DWORD, HANDLE, int, void*, void*, void*);
+    HMODULE d = LoadLibraryW(L"dbghelp.dll"); if (!d) return;
+    auto w = (MDW)GetProcAddress(d, "MiniDumpWriteDump"); if (!w) return;
+    std::wstring path = g_dir + L"\\WoLongVR_hang.dmp";
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    BOOL ok = w(GetCurrentProcess(), GetCurrentProcessId(), f, 0x4 | 0x1000 /* handle data, thread info */, nullptr, nullptr, nullptr);
+    CloseHandle(f); Log("WATCHDOG minidump %s (WoLongVR_hang.dmp)", ok ? "written" : "failed");
+}
 static void WatchdogThread() {
     LARGE_INTEGER f; QueryPerformanceFrequency(&f);
     bool told = false;
@@ -403,7 +439,9 @@ static void WatchdogThread() {
         if (!last) continue;
         LARGE_INTEGER n; QueryPerformanceCounter(&n);
         double s = double(n.QuadPart - last) / f.QuadPart;
-        if (s > 5.0 && !told) { told = true; int c = g_crumb.load(); Log("WATCHDOG no Present for %.1f s: window thread at step %d (%s)", s, c, CrumbName(c)); }
+        if (s > 5.0 && !told) { told = true; int c = g_crumb.load(); Log("WATCHDOG no Present for %.1f s: window thread at step %d (%s)", s, c, CrumbName(c));
+            LogStack(g_tidPresentW.load(), "present"); if (g_tidTickW.load() != g_tidPresentW.load()) LogStack(g_tidTickW.load(), "tick");
+            static bool dumped = false; if (!dumped) { dumped = true; WriteHangDump(); } }
         else if (s < 1.0 && told) { told = false; Log("WATCHDOG Presents again"); }
     }
 }
@@ -1995,7 +2033,7 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
     uint64_t ret = o_tick(worker, a2, a3, a4);
     c_tick++;
     menu::Update();
-    g_tidTick = GetCurrentThreadId();
+    g_tidTick = GetCurrentThreadId(); g_tidTickW = g_tidTick.load();
     uint64_t f = g_frame++;
     g_ctorThisFrame = 0;
     uint8_t* app = App();
@@ -2045,11 +2083,22 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
             // reprojects head turns), and Rebuilt Stereo draws both eyes per tick meanwhile. Ini CutsceneRate, lab `cinerate`.
             static int lastWritten = 0; static bool altSaved = false;
             const int cur = *(int*)(app + 0x484);
-            if (cur > 0 && cur != lastWritten && cur != g_gameRateWant) { Log("RATE the game asks for %d ticks a second", cur); g_gameRateWant = cur; }
+            // Build 82 (Steve, build 81: after Theater the world stayed on the screen at 30): the game writes 30 once when a
+            // scene starts and does not write its rate back when Theater ends, so the stale 30 turned the world into a cutscene.
+            // A cutscene is now armed only by a fresh write from the game, and ends for good at the next void (title, menu,
+            // loading card, video) or when the game asks for a higher rate; the stale value is then ignored.
+            static bool armed = false, sawOff = false; static ULONGLONG armedAt = 0;
+            auto arm = [&]() { armed = true; sawOff = false; armedAt = GetTickCount64(); };
+            if (cur > 0 && cur != lastWritten && cur != g_gameRateWant) { Log("RATE the game asks for %d ticks a second", cur); g_gameRateWant = cur; if (cur <= 40) arm(); else armed = false; }
+            else if (cur > 0 && cur != lastWritten && cur <= 40 && !armed) { Log("RATE the game asks for %d ticks a second again", cur); arm(); }
             // Build 79: a pre-made video (drawn into the UI, so the void is up) keeps the headset rate: it plays by the clock,
             // and at 30 ticks it showed fewer frames (Steve, build 77: the first Theater video not at full speed).
             const bool video = wxr::VoidNow();
-            const bool cine = g_cineRate.load() && g_mode == 1 && g_gameRateWant > 0 && g_gameRateWant <= 40 && g_gameRateWant < want && !video;
+            if (armed && !video) sawOff = true;
+            // An in-engine scene clears its loading card within a second of asking (RigB b82: 0.8 s); a video keeps the void.
+            if (armed && video && !sawOff && GetTickCount64() - armedAt > 3000) { armed = false; Log("RATE 30 ticks asked for a video: no cutscene"); }
+            if (armed && video && sawOff) { armed = false; Log("RATE cutscene over (a menu, loading card or video came up)"); }
+            const bool cine = armed && g_cineRate.load() && g_mode == 1 && g_gameRateWant > 0 && g_gameRateWant <= 40 && g_gameRateWant < want && !video;
             if (cine != g_cineNow.load()) {
                 g_cineNow = cine;
                 if (cine && g_altEye) { altSaved = true; g_altEye = 0; g_altHave[0] = g_altHave[1] = false; }
@@ -2286,7 +2335,7 @@ static void* __fastcall H_present(uint8_t* dev, void* a2, void* a3, void* a4) {
     t_present += (uint64_t)(Qpc() - q0); n_present++;
     c_present++;
     g_presentsTotal++;
-    g_tidPresent = GetCurrentThreadId();
+    g_tidPresent = GetCurrentThreadId(); g_tidPresentW = g_tidPresent.load();
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     if (g_lastPresent.QuadPart) {

@@ -6,6 +6,12 @@ Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
 **Now (2026-12-05, early):** build 77 on RigA (xinput1_4.dll sha256 aac77cc32d10cb5d..., commit f003e7d): build 76 plus the ghosting thread's Test > Rebuilt hair fill (ini RbClose, default On, commit 2c67fc4). Smoke clean at 72 Hz (`evidence/WoLongVR/2026-12-04/b77/smoke.log`): native 3 to 8 ms per draw, Rebuilt 8.3 to 10 ms.
 
+## Build 82 (2026-12-05, on RigA)
+- Steve, build 81: after Theater the world stayed on the cutscene screen at 30 fps; then a boot hang (black, not responding).
+- Cause found on RigB: the game writes 30 to its rate once when a scene starts and never writes it back when Theater ends. Fix: a cutscene is armed only by a fresh write from the game, ends at the next void (menu, loading card, title, pause), and 30 asked during a video (void stays more than 3 s) is not a cutscene. RigB `evidence/WoLongVR/2026-12-05/b82b/b82b.log`: Theater entry 5 at 30 on the screen, scene end -> "RATE cutscene over", title, Continue, world at 72 in 3D (`s5.jpg`).
+- Boot hang: Steve's log stops at "WATCHDOG no Present for 5.3 s: window thread at step 4" (same as build 77). Not reproduced on RigB. The watchdog now logs the window and tick threads' call stacks and writes WoLongVR_hang.dmp next to the log; riga_logs fetches it.
+- Preset: same as build 81 (Rebuilt, outline Fill gaps, hair fill On, Ghost capture Off, Cutscenes Screen).
+
 ## Build 81 (2026-12-05, on RigA, sha256 ca9e9344fb555417...)
 - Build 80 plus the ghosting thread's 74g9b (5cb23ab): the rebuilt eye reads the sky at the nearest texel (lab `rbsky`, default 2, no menu row); rebuilt sky detail 0.80 -> 1.00 of the real eye.
 - RigB smoke with Steve's ini (Rebuilt): 72.00 fps, 360 ticks per 5 s, no watchdog line.
