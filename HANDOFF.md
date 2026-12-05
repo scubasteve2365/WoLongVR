@@ -6,6 +6,12 @@ Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
 **Now (2026-12-05, early):** build 77 on RigA (xinput1_4.dll sha256 aac77cc32d10cb5d..., commit f003e7d): build 76 plus the ghosting thread's Test > Rebuilt hair fill (ini RbClose, default On, commit 2c67fc4). Smoke clean at 72 Hz (`evidence/WoLongVR/2026-12-04/b77/smoke.log`): native 3 to 8 ms per draw, Rebuilt 8.3 to 10 ms.
 
+## Build 79 (2026-12-05, on RigA, sha256 939d18122f403e95...)
+- Theater videos: full 72 Hz, no 3D screen under them (they no longer trigger cutscene mode).
+- In-engine cutscenes: 16:9 screen in a black void.
+- Preset: Rebuilt Stereo on, Rebuilt hair fill On, outline Character only, General > Cutscenes Screen.
+- Open: sky mismatch between eyes (not reproduced standing still on RigB; likely DLSS history in Rebuilt while turning, with the ghosting thread); smooth 30 fps cutscenes (scene step not found yet).
+
 ## Build 77 presets
 Test > Rebuilt hair fill: On. Test > Rebuilt outline: Character only. General > Cutscenes: Screen. Performance: Steve's saved choices.
 
