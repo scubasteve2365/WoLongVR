@@ -447,6 +447,7 @@ void SetHudPitch(float radians) { g_hudPitch = radians; }
 static std::atomic<bool> g_cinema{false};
 void SetCinema(bool on) { if (on != g_cinema.load()) { g_cinema = on; Log("CUTSCENE screen %s", on ? "on: the scene on a screen in a black void" : "off"); } }
 static bool g_void = false;
+bool VoidNow() { return g_void; }
 static bool PanelsStill() { return g_cinema.load() || g_void; }  // void or cutscene screen: the panel does not tilt with the game camera
 // The game lays its UI out at 16:9 and stretches it over the eye target (compass 1.58 times taller than wide in the HUD
 // picture, RigB 2026-11-26), so the panel is shown at 16:9. Lyall's WoLongFix (its "Fix HUD") already lays the HUD out
@@ -915,7 +916,7 @@ static bool CopyEye(int e, XrCompositionLayerProjectionView& out) {
     } else g_ctx->CopyResource(s.images[idx].texture, g_shown->xrTex[e]);
     const Views& v = g_shown->views;
     static int cinPass = -1; if (g_cinema.load() && cinPass < 0) cinPass = (g_vs && g_ps && g_noCull && g_linear && g_cb) || CreatePanelPass() ? 1 : 0;
-    if (g_cinema.load() && cinPass == 1 && g_shown->eyeSrv && idx < 8) {
+    if (g_cinema.load() && !g_void && cinPass == 1 && g_shown->eyeSrv && idx < 8) {  // build 79: not under a video (void up)
         if (!g_projRtv[e][idx]) {
             D3D11_RENDER_TARGET_VIEW_DESC rv{}; rv.Format = (DXGI_FORMAT)g_eyeFormat; rv.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
             g_dev->CreateRenderTargetView(s.images[idx].texture, &rv, &g_projRtv[e][idx]);
@@ -932,7 +933,7 @@ static bool CopyEye(int e, XrCompositionLayerProjectionView& out) {
             float headPose[7] = {(v.pose[0][0] + v.pose[1][0]) * 0.5f, (v.pose[0][1] + v.pose[1][1]) * 0.5f, (v.pose[0][2] + v.pose[1][2]) * 0.5f,
                                  v.pose[0][3], v.pose[0][4], v.pose[0][5], v.pose[0][6]};
             float rect[7], size[2], corners[16];
-            HudRect(headPose, g_ringW / (float)g_ringH, rect, size);
+            HudRect(headPose, 16.f / 9.f, rect, size);  // build 79: widescreen, the 16:9 view stretched back
             Corners(rect, size, pose, fov, corners);
             DrawRect(g_shown->eyeSrv, corners);
             ID3D11RenderTargetView* none = nullptr; g_ctx->OMSetRenderTargets(1, &none, nullptr);

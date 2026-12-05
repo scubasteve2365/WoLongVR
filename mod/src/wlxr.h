@@ -61,6 +61,7 @@ float HudCoverage();  // 1: black eyes while the UI covers most of the picture
 float HudCoverageSoft();
 void SetVoidSoft(float v);
 void SetCinema(bool on);
+bool VoidNow();
 void Snapshot(const wchar_t* jpgPath);  // the next shown pair, side by side, half size, JPEG
 void DumpPair(const char* basePath);
 void DumpSeqCrop(const char* basePath, int n);  // lab (ghost 74g): next n shown pairs, character box at full size

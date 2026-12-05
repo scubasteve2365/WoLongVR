@@ -40,7 +40,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 78";
+static const char* kVersion = "build 79";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -276,8 +276,9 @@ static void HeadCamera(uint8_t* c, int e, const wxr::Views& vIn) {
         cv = vIn;
         float th = std::tan(*(float*)(c + 0x148) * 0.5f);
         if (!(th > 0.05f && th < 5.f)) th = std::tan(0.4363f);
-        float lw = std::tan(vIn.fov[0][1]) - std::tan(vIn.fov[0][0]), lh = std::tan(vIn.fov[0][2]) - std::tan(vIn.fov[0][3]);
-        float tw = th * (lh > 1e-3f ? lw / lh : 1.f);
+        // Build 79: 16:9 like the flat game (Steve: the square screen should be widescreen). The eye picture keeps its own
+        // size, so the 16:9 view is squeezed into it and the XR side stretches it back on a 16:9 screen.
+        float tw = th * (16.f / 9.f);
         for (int k = 0; k < 2; k++) {
             cv.local[k][0] = cv.local[k][1] = cv.local[k][2] = 0;
             cv.rot[k][0] = cv.rot[k][1] = cv.rot[k][2] = 0; cv.rot[k][3] = 1;
@@ -2045,7 +2046,10 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
             static int lastWritten = 0; static bool altSaved = false;
             const int cur = *(int*)(app + 0x484);
             if (cur > 0 && cur != lastWritten && cur != g_gameRateWant) { Log("RATE the game asks for %d ticks a second", cur); g_gameRateWant = cur; }
-            const bool cine = g_cineRate.load() && g_mode == 1 && g_gameRateWant > 0 && g_gameRateWant <= 40 && g_gameRateWant < want;
+            // Build 79: a pre-made video (drawn into the UI, so the void is up) keeps the headset rate: it plays by the clock,
+            // and at 30 ticks it showed fewer frames (Steve, build 77: the first Theater video not at full speed).
+            const bool video = wxr::VoidNow();
+            const bool cine = g_cineRate.load() && g_mode == 1 && g_gameRateWant > 0 && g_gameRateWant <= 40 && g_gameRateWant < want && !video;
             if (cine != g_cineNow.load()) {
                 g_cineNow = cine;
                 if (cine && g_altEye) { altSaved = true; g_altEye = 0; g_altHave[0] = g_altHave[1] = false; }
