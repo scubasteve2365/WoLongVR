@@ -2,6 +2,8 @@
 
 Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
+**Now (2026-12-05, morning):** build 78 on RigA (xinput1_4.dll sha256 0eb8434930f3cbaf..., commit 52d5e40). Build 77 froze on RigA at the first VR frame (Rebuilt Stereo from the ini); not reproduced on RigB with Steve's ini. Build 78 = 77 + ghost 99098fc + a freeze watchdog ("WATCHDOG ... step N" in the log). If it freezes again: riga_logs, read the WATCHDOG line. Presets as build 77.
+
 **Now (2026-12-05, early):** build 77 on RigA (xinput1_4.dll sha256 aac77cc32d10cb5d..., commit f003e7d): build 76 plus the ghosting thread's Test > Rebuilt hair fill (ini RbClose, default On, commit 2c67fc4). Smoke clean at 72 Hz (`evidence/WoLongVR/2026-12-04/b77/smoke.log`): native 3 to 8 ms per draw, Rebuilt 8.3 to 10 ms.
 
 ## Build 77 presets
