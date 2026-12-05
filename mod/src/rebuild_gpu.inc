@@ -43,7 +43,7 @@ static const char kRbHlsl[] =
 "    uint2 ds; uint2 os;\n"
 "    row_major float4x4 heldInv; row_major float4x4 heldVP; uint own; float nearer; uint filt; uint edge;\n"
 "    row_major float4x4 srcPrev; row_major float4x4 heldPrev; float moveThr; float lumThr; float2 srcJit;\n"
-"    float2 heldJit; float jitSign; float viz;\n"
+"    float2 heldJit; float jitSign; float viz; uint closeR0; uint closeMin0; float closeTol0; float closeFar0; uint gapR;\n"
 "};\n"
 "Texture2D<float4> srcColor : register(t0);\n"
 "Texture2D<float> srcDepth : register(t1);\n"
@@ -309,7 +309,9 @@ float Try2(bool fromOwn, float2 n, float d, bool sky, out float2 s) {
     [loop] for (int i = 0; i < 8; i++) {
         int2 dir = int2(i == 0 || i == 1 || i == 7 ? 1 : i == 3 || i == 4 || i == 5 ? -1 : 0, i == 1 || i == 2 || i == 3 ? 1 : i == 5 || i == 6 || i == 7 ? -1 : 0);
         hr[i] = 0; hk[i] = 0; hs[i] = 0; ho[i] = false;
-        [loop] for (int r = 1; r <= 24; r++) {
+        // ghost 74g8: reach from the eye geometry (gapR, CPU: the stereo band of a near thing), not a fixed 24 texels;
+        // step 1 up to 8 texels, then 2 up to 32, then 4, so a wide band (large World scale) costs few more steps
+        [loop] for (int r = 1; r <= (int)gapR; r += (r < 8 ? 1 : r < 32 ? 2 : 4)) {
             int2 t2 = m + dir * r;
             if (t2.x < 0 || t2.y < 0 || t2.x >= (int)ds.x || t2.y >= (int)ds.y) break;
             float2 nt = (float2(t2) + 0.5) / float2(ds) * 2 - 1; nt.y = -nt.y;
@@ -449,11 +451,40 @@ static std::atomic<int> g_rbCloseR{0}, g_rbCloseMin{3}, g_rbCloseRB{-1}, g_rbClo
 static ID3D12PipelineState* g_rbPsoClose = nullptr; static ID3D12DescriptorHeap* g_rbHeapC = nullptr;
 static ID3D12Resource *g_rbCD[2] = {}, *g_rbCM[2] = {};
 static std::atomic<uint64_t> c_rbClose{0};
-struct RbConst { float srcInv[16], dstVP[16], dstInv[16], srcVP[16]; uint32_t ds[2], os[2]; float heldInv[16], heldVP[16]; uint32_t own; float nearer; uint32_t pad[2]; float srcPrev[16], heldPrev[16]; float moveThr; float lumThr; float srcJit[2]; float heldJit[2]; float jitSign; float viz; uint32_t closeR, closeMin; float closeTol, closeFar; };
+struct RbConst { float srcInv[16], dstVP[16], dstInv[16], srcVP[16]; uint32_t ds[2], os[2]; float heldInv[16], heldVP[16]; uint32_t own; float nearer; uint32_t pad[2]; float srcPrev[16], heldPrev[16]; float moveThr; float lumThr; float srcJit[2]; float heldJit[2]; float jitSign; float viz; uint32_t closeR, closeMin; float closeTol, closeFar; uint32_t gapR; };
 static std::atomic<float> g_rbLumThr{0.35f};  // relative brightness change that counts as a moved shadow (lab `rblum`)
 static std::atomic<float> g_rbMoveThr{0.0015f};  // uv a draw: moving by itself above this (lab `rbmove`)
 static std::atomic<float> g_rbNearer{1.07f};  // drawn eye where it sees something this much nearer (reversed Z ratio); lab `rbnear`
 static ID3D12Device* g_rbDev = nullptr;
+// ghost 74g8: how far Resolve2 walks for a spot neither picture saw. The widest such band is the stereo parallax of a near
+// thing against the far background: focal length (depth texels) x distance between the two eyes' cameras / near depth.
+// Cameras from the matrices (row vectors, reversed Z: the camera centre is row 2 of the inverse); focal from |column 0| /
+// |column 3|. Near depth g_rbGapNear in game units (cm), the same at every World scale, so the reach follows the World scale.
+static std::atomic<float> g_rbGapNear{100.f};  // lab `rbgap near max`
+static std::atomic<int> g_rbGapMax{192}, g_rbGapFixed{0}, c_rbGapLast{0};  // lab `rbgapfix N`: a fixed reach (24 = build 75), 0 = geometry
+static bool RbInv(const float* m, float* o);
+static bool RbCamPos(const float* vp, float* c) {
+    float inv[16]; if (!RbInv(vp, inv) || fabsf(inv[11]) < 1e-12f) return false;
+    c[0] = inv[8] / inv[11]; c[1] = inv[9] / inv[11]; c[2] = inv[10] / inv[11]; return true;
+}
+static uint32_t RbGapReach(const float* srcVP, const float* dstVP, uint32_t dsW) {
+    if (int f = g_rbGapFixed.load()) return (uint32_t)f;
+    float a[3], b[3]; int r = 24;
+    if (RbCamPos(srcVP, a) && RbCamPos(dstVP, b)) {
+        float base = sqrtf((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+        float c0 = sqrtf(dstVP[0] * dstVP[0] + dstVP[4] * dstVP[4] + dstVP[8] * dstVP[8]), c3 = sqrtf(dstVP[3] * dstVP[3] + dstVP[7] * dstVP[7] + dstVP[11] * dstVP[11]);
+        float fpx = c3 > 0 ? c0 / c3 * dsW * 0.5f : 0;
+        r = (int)(fpx * base / std::max(g_rbGapNear.load(), 1.f) * 1.25f) + 4;
+        r = std::max(8, std::min(r, g_rbGapMax.load()));
+        static ULONGLONG told = 0; int last = c_rbGapLast.load();
+        if (abs(r - last) * 10 > last || GetTickCount64() - told > 30000) {
+            told = GetTickCount64(); c_rbGapLast = r;
+            Log("RBGAP reach %d texels (eyes %.2f units apart, focal %.0f texels, near %.0f)", r, base, fpx, g_rbGapNear.load());
+        }
+    }
+    return (uint32_t)r;
+}
+
 static ID3D12RootSignature* g_rbRoot = nullptr;
 static ID3D12PipelineState *g_rbPsoMvTile = nullptr, *g_rbPsoMvFix = nullptr, *g_rbPsoClear = nullptr, *g_rbPsoSplat = nullptr, *g_rbPsoResolve = nullptr, *g_rbPsoSplatOwn = nullptr;
 static ID3D12PipelineState* g_rbPsoResolve2 = nullptr;  // build 75: outline bit 16
@@ -650,6 +681,7 @@ static bool RbRunAs(ID3D12CommandQueue* q, int src, int dst, int mode, bool seco
     }
     k.closeR = (uint32_t)(second && g_rbCloseRB >= 0 ? g_rbCloseRB.load() : g_rbCloseR.load()); k.closeMin = (uint32_t)(second && g_rbCloseRB >= 0 ? g_rbCloseMinB.load() : g_rbCloseMin.load());
     k.closeTol = g_rbCloseTol; k.closeFar = second && g_rbNearB > 0 ? g_rbNearB : g_rbNearer.load();
+    k.gapR = RbGapReach(mVP[src], mVP[dst], g_rbW);
     bool closeOn = k.closeR > 0 && g_rbPsoClose && g_rbHeapC;
     if (closeOn && (!g_rbCD[0] || g_rbCD[0]->GetDesc().Width != g_rbW || g_rbCD[0]->GetDesc().Height != g_rbH)) {
         for (int e = 0; e < 2; e++) {

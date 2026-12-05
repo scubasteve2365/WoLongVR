@@ -10,6 +10,9 @@ cd /c/VRLab; L="py -3.12 tools/lab.py WoLongVR"; . games/WoLongVR_ghost/tools/gh
 rm -f $GH_PIDF
 bash games/WoLongVR_ghost/tools/gh_lock.sh take || exit 1
 G=/d/SteamLibrary/steamapps/common/WoLongFallenDynasty
+# 2026-12-05: every run starts from Steve's newest RigA ini (riga_logs), a test's own settings in GH_INI_SET ("Dlss=4 WorldScale=1"),
+# and every difference from Steve's is printed (start.txt). GH_KEEP_INI=1 for a script that wrote the ini itself.
+[ "$GH_KEEP_INI" = 1 ] || py -3.12 /c/VRLab/games/WoLongVR_ghost/tools/gh_ini_steve.py $GH_INI_SET || { bash games/WoLongVR_ghost/tools/gh_lock.sh drop; exit 1; }
 : > $G/vrlab_command.txt   # no game runs and the lock is ours: drop anything queued for an earlier game
 py -3.12 games/WoLongVR/tools/nullhz.py 72 >/dev/null
 # 2026-12-05: the other session added save slot SAVEDATA01 (Continue loads it), so the whole save folder is set aside and

@@ -2599,6 +2599,8 @@ static void Command(const std::string& line) {
     else if (c == "altwhite") { g_altWhiteMode = (int)a; Log("ALTUI white on mode %d", g_altWhiteMode); }
     else if (c == "hudpanel" && g_cbTableOk) g_hudPanel = (int)a;
     else if (c == "uipair" && g_resIdRender && n >= 3) { *(int*)(g_resIdRender - 8) = (int)a; *(int*)(g_resIdRender - 4) = (int)b; }
+    else if (c == "rbgap") { float nr = 100; int mx = 192; sscanf_s(line.c_str(), "%*s %f %d", &nr, &mx); g_rbGapNear = nr; g_rbGapMax = mx; c_rbGapLast = 0; Log("LAB rbgap near %.0f max %d", nr, mx); }
+    else if (c == "rbgapfix") { g_rbGapFixed = (int)a; c_rbGapLast = 0; Log("LAB rbgapfix %d", (int)a); }
     else if (c == "ws") { float f = 1; sscanf_s(line.c_str(), "%*s %f", &f); if (f >= 0.25f && f <= 4.f) g_set.worldScale = f; Log("CMD world scale %.2f (not saved)", g_set.worldScale); }  // ghost 74g7 lab
     else if (c == "eyesnc") { char b[300]; int nn = 8; sscanf_s(line.c_str(), "%*s %d %299s", &nn, b, (unsigned)sizeof b); wxr::DumpSeqCrop(b, nn); }
     else if (c == "eyesn") { char b[300]; int nn = 8; sscanf_s(line.c_str(), "%*s %d %299s", &nn, b, (unsigned)sizeof b); wxr::DumpSeq(b, nn); }
