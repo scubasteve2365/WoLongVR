@@ -16,6 +16,7 @@ static ID3D11ShaderResourceView* g_cinSrv[3] = {};      // sRGB views
 static ID3D11RenderTargetView* g_cinRtv = nullptr;       // in-between, sRGB
 static ID3D11Texture2D* g_cinLum[2] = {}; static ID3D11ShaderResourceView* g_cinLumSrv[2] = {}; static ID3D11UnorderedAccessView* g_cinLumUav[2] = {};
 static ID3D11Texture2D* g_cinFlow = nullptr; static ID3D11ShaderResourceView* g_cinFlowSrv = nullptr; static ID3D11UnorderedAccessView* g_cinFlowUav = nullptr;
+static ID3D11Texture2D* g_cinFlowM = nullptr; static ID3D11ShaderResourceView* g_cinFlowMSrv = nullptr; static ID3D11UnorderedAccessView* g_cinFlowMUav = nullptr; static ID3D11ComputeShader* g_csMed = nullptr;
 static ID3D11ComputeShader *g_csLum = nullptr, *g_csFlow = nullptr; static ID3D11PixelShader* g_psInterp = nullptr; static ID3D11Buffer* g_cinCb = nullptr;
 static int g_cinW = 0, g_cinH = 0, g_cinLw = 0, g_cinLh = 0, g_cinFw = 0, g_cinFh = 0, g_cinCur = 0;  // g_cinCur: which of 0/1 is the newest
 static int g_cinHave = 0; static double g_cinArrive = 0, g_cinPeriod = 33.3; static const Slot* g_cinSlot = nullptr; static uint64_t g_cinSeq = 0;
@@ -56,7 +57,7 @@ float Sad(int2 c, int2 d) {
         int2 d = cd + int2(x2, y2); float s = Sad(c, d) + lam * (abs(d.x) + abs(d.y));
         if (s < best) { best = s; bd = d; }
     }
-    if (s0 <= best * 1.03 + 0.02) { bd = int2(0, 0); best = s0; }
+    if (s0 <= best * 1.10 + 0.3) { bd = int2(0, 0); best = s0; }
     float2 sub = 0;
     if (any(bd != 0)) {  // parabola through the three costs on each axis
         float xm = Sad(c, bd - int2(1, 0)), xp = Sad(c, bd + int2(1, 0)), ym = Sad(c, bd - int2(0, 1)), yp = Sad(c, bd + int2(0, 1));
@@ -64,6 +65,16 @@ float Sad(int2 c, int2 d) {
         sub.x = dx > 1e-4 ? clamp(0.5 * (xm - xp) / dx, -0.5, 0.5) : 0; sub.y = dy > 1e-4 ? clamp(0.5 * (ym - yp) / dy, -0.5, 0.5) : 0;
     }
     flowOut[id] = (float2(bd) + sub) / float2(lsz);  // in uv: newest -> previous
+}
+// 3x3 vector median: one wrong block (flat rock, sparks) takes its neighbours' motion.
+Texture2D<float2> flowIn : register(t0);
+[numthreads(8, 8, 1)] void med(uint2 id : SV_DispatchThreadID) {
+    if (any(id >= fsz)) return;
+    float2 v[9]; int k = 0;
+    [unroll] for (int y = -1; y <= 1; y++) [unroll] for (int x = -1; x <= 1; x++) v[k++] = flowIn.Load(int3(clamp(int2(id) + int2(x, y), int2(0, 0), int2(fsz) - 1), 0));
+    float bs = 1e9; float2 bv = v[4];
+    [unroll] for (int i = 0; i < 9; i++) { float s = 0; [unroll] for (int j = 0; j < 9; j++) s += length(v[i] - v[j]); if (s < bs) { bs = s; bv = v[i]; } }
+    flowOut[id] = bv;
 }
 Texture2D prevT : register(t0);
 Texture2D curT : register(t1);
@@ -102,6 +113,8 @@ static bool CinCreate(int w, int h) {
         g_dev->CreateComputeShader(b2->GetBufferPointer(), b2->GetBufferSize(), nullptr, &g_csFlow);
         g_dev->CreatePixelShader(b3->GetBufferPointer(), b3->GetBufferSize(), nullptr, &g_psInterp);
         b1->Release(); b2->Release(); b3->Release();
+        { ID3DBlob* b4 = nullptr; if (SUCCEEDED(compile(kCinShader, n, "cin", nullptr, nullptr, "med", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b4, &err))) { g_dev->CreateComputeShader(b4->GetBufferPointer(), b4->GetBufferSize(), nullptr, &g_csMed); b4->Release(); }
+          else Log("CUTSCENE smoothing median shader error %s", err ? (const char*)err->GetBufferPointer() : "?"); }
         D3D11_BUFFER_DESC cb{}; cb.ByteWidth = 32; cb.Usage = D3D11_USAGE_DEFAULT; cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         g_dev->CreateBuffer(&cb, nullptr, &g_cinCb);
     }
@@ -129,6 +142,8 @@ static bool CinCreate(int w, int h) {
         d.Format = DXGI_FORMAT_R16G16_FLOAT; d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
         if (FAILED(g_dev->CreateTexture2D(&d, nullptr, &g_cinFlow))) { failed = true; return false; }
         g_dev->CreateShaderResourceView(g_cinFlow, nullptr, &g_cinFlowSrv); g_dev->CreateUnorderedAccessView(g_cinFlow, nullptr, &g_cinFlowUav);
+        if (g_cinFlowM) { g_cinFlowM->Release(); g_cinFlowMSrv->Release(); g_cinFlowMUav->Release(); g_cinFlowM = nullptr; }
+        if (SUCCEEDED(g_dev->CreateTexture2D(&d, nullptr, &g_cinFlowM))) { g_dev->CreateShaderResourceView(g_cinFlowM, nullptr, &g_cinFlowMSrv); g_dev->CreateUnorderedAccessView(g_cinFlowM, nullptr, &g_cinFlowMUav); }
     }
     g_cinW = w; g_cinH = h; g_cinHave = 0;
     Log("CUTSCENE smoothing ready: %dx%d, motion grid %dx%d", w, h, g_cinFw, g_cinFh);
@@ -184,6 +199,11 @@ static ID3D11ShaderResourceView* CinFrame(const Slot* shown) {
             g_ctx->CSSetShader(g_csFlow, nullptr, 0); g_ctx->CSSetShaderResources(0, 2, two); g_ctx->CSSetUnorderedAccessViews(0, 1, &g_cinFlowUav, nullptr);
             g_ctx->Dispatch((g_cinFw + 7) / 8, (g_cinFh + 7) / 8, 1);
             g_ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr); g_ctx->CSSetShaderResources(0, 3, ns);
+            if (g_csMed && g_cinFlowMUav) {
+                g_ctx->CSSetShader(g_csMed, nullptr, 0); g_ctx->CSSetShaderResources(0, 1, &g_cinFlowSrv); g_ctx->CSSetUnorderedAccessViews(0, 1, &g_cinFlowMUav, nullptr);
+                g_ctx->Dispatch((g_cinFw + 7) / 8, (g_cinFh + 7) / 8, 1);
+                g_ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr); g_ctx->CSSetShaderResources(0, 3, ns);
+            }
         }
         g_ctx->CSSetShader(nullptr, nullptr, 0);
     }
@@ -198,7 +218,7 @@ static ID3D11ShaderResourceView* CinFrame(const Slot* shown) {
     g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP); g_ctx->IASetInputLayout(nullptr);
     g_ctx->VSSetShader(g_vs, nullptr, 0); g_ctx->VSSetConstantBuffers(0, 1, &g_cb);
     g_ctx->PSSetShader(g_psInterp, nullptr, 0); g_ctx->PSSetConstantBuffers(0, 1, &g_cinCb); g_ctx->PSSetSamplers(0, 1, &g_linear);
-    ID3D11ShaderResourceView* three[3] = {g_cinSrv[g_cinCur ^ 1], g_cinSrv[g_cinCur], g_cinFlowSrv};
+    ID3D11ShaderResourceView* three[3] = {g_cinSrv[g_cinCur ^ 1], g_cinSrv[g_cinCur], g_cinFlowMSrv ? g_cinFlowMSrv : g_cinFlowSrv};
     g_ctx->PSSetShaderResources(0, 3, three);
     g_ctx->Draw(4, 0);
     g_ctx->PSSetShaderResources(0, 3, ns);

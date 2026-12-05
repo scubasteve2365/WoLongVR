@@ -1104,7 +1104,8 @@ static void XrThread() {
         // only started when a new pair is ready (up to 100 ms), so a slower game shows as missed frames in SteamVR and
         // fpsVR and the runtime's own reprojection or motion smoothing fills in, like any other game. The game itself
         // never waits for this thread. Ini TrueRate.
-        if (g_trueRate && g_ringReady && g_shown) {
+        // Build 83: not while the cutscene screen is smoothed: the in-between pictures need every headset frame.
+        if (g_trueRate && g_ringReady && g_shown && !(g_cinema.load() && !g_void && g_cinSmooth.load() > 0)) {
             double tw = Ms();
             while (!HasNewPair() && Ms() - tw < 100.0) Sleep(1);
         }

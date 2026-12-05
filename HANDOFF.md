@@ -6,6 +6,12 @@ Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
 **Now (2026-12-05, early):** build 77 on RigA (xinput1_4.dll sha256 aac77cc32d10cb5d..., commit f003e7d): build 76 plus the ghosting thread's Test > Rebuilt hair fill (ini RbClose, default On, commit 2c67fc4). Smoke clean at 72 Hz (`evidence/WoLongVR/2026-12-04/b77/smoke.log`): native 3 to 8 ms per draw, Rebuilt 8.3 to 10 ms.
 
+## Build 83 (2026-12-05, on RigA, sha256 f32d5d944856d164...)
+- Cutscene smoothing (Experimental > Cutscene smoothing, default Motion, saved CutsceneSmoothing): on the cutscene screen the XR side keeps the last two game frames, block-matches quarter-size brightness (16 px blocks, +-48 px, 3x3 vector median), and draws an in-between picture every headset frame, one game frame late. Where the two frames disagree the nearer one in time is used. The XR loop no longer waits for a new pair while the smoothed screen is up (TrueRate kept everywhere else). RigB: 150 game frames and about 500 in-between pictures per 5 s (null driver runs about 100 Hz there). Dumps  (prev, mid, newest).
+- Menu: Test tab retired. Experimental: Cutscenes (Screen default), Cutscene smoothing (Motion), Rebuilt edge margin. Fixed in code: Rebuilt motion Matched, outline Fill gaps, hair fill On. Ghost capture via lab  only. Navigation sound default 20 % (new installs).
+- Lab: , , .
+- Preset: Steve's ini as it is (Native or Rebuilt as he likes, RbEdgeMargin 0, Cutscenes Screen).
+
 ## Build 82 (2026-12-05, on RigA)
 - Steve, build 81: after Theater the world stayed on the cutscene screen at 30 fps; then a boot hang (black, not responding).
 - Cause found on RigB: the game writes 30 to its rate once when a scene starts and never writes it back when Theater ends. Fix: a cutscene is armed only by a fresh write from the game, ends at the next void (menu, loading card, title, pause), and 30 asked during a video (void stays more than 3 s) is not a cutscene. RigB `evidence/WoLongVR/2026-12-05/b82b/b82b.log`: Theater entry 5 at 30 on the screen, scene end -> "RATE cutscene over", title, Continue, world at 72 in 3D (`s5.jpg`).
