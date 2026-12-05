@@ -3,6 +3,7 @@
 // game tick; the XR thread draws the snapshot (menudraw.cpp). Opens with both sticks held 0.5 s on an Xbox pad, or the
 // menu key (Insert by default, MenuKey in the ini). While it is open the game gets no pad or keyboard input, and after
 // closing nothing reaches the game until every key and button is released.
+static void DevSetRbClose(int on);  // ghost 74g6 (main.cpp)
 
 // ---------------------------------------------------------------- settings (WoLongVR.ini [Settings], saved on change)
 struct Settings {
@@ -19,6 +20,7 @@ struct Settings {
     int shadowDist = 0;
     int rbEdgeMargin = 1;             // Rebuilt Stereo edge margin: 0 Off, 1 Small 2 %, 2 Medium 4 % (next launch)               // 0 game's setting, 1 Low, 2 Normal, 3 High (graphics_option.json, next launch)
     int cutScreen = 0;                // build 76: in-engine cutscenes, 0 Screen (in a black void), 1 3D (live)
+    int rbClose = 1;                  // ghost 74g6: Rebuilt hair fill, 1 On (closed depth radius 2, min 8), 0 Off (live, saved RbClose)
     int restFilter = 0;               // build 74: rest screen filter, 0 Fast (left out), 1 Game's (live)
     int dlss = 2;                     // 0 the game's own, 1 Quality, 2 Balanced, 3 Performance, 4 Ultra Performance (next launch)
 };
@@ -47,13 +49,14 @@ static void LoadSettings() {
     g_set.shadowDist = (int)IniF(L"ShadowDistance", 0.0f); if (g_set.shadowDist < 0 || g_set.shadowDist > 3) g_set.shadowDist = 0;
     g_set.restFilter = (int)IniF(L"RestFilter", 0.0f) ? 1 : 0;
     g_set.cutScreen = (int)IniF(L"CutsceneView", 0.0f) ? 1 : 0;
+    g_set.rbClose = (int)IniF(L"RbClose", 1.0f) ? 1 : 0; DevSetRbClose(g_set.rbClose);
     g_set.dlss = (int)IniF(L"Dlss", 2.0f); if (g_set.dlss < 0 || g_set.dlss > 5) g_set.dlss = 2;
     Log("SETTINGS resolution %.2f hud %s size %.2f across %.2f height %.2f distance %.2f menu size %.2f across %.2f height %.2f distance %.2f menu key %d",
         g_set.resolution, g_set.hudMode ? "Follows head" : "Fixed", g_set.hudSize, g_set.hudAcross, g_set.hudHeight, g_set.hudDistance,
         g_set.menuSize, g_set.menuAcross, g_set.menuHeight, g_set.menuDistance, g_set.menuKey);
 }
 static void SaveSettings() {
-    SaveF(L"Resolution", g_set.resolution); SaveF(L"HudMode", (float)g_set.hudMode); SaveF(L"Dlss", (float)g_set.dlss); SaveF(L"ShadowDistance", (float)g_set.shadowDist); SaveF(L"NavVolume", (float)g_set.navVolume); SaveF(L"HudAim", (float)g_set.hudAim); SaveF(L"RestFilter", (float)g_set.restFilter); SaveF(L"CutsceneView", (float)g_set.cutScreen);
+    SaveF(L"Resolution", g_set.resolution); SaveF(L"HudMode", (float)g_set.hudMode); SaveF(L"Dlss", (float)g_set.dlss); SaveF(L"ShadowDistance", (float)g_set.shadowDist); SaveF(L"NavVolume", (float)g_set.navVolume); SaveF(L"HudAim", (float)g_set.hudAim); SaveF(L"RestFilter", (float)g_set.restFilter); SaveF(L"CutsceneView", (float)g_set.cutScreen); SaveF(L"RbClose", (float)g_set.rbClose);
     SaveF(L"Picture", (float)g_set.picture); SaveF(L"WorldScale", g_set.worldScale); SaveF(L"DecoupledPitch", (float)g_set.decoupled);
     SaveF(L"HudSize", g_set.hudSize); SaveF(L"HudAcross", g_set.hudAcross); SaveF(L"HudHeight", g_set.hudHeight); SaveF(L"HudDistance", g_set.hudDistance);
     SaveF(L"MenuSize", g_set.menuSize); SaveF(L"MenuAcross", g_set.menuAcross); SaveF(L"MenuHeight", g_set.menuHeight); SaveF(L"MenuDistance", g_set.menuDistance);
@@ -100,7 +103,7 @@ static bool DevShadowFlat(); static void DevSetShadowFlat(bool on);
 static bool DevCastAll(); static void DevSetCastAll(bool on);
 static bool DevCacheFix(); static void DevSetCacheFix(bool on);
 static bool DevRebuilt(); static void DevSetRebuilt(bool on);
-static int DevRbMotion(); static void DevSetRbMotion(int v); static int DevRbEdge(); static void DevSetRbEdge(int v);
+static int DevRbMotion(); static void DevSetRbMotion(int v); static int DevRbEdge(); static void DevSetRbEdge(int v); static void DevSetRbClose(int on);
 static bool DevShadowNear(); static void DevSetShadowNear(bool on);
 
 namespace menu {
@@ -145,6 +148,7 @@ static void Build() {
             {"HUD distance", Value, "How far the HUD panel stands in front of you, in metres."}}},
         {"Test", {
             {"Rebuilt motion", Value, "Rebuilt Stereo only. Matched (default): the rebuilt eye follows your head with the right motion; DLSS keeps the game's own. Game's: the old way (ghosts when the head turns). Matched + DLSS: also changes DLSS (blurry). Fix, Camera only, Doubled: older tests. Takes effect at once. Not saved."},
+            {"Rebuilt hair fill", Value, "Rebuilt Stereo only. On (default): fills the small gaps in hair and fur for the rebuilt eye, so hair breaks up less in fast camera turns. Off: the old way. Takes effect at once. Saved."},
             {"Rebuilt outline", Value, "Rebuilt Stereo only. Character only (default): around your character, the rebuilt eye takes the other eye where its own last picture is empty. Full: also at branches and other near edges (less ghosting in turns, more shimmer in branches). Off: neither. Takes effect at once. Not saved."}}},
         {"Mod Menu", {
             {"Menu size", Value, "Size of this menu. It has its own place, separate from the HUD."},
@@ -182,6 +186,7 @@ static void ValueText(const std::string& l, char* out, size_t n) {
     else if (l == "Load VR baseline settings" || l == "Load best VR performance") {
         const int now = GetPrivateProfileIntW(L"Settings", L"LoadPreset", 0, (g_dir + L"\\WoLongVR.ini").c_str());
         sprintf_s(out, n, "%s", now == (l == "Load VR baseline settings" ? 1 : 2) ? "Next launch" : ""); }
+    else if (l == "Rebuilt hair fill") sprintf_s(out, n, "%s", g_set.rbClose ? "On" : "Off");
     else if (l == "Rebuilt outline") sprintf_s(out, n, "%s", DevRbEdge() == 6 ? "Full" : DevRbEdge() == 2 ? "Character only" : "Off");
     else if (l == "Rebuilt motion") { static const char* k[6] = {"Game's", "Fix", "Camera only", "Doubled", "Matched + DLSS", "Matched"}; int m = DevRbMotion(); sprintf_s(out, n, "%s", k[m >= 0 && m < 6 ? m : 0]); }
     else if (l == "Shadow cache fix") sprintf_s(out, n, "%s", DevCacheFix() ? "On" : "Off");
@@ -217,6 +222,7 @@ static void Change(const std::string& l, int dir) {
     else if (l == "Shadow distance") g_set.shadowDist = (g_set.shadowDist + dir + 4) % 4;
     else if (l == "Stereo") { DevSetRebuilt(!DevRebuilt()); return; }
     else if (l == "Rebuilt edge margin") { g_set.rbEdgeMargin = (g_set.rbEdgeMargin + dir + 3) % 3; wchar_t b[8]; swprintf_s(b, L"%d", g_set.rbEdgeMargin); WritePrivateProfileStringW(L"Settings", L"RbEdgeMargin", b, (g_dir + L"\\WoLongVR.ini").c_str()); Log("MENU Rebuilt edge margin -> %d", g_set.rbEdgeMargin); return; }
+    else if (l == "Rebuilt hair fill") { g_set.rbClose = g_set.rbClose ? 0 : 1; DevSetRbClose(g_set.rbClose); Log("MENU Rebuilt hair fill %s", g_set.rbClose ? "On" : "Off"); }
     else if (l == "Rebuilt outline") { { int e = DevRbEdge(), i = e == 6 ? 2 : e == 2 ? 1 : 0; static const int v[3] = {0, 2, 6}; DevSetRbEdge(v[(i + dir + 3) % 3]); } Log("MENU Rebuilt outline -> %d", DevRbEdge()); return; }
     else if (l == "Rebuilt motion") { DevSetRbMotion((DevRbMotion() + dir + 6) % 6); Log("MENU Rebuilt motion -> %d", DevRbMotion()); return; }
     else if (l == "Shadow cache fix") { DevSetCacheFix(!DevCacheFix()); Log("MENU Shadow cache fix -> %s", DevCacheFix() ? "On" : "Off"); return; }

@@ -558,9 +558,39 @@ static bool RbInitGpu(ID3D12Device* dev) {
     return true;
 }
 // Takes a free slot of the command ring, or -1.
+// ghost 74g6: GPU time of each rebuild command list (timestamps at its start and end), summed per kind: 0 without the
+// close pass, 1 with it, 2 paired second picture. Read back when the slot comes round again. Log RBTIME.
+static ID3D12QueryHeap* g_rbQh = nullptr; static ID3D12Resource* g_rbQRead = nullptr; static uint64_t* g_rbQMem = nullptr;
+static int g_rbQKind[kRbRing]; static double g_rbQSum[3] = {}; static uint32_t g_rbQN[3] = {}; static double g_rbQFreq = 0;
+static void RbTimeRead(int a) {
+    if (!g_rbQMem || g_rbQKind[a] < 0 || g_rbQFreq <= 0) return;
+    uint64_t t0 = g_rbQMem[2 * a], t1 = g_rbQMem[2 * a + 1];
+    if (t1 > t0) { g_rbQSum[g_rbQKind[a]] += (t1 - t0) * 1000.0 / g_rbQFreq; g_rbQN[g_rbQKind[a]]++; }
+    g_rbQKind[a] = -1;
+}
+static void RbTimeBegin(ID3D12GraphicsCommandList* l, int a) {
+    if (!g_rbQh) {
+        D3D12_QUERY_HEAP_DESC qd{}; qd.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP; qd.Count = 2 * kRbRing;
+        D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_READBACK;
+        D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = 16 * kRbRing; bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        for (int& k : g_rbQKind) k = -1;
+        if (FAILED(g_rbDev->CreateQueryHeap(&qd, __uuidof(ID3D12QueryHeap), (void**)&g_rbQh)) ||
+            FAILED(g_rbDev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, __uuidof(ID3D12Resource), (void**)&g_rbQRead))) { g_rbQh = nullptr; return; }
+        g_rbQRead->Map(0, nullptr, (void**)&g_rbQMem);
+    }
+    l->EndQuery(g_rbQh, D3D12_QUERY_TYPE_TIMESTAMP, 2 * a);
+}
+static void RbTimeEnd(ID3D12CommandQueue* q, ID3D12GraphicsCommandList* l, int a, int kind) {
+    if (!g_rbQh) return;
+    l->EndQuery(g_rbQh, D3D12_QUERY_TYPE_TIMESTAMP, 2 * a + 1);
+    l->ResolveQueryData(g_rbQh, D3D12_QUERY_TYPE_TIMESTAMP, 2 * a, 2, g_rbQRead, 16 * a);
+    if (g_rbQFreq <= 0) { UINT64 f = 0; if (SUCCEEDED(q->GetTimestampFrequency(&f))) g_rbQFreq = (double)f; }
+    g_rbQKind[a] = kind;
+}
 static int RbSlot() {
     int a = g_rbAt;
     if (g_rbFence->GetCompletedValue() < g_rbAllocDone[a]) { c_rbBusy++; return -1; }
+    RbTimeRead(a);
     g_rbAt = (a + 1) % kRbRing;
     g_rbAlloc[a]->Reset(); g_rbList->Reset(g_rbAlloc[a], nullptr);
     return a;
@@ -644,6 +674,7 @@ static bool RbRunAs(ID3D12CommandQueue* q, int src, int dst, int mode, bool seco
     uv.Format = cd.Format; g_rbDev->CreateUnorderedAccessView(out, nullptr, &uv, h); h.ptr += g_rbInc;
     uv.Format = DXGI_FORMAT_R32_UINT; g_rbDev->CreateUnorderedAccessView(g_rbOwnMap, nullptr, &uv, h);
     auto* l = g_rbList;
+    RbTimeBegin(l, a);
     RbBarrier(l, g_saveTex[src], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     if (own) RbBarrier(l, g_saveTex[dst], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     RbBarrier(l, out, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -684,6 +715,7 @@ static bool RbRunAs(ID3D12CommandQueue* q, int src, int dst, int mode, bool seco
     RbBarrier(l, out, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
     RbBarrier(l, g_saveTex[src], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
     if (own) RbBarrier(l, g_saveTex[dst], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+    RbTimeEnd(q, l, a, second ? 2 : closeOn ? 1 : 0);
     RbSubmit(q, a);
     if (own) c_rbOwn++;
     c_rbRebuilds++;

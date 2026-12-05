@@ -176,6 +176,11 @@ static void HistLog() {
     RbDumpWrite();
     RbScoreWrite();
     if (g_rbMode >= 2) Log("REBUILD rebuilt %llu (own held image first %llu), ring busy %llu, DLSS vectors fixed %llu (draw matrices from the ring %llu, live %llu)", (unsigned long long)c_rbRebuilds.exchange(0), (unsigned long long)c_rbOwn.exchange(0), (unsigned long long)c_rbBusy.exchange(0), (unsigned long long)c_rbMvFix.exchange(0), (unsigned long long)c_rbVPRing.exchange(0), (unsigned long long)c_rbVPLive.exchange(0));
+    if (g_rbMode >= 2) {  // ghost 74g6
+        Log("RBTIME GPU per rebuild: without hair fill %u x %.3f ms, with it %u x %.3f ms, paired second %u x %.3f ms", g_rbQN[0], g_rbQN[0] ? g_rbQSum[0] / g_rbQN[0] : 0.0,
+            g_rbQN[1], g_rbQN[1] ? g_rbQSum[1] / g_rbQN[1] : 0.0, g_rbQN[2], g_rbQN[2] ? g_rbQSum[2] / g_rbQN[2] : 0.0);
+        for (int k = 0; k < 3; k++) { g_rbQSum[k] = 0; g_rbQN[k] = 0; }
+    }
     if (g_rbMode >= 2 && (g_rbCloseR || g_rbCloseRB >= 0)) Log("RBCLOSE closed rebuilds %llu (r %d min %d, B r %d min %d)", (unsigned long long)c_rbClose.exchange(0), g_rbCloseR.load(), g_rbCloseMin.load(), g_rbCloseRB.load(), g_rbCloseMinB.load());
     if (g_rbMode >= 2) Log("RBRING %s: rebuilds with their draw's matrices %llu, of them different from the live ones %llu, draw not in the ring %llu", g_rbRingOn ? "on" : "off (lab)", (unsigned long long)c_rbRingUse.exchange(0), (unsigned long long)c_rbRingDiff.exchange(0), (unsigned long long)c_rbRingMiss.exchange(0));
     if (g_rbMode) Log("REBUILD mode %d | per-eye copies %llu, without tags %llu | tags seen: depth %p motion %p", g_rbMode.load(), (unsigned long long)c_rbCopies.exchange(0), (unsigned long long)c_rbNoTag.exchange(0), (void*)g_rbTag[0].res, (void*)g_rbTag[1].res);

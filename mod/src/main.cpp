@@ -1100,6 +1100,7 @@ static void DevSetRbMotion(int v) { g_rbMvFixOn = v; g_rbObjScale = 2.0f; }
 // Test row "Rebuilt outline" (build 71): 2 = own picture empty at this texel -> drawn eye (paired: box -0.6 to -0.8 points)
 static int DevRbEdge() { return g_rbEdge.load(); }
 static void DevSetRbEdge(int v) { g_rbEdge = v; }
+static void DevSetRbClose(int on) { g_rbCloseR = on ? 2 : 0; g_rbCloseMin = 8; }  // ghost 74g6: Test > Rebuilt hair fill (lab `rbclose r min` for other radii)
 static float EyeScale() { return g_set.resolution * (1.f + g_rbMarginLaunch); }
 static bool DevRebuilt() { return g_altEye && g_rbMode >= 2; }
 static void DevSetRebuilt(bool on) {
