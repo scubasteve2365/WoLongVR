@@ -568,7 +568,9 @@ static void RbTimeRead(int a) {
     if (t1 > t0) { g_rbQSum[g_rbQKind[a]] += (t1 - t0) * 1000.0 / g_rbQFreq; g_rbQN[g_rbQKind[a]]++; }
     g_rbQKind[a] = -1;
 }
+static std::atomic<int> g_rbTimeOn{0};  // build 78: lab `rbtime 1` only. Timestamp queries are not needed in play.
 static void RbTimeBegin(ID3D12GraphicsCommandList* l, int a) {
+    if (!g_rbTimeOn) return;
     if (!g_rbQh) {
         D3D12_QUERY_HEAP_DESC qd{}; qd.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP; qd.Count = 2 * kRbRing;
         D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_READBACK;
@@ -581,7 +583,7 @@ static void RbTimeBegin(ID3D12GraphicsCommandList* l, int a) {
     l->EndQuery(g_rbQh, D3D12_QUERY_TYPE_TIMESTAMP, 2 * a);
 }
 static void RbTimeEnd(ID3D12CommandQueue* q, ID3D12GraphicsCommandList* l, int a, int kind) {
-    if (!g_rbQh) return;
+    if (!g_rbQh || !g_rbTimeOn) return;
     l->EndQuery(g_rbQh, D3D12_QUERY_TYPE_TIMESTAMP, 2 * a + 1);
     l->ResolveQueryData(g_rbQh, D3D12_QUERY_TYPE_TIMESTAMP, 2 * a, 2, g_rbQRead, 16 * a);
     if (g_rbQFreq <= 0) { UINT64 f = 0; if (SUCCEEDED(q->GetTimestampFrequency(&f))) g_rbQFreq = (double)f; }
@@ -651,7 +653,9 @@ static bool RbRunAs(ID3D12CommandQueue* q, int src, int dst, int mode, bool seco
     bool closeOn = k.closeR > 0 && g_rbPsoClose && g_rbHeapC;
     if (closeOn && (!g_rbCD[0] || g_rbCD[0]->GetDesc().Width != g_rbW || g_rbCD[0]->GetDesc().Height != g_rbH)) {
         for (int e = 0; e < 2; e++) {
-            if (g_rbCD[e]) g_rbCD[e]->Release(); if (g_rbCM[e]) g_rbCM[e]->Release();
+            // build 78: the old ones are NOT released. A rebuild list that reads them may still be in flight on the GPU when the
+            // eye size changes (Rebuilt Stereo at launch resizes about when the VR picture starts): releasing them there can
+            // remove the device. Left to the process, as the depth copies and maps are (rebuild.inc).
             g_rbCD[e] = RbTexture(g_rbDev, g_rbW, g_rbH, DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
             g_rbCM[e] = RbTexture(g_rbDev, g_rbW, g_rbH, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         }

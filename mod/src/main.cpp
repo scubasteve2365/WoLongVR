@@ -2532,6 +2532,7 @@ static void Command(const std::string& line) {
     else if (c == "rbviz") g_rbVizAll = a != 0;
     else if (c == "rbpairp") { float nb = 0, mb = 0, lb = 0; int eb = -1; sscanf_s(line.c_str(), "%*s %f %f %f %d", &nb, &mb, &lb, &eb); g_rbNearB = nb; g_rbMoveB = mb; g_rbLumB = lb; g_rbEdgeB = eb; Log("LAB paired B: nearer %.3f move %.4f lum %.3f edge %d", nb, mb, lb, eb); }
     else if (c == "rbring") { g_rbRingOn = (int)a; Log("LAB rbring %d", (int)a); }
+    else if (c == "rbtime") { g_rbTimeOn = (int)a; Log("LAB rbtime %d", (int)a); }
     else if (c == "rbedge") { g_rbEdge = (int)a; Log("LAB rbedge %d", (int)a); }
     else if (c == "rbpair") { char b[300] = {}; int ma = 3, mb = 4; sscanf_s(line.c_str(), "%*s %299s %d %d", b, (unsigned)sizeof b, &ma, &mb); g_rbScorePath = b; g_rbPairA = ma; g_rbPairB = mb; g_rbScoreStep = 1; }
     else if (c == "rbscore1") g_rbPairA = -1;
