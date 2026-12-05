@@ -567,3 +567,36 @@ Steve, build 73: Full shimmers more in branches; ghosting around the character s
 | Character only | 6.25 % (A 7.17) | 6.27 % |
 | Full | 5.60 % (A 7.05) | 5.01 % |
 At rs 0.7 (build 72) the box was about 3 to 4 %. The same-frame lab does not see DLSS trailing in the drawn eye, which Steve may be seeing. Default back to Character only in build 74.
+
+## 2026-12-04 (RigB, 72 Hz null, ghost worktree, builds 74g1 to 74g3): character ghost in Rebuilt Stereo
+Steve, build 74: no change in the ghost around the character during full speed stick spins and head turns. Worked in C:\VRLab\games\WoLongVR_ghost (branch claude/project-thread-gwd224), lab builds 74g1 to 74g3, exe 1.0.26.0. Scoring: native lab, right eye rebuilt from the left eye and the held picture, paired A/B on the same frame (`rbpair`), rs 1.0 both ways, share of pixels off by more than 24 in the character box (x 35 to 65 %, y 40 to 95 %) and in the whole picture. A = outline 2 (build 74 Character only). Few frames per row (2 to 4, readbacks get lost), so differences under about 0.2 points are noise level.
+
+**H1, Resolve2 (outline bit 16, Fable's two-sided depth check and hole walk): refuted as a fix.** DLSS Performance, evidence ghost_p:
+| B | spin | box A | box B | box B-A | whole B-A |
+|---|---|---|---|---|---|
+| 2 (control) | left | 2.52 | 2.52 | 0.00 | 0.00 |
+| 2 (control) | right | 3.77 | 3.77 | 0.00 | 0.00 |
+| 18 | left | 3.91 | 3.87 | -0.03 | +0.21 |
+| 18 | right | 3.36 | 3.43 | +0.07 | +0.03 |
+Source view (`rbpairf -1`): 87.7 % of the box from the held picture, 9.95 % filled (bands beside leg, spear, pole), 0 last resort. Filling the bands differently changes nothing measurable.
+
+**H2, matrices out of step at Present: refuted.** Steve's RigA log riga_20261204_165433: VIEWS lag 0.00, max 0 in all 93 windows. The matrices are written on the window thread that calls Present. 74g1 adds a ring keyed by draw number anyway (`rbring`, log RBRING): 361 uses per 5 s, 0 differ from the live matrices, 0 missing. Kept as a safety net, zero difference.
+
+**End to end (real alternate eye, `eyesnc 16`, evidence ghost_e2e):** the character lands in the right place in both drawn and rebuilt frames (steady 4 to 6 px steps per frame). The visible error is in rebuilt frames only: hair plume, fur and spike tips speckled or broken, thin branches torn into horizontal slivers (ghost_e2e\e2r1_zoom.jpg, e2r1_fur.png; ghost_fringe_up\up_hair_rebuilt_2_66_98.png). Each eye alternates drawn and rebuilt, so this thin detail flickers at 36 Hz per eye: most likely what Steve sees as ghosting. H3 (DLSS trailing only in the drawn eye): no left/right difference seen in drawn frames (by eye, not measured). H4 (jitter sign per axis): not tested.
+
+**Fringe rule (74g3, outline bits 32 and 64; 66 = 2+64 radius 4, 98 = 2+32+64 radius 6):** in the own path, if a nearer depth from the held picture lies within the radius and the drawn depth agrees there, the pixel takes the nearer thing, so thin hair and tips next to the character move with it.
+| DLSS | B | spin | box A | box B | box B-A | whole B-A | evidence |
+|---|---|---|---|---|---|---|---|
+| Performance | 2 (control) | left / right | 5.79 / 6.88 | same | 0.00 / 0.00 | 0.00 / 0.00 | ghost_fringe |
+| Performance | 66 | left | 6.38 | 6.21 | -0.17 | -0.10 | ghost_fringe |
+| Performance | 66 | right | 7.35 | 7.22 | -0.13 | -0.04 | ghost_fringe |
+| Ultra Perf. | 2 (control) | left / right | 6.06 / 6.68 | same | 0.00 / 0.00 | 0.00 / 0.00 | ghost_fringe_up |
+| Ultra Perf. | 66 | left | 7.81 | 7.51 | -0.30 | -0.15 | ghost_fringe_up |
+| Ultra Perf. | 66 | right | 5.95 | 5.83 | -0.11 | -0.10 | ghost_fringe_up |
+| Ultra Perf. | 98 | left | 7.29 | 7.29 | 0.00 | -0.02 | ghost_fringe_up |
+| Ultra Perf. | 98 | right | 5.94 | 5.90 | -0.04 | -0.08 | ghost_fringe_up |
+66 is better in all four rows, by 2 to 4 % of the error, not a fix. Rebuilt frames show a fuller hair plume with 66, with hard clipped edges; spike tips still break. GPU cost and foliage shimmer: not measured.
+
+**Conclusion:** none of H1, H2 or the fringe rule removes the ghost. The broken thin detail in the rebuilt eye is the depth splat's limit (one depth sample per DLSS input pixel, hair and tips are thinner than that). A real fix needs the thin detail from a drawn picture, for example the character drawn in both eyes each tick or a depth source at output size; that is a design question, not a tuning value.
+
+Lab notes: `lab.py cmd` appends to the game's shared command file, and a game launched later reads whatever is queued. On 2026-12-04 about 23:50Z a ghost run whose game was not running queued its commands and Phase 2's build 75 ran them, and its final stop probably closed that game. The ghost scripts now send nothing unless the lock is ghost's and the game is the pid the run launched (tools/gh_guard.sh), and empty the command file only while no game runs and the lock is held. A full C: (about 23:19Z) cut steamvr.vrsettings to defaults and emptied graphics_option.json (crash at 19 s in sl.common.dll): restored from C:\VRLab\backup\steamvr.vrsettings.ailvr_bak (null 144 Hz, render 3432x2984, recommended 4200x3652; tools/gh_vrsettings_fix.py) and C:\VRLab\backups\WoLongVR_saves_20261204_1655; the cut copies are in C:\VRLab\backup (.cut_20261204).

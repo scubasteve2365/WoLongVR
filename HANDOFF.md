@@ -2,6 +2,8 @@
 
 Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
+**Ghost branch (claude/project-thread-gwd224, 2026-12-04 late):** lab builds 74g1 to 74g3 for the character ghost in Rebuilt Stereo, not handed to RigA. Best lab build 74g3, xinput1_4.dll sha256 6477f60b192d554c6f056f2a21a5d465ab6e326e727715ec2c7a44db9efbea7c. Resolve2 (outline 18) and the matrix ring: no measurable change. Fringe rule (outline 66): 2 to 4 % less error in the character box at DLSS Performance and Ultra Performance, not a fix. The visible ghost is thin detail (hair, fur, spike tips, branches) breaking in the rebuilt frames. RE_NOTES 2026-12-04 ghost section. To adopt 66 the Test > Rebuilt outline row needs a new entry (merge with Phase 2's main.cpp: InsertUiCopy and the command parser overlap).
+
 **Now (2026-12-04, evening):** build 74 on RigA. New Performance row "Rest screen filter" (Fast default, Game's): the rest screen's black and white filter is one full screen draw (pixel shader a7684d2416cff1a1) costing about 7 ms per eye at headset size; Fast leaves it out (RigB: rest screen 15.5 ms GPU per draw with it, 9.2 to 9.5 without, normal play 9.1). Test > Rebuilt outline default back to Character only (Steve, build 73: Full shimmers on branches). Full-speed spin scoring (rs 1.0): outline rules cut the off share in the character box from 7.9 % to 6.3 % (Character only) and 5.6 % (Full), ghost stays visible; Steve's call on what next (RE_NOTES). Release files from build 73 still drafted, not shipped.
 
 ## Build 74 presets
