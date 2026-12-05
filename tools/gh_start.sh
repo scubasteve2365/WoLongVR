@@ -12,9 +12,11 @@ bash games/WoLongVR_ghost/tools/gh_lock.sh take || exit 1
 G=/d/SteamLibrary/steamapps/common/WoLongFallenDynasty
 : > $G/vrlab_command.txt   # no game runs and the lock is ours: drop anything queued for an earlier game
 py -3.12 games/WoLongVR/tools/nullhz.py 72 >/dev/null
-SYS=/c/Users/vrlab/Documents/KoeiTecmo/Wolong/Savedata/242422380/SYSTEMSAVEDATA00/SAVEDATA.BIN
-[ -f /c/VRLab/backups/ghost_sys_aside.BIN ] || cp "$SYS" /c/VRLab/backups/ghost_sys_aside.BIN
-cp /c/VRLab/backups/WoLongVR_saves_20261204_1238/Savedata/242422380/SYSTEMSAVEDATA00/SAVEDATA.BIN "$SYS"
+# 2026-12-05: the other session added save slot SAVEDATA01 (Continue loads it), so the whole save folder is set aside and
+# the 12:38 backup (fort start) put in; gh_restore.sh puts the other session's folder back unchanged.
+SD=/c/Users/vrlab/Documents/KoeiTecmo/Wolong/Savedata/242422380; AS=/c/VRLab/backups/ghost_aside_242422380
+if [ ! -d $AS ]; then mv $SD $AS || { echo "save set-aside failed"; bash games/WoLongVR_ghost/tools/gh_lock.sh drop; exit 1; }; fi
+rm -rf $SD; cp -r /c/VRLab/backups/WoLongVR_saves_20261204_1238/Savedata/242422380 $SD
 $L steamvr_off >/dev/null; sleep 3
 py -3.12 games/WoLongVR_ghost/tools/gh_deploy.py || { echo "deploy failed"; bash games/WoLongVR_ghost/tools/gh_restore.sh; exit 1; }
 $L launch >/dev/null || { echo "launch refused"; bash games/WoLongVR_ghost/tools/gh_restore.sh; exit 1; }
