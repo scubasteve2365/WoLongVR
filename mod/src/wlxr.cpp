@@ -704,6 +704,7 @@ static Slot* TakeNewest() {
 static std::mutex g_dumpMx;
 static std::string g_dumpPath;
 void DumpPair(const char* basePath) { std::lock_guard<std::mutex> lk(g_dumpMx); g_dumpPath = basePath; }
+#include "cinsmooth.inc"  // build 83: cutscene smoothing
 static void DumpNow() {
     std::string base;
     { std::lock_guard<std::mutex> lk(g_dumpMx); base.swap(g_dumpPath); }
@@ -1005,6 +1006,7 @@ static bool CopyEye(int e, XrCompositionLayerProjectionView& out) {
     const Views& v = g_shown->views;
     static int cinPass = -1; if (g_cinema.load() && cinPass < 0) cinPass = (g_vs && g_ps && g_noCull && g_linear && g_cb) || CreatePanelPass() ? 1 : 0;
     if (g_cinema.load() && !g_void && cinPass == 1 && g_shown->eyeSrv && idx < 8) {  // build 79: not under a video (void up)
+        static ID3D11ShaderResourceView* cinSrv = nullptr; if (e == 0 || !cinSrv) cinSrv = CinFrame(g_shown);  // build 83: one in-between picture per headset frame
         if (!g_projRtv[e][idx]) {
             D3D11_RENDER_TARGET_VIEW_DESC rv{}; rv.Format = (DXGI_FORMAT)g_eyeFormat; rv.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
             g_dev->CreateRenderTargetView(s.images[idx].texture, &rv, &g_projRtv[e][idx]);
@@ -1023,7 +1025,7 @@ static bool CopyEye(int e, XrCompositionLayerProjectionView& out) {
             float rect[7], size[2], corners[16];
             HudRect(headPose, 16.f / 9.f, rect, size);  // build 79: widescreen, the 16:9 view stretched back
             Corners(rect, size, pose, fov, corners);
-            DrawRect(g_shown->eyeSrv, corners);
+            DrawRect(cinSrv ? cinSrv : g_shown->eyeSrv, corners);
             ID3D11RenderTargetView* none = nullptr; g_ctx->OMSetRenderTargets(1, &none, nullptr);
         }
     }

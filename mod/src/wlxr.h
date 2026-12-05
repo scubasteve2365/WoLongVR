@@ -62,6 +62,9 @@ float HudCoverageSoft();
 void SetVoidSoft(float v);
 void SetCinema(bool on);
 bool VoidNow();
+void SetCinSmooth(int mode);  // build 83: cutscene smoothing 0 Off, 1 Blend, 2 Motion
+int CinSmooth();
+void CinDump(const char* basePath);  // lab: previous, newest and in-between cutscene pictures
 void Snapshot(const wchar_t* jpgPath);  // the next shown pair, side by side, half size, JPEG
 void DumpPair(const char* basePath);
 void SeqBox(float x, float y, float w, float h);  // lab ghost 74g9: eyesnc crop box, fractions of the eye

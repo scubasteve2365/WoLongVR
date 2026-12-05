@@ -40,7 +40,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 82";
+static const char* kVersion = "build 83";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -2648,6 +2648,9 @@ static void Command(const std::string& line) {
     else if (c == "lensfields") g_lensFields = (int)a;
     else if (c == "hudwhite") g_hudWhite = (int)a;
     else if (c == "cinerate") { g_cineRate = (int)a; Log("LAB cinerate %d", (int)a); }
+    else if (c == "cinsmooth") { wxr::SetCinSmooth((int)a); Log("LAB cutscene smoothing %d", (int)a); }
+    else if (c == "cindump") { char b[300]; sscanf_s(line.c_str(), "%*s %299s", b, (unsigned)sizeof b); wxr::CinDump(b); }
+    else if (c == "ghostarm") { bool ok = wxr::GhostArm(a != 0); Log("LAB ghost capture %s%s", a ? "armed" : "off", ok ? "" : " (failed)"); }  // build 83: the menu row is gone
     else if (c == "uidual") { g_uiDual = (int)a; Log("LAB uidual %d", (int)a); }
     else if (c == "altwhite") { g_altWhiteMode = (int)a; Log("ALTUI white on mode %d", g_altWhiteMode); }
     else if (c == "hudpanel" && g_cbTableOk) g_hudPanel = (int)a;
