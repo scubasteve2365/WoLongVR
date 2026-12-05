@@ -40,7 +40,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 84";
+static const char* kVersion = "build 85";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -2100,9 +2100,12 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
             // scene has no HUD (RigB: 0 % UI, 0 % see-through), gameplay has it (minimap, bars: 54 to 65 % see-through).
             static bool prevVideo = false;
             const float hudSoft = wxr::HudCoverageSoft();
-            if (armed && !video && prevVideo && !sawOff && hudSoft > 0.30f) { armed = false; Log("RATE the void cleared onto gameplay (HUD %.0f%%): no cutscene", hudSoft * 100); }
+            // build 85: a void (video, card, menu) inside a scene no longer ends it; when the void clears, the HUD decides:
+            // HUD up = gameplay (scene over), no HUD = the scene goes on (Theater entry 2: in-engine, a full-screen video, in-engine again)
+            if (armed && !video && prevVideo && hudSoft > 0.30f) { armed = false; Log("RATE the void cleared onto gameplay (HUD %.0f%%): %s", hudSoft * 100, sawOff ? "cutscene over" : "no cutscene"); }
+            else if (armed && !video && prevVideo && sawOff) Log("RATE the void cleared with no HUD (%.0f%%): the cutscene goes on", hudSoft * 100);
+            if (armed && video && !prevVideo && sawOff) Log("RATE a video or card inside the cutscene: screen off until it clears");
             if (armed && !video) sawOff = true;
-            if (armed && video && sawOff) { armed = false; Log("RATE cutscene over (a menu, loading card or video came up)"); }
             { static ULONGLONG hudSince = 0;  // the HUD back for 1.5 s during a cutscene: gameplay again (a scene that ends without a card)
               if (armed && !video && sawOff && hudSoft > 0.30f) { if (!hudSince) hudSince = GetTickCount64(); else if (GetTickCount64() - hudSince > 1500) { armed = false; Log("RATE cutscene over (the HUD is back, %.0f%%)", hudSoft * 100); } }
               else hudSince = 0; }

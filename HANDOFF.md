@@ -6,6 +6,14 @@ Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
 **Now (2026-12-05, early):** build 77 on RigA (xinput1_4.dll sha256 aac77cc32d10cb5d..., commit f003e7d): build 76 plus the ghosting thread's Test > Rebuilt hair fill (ini RbClose, default On, commit 2c67fc4). Smoke clean at 72 Hz (`evidence/WoLongVR/2026-12-04/b77/smoke.log`): native 3 to 8 ms per draw, Rebuilt 8.3 to 10 ms.
 
+## Build 85 (2026-12-05, on RigA, sha256 1825ec7fe1ef15e7...)
+- Steve, build 83: Theater entry 2 (second from top) starts on the screen, then escapes to 3D at full speed about 5 s in. Same in the campaign.
+- Cause (RigB build 84 log): a 3.5 s full-screen video inside that scene made a void, and the void ended cutscene mode. The game does not write 30 again, so the in-engine part after it ran in 3D at 72.
+- Fix: a void inside a scene only pauses the screen. When the void clears, the HUD decides: HUD over 30 % = gameplay, scene over; no HUD = the scene goes on. The HUD back for 1.5 s also ends it. RigB `evidence/WoLongVR/2026-12-05/b85/b85.log`: entry 2 on the screen 66 s to 103 s with the video break at 72 s ("the void cleared with no HUD: the cutscene goes on"), Theater list, then title, Continue, world at 72 in 3D ("void cleared onto gameplay (HUD 60%): cutscene over").
+- Rebuilt edge margin retired: always Off, ini key ignored, menu row gone. Experimental is Cutscenes and Cutscene smoothing only.
+- Boot hang mitigation: the focus code no longer uses AttachThreadInput and starts 3 s after VR starts ("FOCUS trying" logged before the call). The build 82 hang dump showed the main thread in the Steam overlay and Streamline with another thread waiting on their lock. Untested on RigA. If it hangs again, test with the Steam overlay off for Wo Long.
+- Preset: Steve's ini as it is.
+
 ## Build 83 (2026-12-05, on RigA, sha256 f32d5d944856d164...)
 - Cutscene smoothing (Experimental > Cutscene smoothing, default Motion, saved CutsceneSmoothing): on the cutscene screen the XR side keeps the last two game frames, block-matches quarter-size brightness (16 px blocks, +-48 px, 3x3 vector median), and draws an in-between picture every headset frame, one game frame late. Where the two frames disagree the nearer one in time is used. The XR loop no longer waits for a new pair while the smoothed screen is up (TrueRate kept everywhere else). RigB: 150 game frames and about 500 in-between pictures per 5 s (null driver runs about 100 Hz there). Dumps evidence/WoLongVR/2026-12-05/b83/trios.jpg (prev, mid, newest).
 - Menu: Test tab retired. Experimental: Cutscenes (Screen default), Cutscene smoothing (Motion), Rebuilt edge margin. Fixed in code: Rebuilt motion Matched, outline Fill gaps, hair fill On. Ghost capture via lab `ghostarm 1` only. Navigation sound default 20 % (new installs).

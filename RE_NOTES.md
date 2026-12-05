@@ -780,3 +780,7 @@ Steve's snapshot 20261205_072253 (Rebuilt Stereo, in play): the sky in the left 
 ## Build 82 (2026-12-05, exe 1.0.26.0)
 - Rate field app+0x484 after Theater: the game writes 30 once at scene start (75.6 s, during the loading card, which clears 0.8 s later) and does not write its rate back at scene end or on leaving Theater; the title reload and Continue leave it alone. Build 81 then saw the stale 30 and ran the world as a cutscene (Steve). Verified RigB b82b: with the arm/disarm rule the world after Theater is at 72 in 3D.
 - Steve's boot hang (riga_20261205_110650): first VR Present returns (step 4), then no Present; same as build 77. Stack logging and a minidump added to the watchdog for the next one.
+
+## 2026-12-05 build 85: scenes with a video inside (exe 1.0.26.0, sha256 43600c45...e16fbb)
+- Theater entry 2: game asks 30 at 64.9 s, in-engine on the screen from 66.3 s, then a 3.5 s full-screen video (UI covers 100 %) at 72.1 s, then in-engine again with 0 % HUD until 103 s. The game writes 30 only once, at scene start. Verified live, `evidence/WoLongVR/2026-12-05/b84/b84.log` (old rule ended the scene at the video; `e2_10.png` and `e2_15.png` show the escape) and `b85/b85.log` (fixed).
+- Rule now: void inside an armed scene pauses the screen; on void clear, HUD soft coverage over 0.30 ends the scene, else it goes on. Gameplay at void clear measured 54 to 64 %, scenes 0 %.
