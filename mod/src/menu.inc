@@ -150,7 +150,7 @@ static void Build() {
         {"Test", {
             {"Rebuilt motion", Value, "Rebuilt Stereo only. Matched (default): the rebuilt eye follows your head with the right motion; DLSS keeps the game's own. Game's: the old way (ghosts when the head turns). Matched + DLSS: also changes DLSS (blurry). Fix, Camera only, Doubled: older tests. Takes effect at once. Not saved."},
             {"Rebuilt hair fill", Value, "Rebuilt Stereo only. On (default): fills the small gaps in hair and fur for the rebuilt eye, so hair breaks up less in fast camera turns. Off: the old way. Takes effect at once. Saved."},
-            {"Rebuilt outline", Value, "Rebuilt Stereo only. Character only (default): around your character, the rebuilt eye takes the other eye where its own last picture is empty. Full: also at branches and other near edges (less ghosting in turns, more shimmer in branches). Off: neither. Takes effect at once. Not saved."},
+            {"Rebuilt outline", Value, "Rebuilt Stereo only. Character only (default): around your character, the rebuilt eye takes the other eye where its own last picture is empty. Full: also at branches and other near edges (less ghosting in turns, more shimmer in branches). Fill gaps: Character only, and where neither eye saw the spot beside your character (a band as wide as the eyes' separation, wider at a large World scale) it is filled from the background next to it instead of a copy of your character. Off: neither. Takes effect at once. Not saved."},
             {"Ghost capture", Value, "For finding ghosting. Set to Armed, close the menu, then spin the camera with the right stick held all the way for half a second. The mod saves 8 frames in a row of both eyes (the middle of the picture, full size) to the vrlab_snaps folder for the lab, then sets this back to Off. Costs nothing while Off. Not saved."}}},
         {"Mod Menu", {
             {"Menu size", Value, "Size of this menu. It has its own place, separate from the HUD."},
@@ -190,7 +190,7 @@ static void ValueText(const std::string& l, char* out, size_t n) {
         sprintf_s(out, n, "%s", now == (l == "Load VR baseline settings" ? 1 : 2) ? "Next launch" : ""); }
     else if (l == "Rebuilt hair fill") sprintf_s(out, n, "%s", g_set.rbClose ? "On" : "Off");
     else if (l == "Ghost capture") { int ph = wxr::GhostPhase(); sprintf_s(out, n, "%s", ph == 1 ? "Armed" : ph >= 2 ? "Capturing" : g_ghostTaken ? "Off (capture taken)" : "Off"); }
-    else if (l == "Rebuilt outline") sprintf_s(out, n, "%s", DevRbEdge() == 6 ? "Full" : DevRbEdge() == 2 ? "Character only" : "Off");
+    else if (l == "Rebuilt outline") sprintf_s(out, n, "%s", DevRbEdge() == 18 ? "Fill gaps" : DevRbEdge() == 6 ? "Full" : DevRbEdge() == 2 ? "Character only" : "Off");
     else if (l == "Rebuilt motion") { static const char* k[6] = {"Game's", "Fix", "Camera only", "Doubled", "Matched + DLSS", "Matched"}; int m = DevRbMotion(); sprintf_s(out, n, "%s", k[m >= 0 && m < 6 ? m : 0]); }
     else if (l == "Shadow cache fix") sprintf_s(out, n, "%s", DevCacheFix() ? "On" : "Off");
     else if (l == "Shadow sync") sprintf_s(out, n, "%s", DevShadowLock() ? "On" : "Off");
@@ -230,7 +230,7 @@ static void Change(const std::string& l, int dir) {
         if (wxr::GhostPhase() == 1) { wxr::GhostArm(false); Log("MENU Ghost capture -> Off"); }
         else if (wxr::GhostPhase() == 0) { bool ok = wxr::GhostArm(true); if (ok) g_ghostTaken = false; Log("MENU Ghost capture -> %s", ok ? "Armed" : "could not arm (VR not running)"); }
         return; }
-    else if (l == "Rebuilt outline") { { int e = DevRbEdge(), i = e == 6 ? 2 : e == 2 ? 1 : 0; static const int v[3] = {0, 2, 6}; DevSetRbEdge(v[(i + dir + 3) % 3]); } Log("MENU Rebuilt outline -> %d", DevRbEdge()); return; }
+    else if (l == "Rebuilt outline") { { int e = DevRbEdge(), i = e == 18 ? 3 : e == 6 ? 2 : e == 2 ? 1 : 0; static const int v[4] = {0, 2, 6, 18}; DevSetRbEdge(v[(i + dir + 4) % 4]); } Log("MENU Rebuilt outline -> %d", DevRbEdge()); return; }
     else if (l == "Rebuilt motion") { DevSetRbMotion((DevRbMotion() + dir + 6) % 6); Log("MENU Rebuilt motion -> %d", DevRbMotion()); return; }
     else if (l == "Shadow cache fix") { DevSetCacheFix(!DevCacheFix()); Log("MENU Shadow cache fix -> %s", DevCacheFix() ? "On" : "Off"); return; }
     else if (l == "Shadow sync") { DevSetShadowLock(!DevShadowLock()); Log("MENU Shadow sync -> %s", DevShadowLock() ? "On" : "Off"); return; }

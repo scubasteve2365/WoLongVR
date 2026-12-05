@@ -698,3 +698,32 @@ Pass cost by GPU timestamps, per rebuild (one per tick), standing and spinning a
 Steve's RigA log (`evidence/WoLongVR/2026-12-04/riga_20261204_231953_WoLongVR.log`, build 77, Rebuilt Stereo from the ini, eyes 4336x3772): normal to "PRESENT desktop window freed" at 15.08 s, then nothing (no "RENDERSIZE back buffer now", no "XR ring ready"); SteamVR ended the session at 28.6 s. The window thread stopped between its first freed Present and the next frame's back buffer read, before any rebuild ran (so the close textures and timestamps the ghosting thread suspected were not yet in use).
 - Not reproduced on RigB: build 77 and build 78 both start with Steve's ini (fetched with riga_logs, eyes set to RigB's) in Rebuilt Stereo and run (`evidence/WoLongVR/2026-12-05/hang/rb_ini.log`, `rb_ini_b78.log`); native start smoke `b78/smoke.log` clean.
 - Build 78: the ghosting thread's 99098fc (close textures not released on resize, timestamps only with `rbtime 1`) and a watchdog: step numbers at each stage of the frame's end, logged as "WATCHDOG no Present for N s: window thread at step N (...)" after 5 s without a Present. lab.json riga logs now also fetch WoLongVR.ini.
+
+## 2026-12-05 (RigB, 72 Hz null, Steve's RigA ini, ghost lab build 74g7): whole-body ghost found, World scale 3
+Steve, build 78: the ghost is the whole body (torso, face, legs), a silhouette during stick spins, standing still too.
+exe 1.0.26.0. Evidence C:\VRLab\evidence\WoLongVR\2026-12-05\ghost_ws (raw dumps deleted after scoring).
+
+**Steve's run vs the lab (riga_20261205_073256_WoLongVR.log / .ini, fpsVR History_1796454971):**
+| | Steve (RigA) | lab so far (RigB) |
+|---|---|---|
+| World scale | **3.00** (eyes 3x as far apart in the game) | 1.00 |
+| Eye size | 4336x3772 | 4200x3652 (null driver) |
+| Edge margin | 0 | 1 (Small) |
+| Decoupled pitch | Off | On |
+| Picture | Panel | Auto |
+| DLSS | Balanced | Balanced / Performance / Ultra Perf. |
+| Headset | Pimax Dream Air, SteamVR 2.19.6, views parallel (sun at the same pixel in both eyes) | null driver |
+| Pacing | 72 Hz in play (360 pairs per 5 s, VIEWS lag 0), 0 dropped; fpsVR 11080 of 29408 frames reprojected, all in cutscenes (game at 30) | 72 |
+His snapshot WoLongVR_20261205_071800 (evidence ghost_round3\steve_071800_L_player.jpg): the left eye shows a dotted copy of the whole body (back, arm, spear) beside the real one, about 150 px at snapshot scale. The other eye is clean.
+
+**Cause (shader reading plus runs):** in the rebuilt eye, the band beside the character that the drawn eye cannot see (as wide as the stereo parallax) must come from the eye's own last picture, which is two ticks old. In a spin, the side the camera reveals was behind the character in that picture too, so neither picture has the spot. Resolve (outline 2, default) then takes a far guess and fetches the drawn eye at about the same place: the character itself. At World scale 1 that band is a thin outline; at 3 it is a full copy of the body. It shows in one eye per spin direction: the left eye in spins to the right, the right eye in spins to the left. Build 75's Resolve2 (outline bit 16) was written for exactly this, but was scored in the native lab pair (held picture one tick old, band 1x), where the case barely exists: "no measurable change" then.
+
+**Runs (real Rebuilt Stereo, standing, full-speed stick spin, eyesnc 16):**
+- World scale 1 (flip_w1r.jpg): rebuilt frames close to drawn.
+- World scale 3 (flip_w3r1.jpg, flip_w3l1.jpg, zoom_body_w3drawn_w3reb_r2reb_w1reb.jpg): second arm and body edge left of the body in the rebuilt left eye (spin right), doubled spear and staff right of the body in the rebuilt right eye (spin left). This is Steve's silhouette.
+- World scale 3 + Resolve2 (outline 18, flip_r2r.jpg, cmp_default_vs_resolve2.jpg): the body copy is gone; the band holds stretched background (some blocky smear).
+- World scale 3 + head sway 4 deg 1.5 Hz + slide 3 cm 1.2 Hz (flip_hmr.jpg): same as without.
+- Numbers did not separate the cases (side-band edge energy rebuilt/drawn 1.11 / 1.10 / 1.07; neighbour-frame metrics equal for drawn and rebuilt because each eye alternates). Body brightness rebuilt vs drawn: mean 94.4 vs 94.6, histogram distance 0.009 (item d: no brightness difference). The finding rests on the crops.
+- Native lab pair (one-tick held, not the real case): box off by 24: 7.26 % (ws 1) vs 7.23 % (ws 3).
+
+**Ghost capture row (74g7, Test tab):** Armed makes 16 staging textures (centre crop x 18-72 %, y 30-97 %); stick |rx| > 29000 held 0.5 s with the menu closed starts it; the next 8 shown pairs are copied in the frame (CopySubresourceRegion, 0.01 ms), read back later and written as JPEG by worker threads to vrlab_snaps (index.txt, so riga_snaps fetches them), named WoLongVR_ghost_<time>_<k>_d<draw>_<L|R>_<drawn|rebuilt>.jpg. Log GHOSTCAP per frame: draw, slot, lag, eye drawn, eye rebuilt, camera yaw and step (2.72 deg per pair at full stick), pair time. First run: works, 16 files 2268x2447, menu shows Armed then "Off (capture taken)", 0 exceptions; but reading a whole picture per frame took 6 ms and cost 8 pairs (XRSTAT no slot 8). 74g7b reads a sixth per frame.

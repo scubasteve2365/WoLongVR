@@ -908,24 +908,30 @@ static void GcNow(bool fresh) {  // XR thread, once per XR frame
         return;
     }
     if (++g_gcAge < 3) return;
+    // a sixth of a picture per frame (about 1 ms): a whole one at once (6 ms) cost 8 pairs on RigB (no slot)
+    static std::vector<uint8_t> buf; static int part = 0; const int kParts = 6;
     int k = g_gcRead / 2, e = g_gcRead % 2;
     D3D11_MAPPED_SUBRESOURCE m; double t0 = Ms();
     HRESULT hr = g_ctx->Map(g_gcTex[k][e], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
     if (hr == DXGI_ERROR_WAS_STILL_DRAWING) return;
     int w = (int)(g_gcBox.right - g_gcBox.left), h = (int)(g_gcBox.bottom - g_gcBox.top);
     if (SUCCEEDED(hr)) {
-        std::vector<uint8_t> bgr((size_t)w * h * 3);
-        for (int y = 0; y < h; y++) {
-            const uint8_t* src = (const uint8_t*)m.pData + (size_t)y * m.RowPitch; uint8_t* dst = bgr.data() + (size_t)y * w * 3;
+        if (part == 0) buf.assign((size_t)w * h * 3, 0);
+        int y0 = h * part / kParts, y1 = h * (part + 1) / kParts;
+        for (int y = y0; y < y1; y++) {
+            const uint8_t* src = (const uint8_t*)m.pData + (size_t)y * m.RowPitch; uint8_t* dst = buf.data() + (size_t)y * w * 3;
             if (g_bgra) for (int x = 0; x < w; x++) { dst[x * 3] = src[x * 4]; dst[x * 3 + 1] = src[x * 4 + 1]; dst[x * 3 + 2] = src[x * 4 + 2]; }
             else for (int x = 0; x < w; x++) { dst[x * 3] = src[x * 4 + 2]; dst[x * 3 + 1] = src[x * 4 + 1]; dst[x * 3 + 2] = src[x * 4]; }
         }
         g_ctx->Unmap(g_gcTex[k][e], 0);
+        double ms = Ms() - t0; static double worst = 0; if (ms > worst) worst = ms;
+        if (++part < kParts) return;
+        part = 0;
         const GcInfo& i = g_gcInfo[k];
         wchar_t name[160]; swprintf_s(name, L"_%d_d%u_%c_%s.jpg", k, i.no, e ? L'R' : L'L', i.reb == e ? L"rebuilt" : (i.drawn == e ? L"drawn" : L"held"));
-        std::thread(WriteJpg, g_gcBase + name, std::move(bgr), w, h).detach();
-        Log("GHOSTCAP read frame %d eye %d in %.2f ms", k, e, Ms() - t0);
-    } else Log("GHOSTCAP map failed %08x", (unsigned)hr);
+        std::thread(WriteJpg, g_gcBase + name, std::move(buf), w, h).detach(); buf = std::vector<uint8_t>();
+        Log("GHOSTCAP read frame %d eye %d, slowest part so far %.2f ms", k, e, worst);
+    } else { part = 0; Log("GHOSTCAP map failed %08x", (unsigned)hr); }
     g_gcTex[k][e]->Release(); g_gcTex[k][e] = nullptr;
     if (++g_gcRead == kGc * 2) { g_gcPhase = 0; Log("GHOSTCAP done: %d pictures to %ls_*", kGc * 2, g_gcBase.c_str()); }
 }

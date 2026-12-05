@@ -2,7 +2,7 @@
 # gh_ws.sh <tag>: ghost 74g7, one launch. Steve's RigA ini of 2026-12-05 (WorldScale 3, DLSS Balanced, 4336x3772,
 # edge margin 0, pitch locked, Rebuilt Stereo) on RigB, 72 Hz null, fort start. Guarded (gh_guard.sh); ini restored after.
 # 1 real Rebuilt Stereo, standing still, full-speed right-stick spins both ways, eyesnc 16 (character box, full size):
-#   world scale 1 (lab so far), then 3 (Steve) twice; then 3 with head sway 4 deg 1.5 Hz + slide 3 cm 1.2 Hz; then still.
+#   world scale 1 (lab so far), then 3 (Steve) twice; then 3 with Resolve2 (rbedge 18); then 3 with head sway 4 deg 1.5 Hz + slide 3 cm 1.2 Hz; then still.
 # 2 native lab paired (rebuild from the other eye on the same frame, against the real eye): world scale 1 and 3,
 #   full-speed spin right, 4 frames each.
 # 3 Ghost capture row: menu Test > Ghost capture, Armed (menu shot), close, full stick spin -> 8 pairs written as JPEG,
@@ -28,6 +28,9 @@ gc "ws 1"; sleep 2
 for dir in r l; do s=1.0; [ $dir = l ] && s=-1.0; spin $s 2600; sleep 1.4; gc "eyesnc 16 $E/w1$dir"; sleep 6; done
 gc "ws 3"; sleep 2
 for k in 1 2; do for dir in r l; do s=1.0; [ $dir = l ] && s=-1.0; spin $s 2600; sleep 1.4; gc "eyesnc 16 $E/w3$dir$k"; sleep 6; done; done
+gc "rbedge 18"; sleep 2   # Resolve2: holes neither picture sees filled from nearby background, never from a far guess
+for dir in r l; do s=1.0; [ $dir = l ] && s=-1.0; spin $s 2600; sleep 1.4; gc "eyesnc 16 $E/r2$dir"; sleep 6; done
+gc "rbedge 2"; sleep 2
 gc "headsway 4 1.5;headslide 3 1.2"; sleep 2
 for dir in r l; do s=1.0; [ $dir = l ] && s=-1.0; spin $s 2600; sleep 1.4; gc "eyesnc 16 $E/hm$dir"; sleep 6; done
 gc "headsway 0;headslide 0"; sleep 2
