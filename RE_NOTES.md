@@ -733,3 +733,22 @@ His snapshot WoLongVR_20261205_071800 (evidence ghost_round3\steve_071800_L_play
 - Native lab pair (one-tick held, not the real case): box off by 24: 7.26 % (ws 1) vs 7.23 % (ws 3).
 
 **Ghost capture row (74g7, Test tab):** Armed makes 16 staging textures (centre crop x 18-72 %, y 30-97 %); stick |rx| > 29000 held 0.5 s with the menu closed starts it; the next 8 shown pairs are copied in the frame (CopySubresourceRegion, 0.01 ms), read back later and written as JPEG by worker threads to vrlab_snaps (index.txt, so riga_snaps fetches them), named WoLongVR_ghost_<time>_<k>_d<draw>_<L|R>_<drawn|rebuilt>.jpg. Log GHOSTCAP per frame: draw, slot, lag, eye drawn, eye rebuilt, camera yaw and step (2.72 deg per pair at full stick), pair time. First run: works, 16 files 2268x2447, menu shows Armed then "Off (capture taken)", 0 exceptions; but reading a whole picture per frame took 6 ms and cost 8 pairs (XRSTAT no slot 8). 74g7b reads a sixth per frame.
+
+## 2026-12-05 (RigB, 72 Hz null, Steve's RigA ini, ghost lab build 74g8 on build 79): Fill gaps for every World scale, default
+Steve asked for a rebuild that is right at any World scale. exe 1.0.26.0. Evidence ghost_scaleUP, ghost_scaleP, ghost_smoke74g8, ghost_text74g8.
+- **Reach from geometry.** Resolve2's walk for a spot neither picture saw was a fixed 24 depth texels. Now per rebuild on the CPU (RbGapReach): reach = focal (depth texels, |col0|/|col3| of the eye's VP x width / 2) x distance between the two eyes' cameras (row 2 of the inverse VP) / 100 game units (cm, a near thing), x 1.25 + 4, clamped 8..192; walk steps 1 up to 8 texels, 2 up to 32, then 4. Log RBGAP. Measured: eyes 6.30 / 12.60 / 18.90 units apart at World scale 1 / 2 / 3 (IPD 63 mm x 100 x scale), focal 700 texels at Ultra Performance and 1218 at Balanced: reach 59 / 114 / 169 (UP), 192 (clamped) at Balanced scale 3. Lab `rbgap near max`, `rbgapfix N` (24 = build 75).
+- **Results (standing, full-speed stick spins both ways, real Rebuilt Stereo):**
+| DLSS | World scale | last resort (magenta) % of box, rebuilt frames | gap walk (blue) % | paired box B-A (spread), B = Fill gaps | GPU per rebuild in spin, Character only / Fill gaps (ms) |
+|---|---|---|---|---|---|
+| Ultra Perf. | 1 | 0.000 | 0.90 | -0.16 (0.09) | 0.61-0.65 / 0.66-0.82 |
+| Ultra Perf. | 2 | 0.000 | 1.67 | -0.16 (0.25) | |
+| Ultra Perf. | 3 | 0.000 | 2.29 | -0.26 (0.19) | 0.63-0.67 / 0.64-1.05 |
+| Performance | 1 | 0.000 | 1.02 | -0.17 (0.14) | 0.86-0.93 / 1.09-1.27 |
+| Performance | 2 | 0.000 | 1.95 | -0.36 (0.22) | |
+| Performance | 3 | 0.000 | 2.68 | -0.47 (0.20) | 0.92-1.06 / 0.94-1.59 |
+  Flip-book sheets scaleN_default_vs_fill.jpg (both folders): Character only shows a second arm (spin right, left eye) and a doubled staff (spin left, right eye) at scale 2 and 3, a faint staff edge at 1; Fill gaps shows no copy at any scale. The smear at scale 3 (zoom_scale3_charonly_vs_fill.jpg): blocky, stair-stepped streaks of stretched ground beside the body, about the band's width, in the rebuilt frame only. 3 is the largest the menu allows.
+- **Foliage shimmer at scale 1, head sway 6 deg 1 Hz:** frame-to-frame change in the upper box, rebuilt / drawn: 0.99 Character only, 1.00 / 0.99 Fill gaps (UP / Perf.). No extra shimmer.
+- **Default now Fill gaps (outline 18)**: it removes the copy at every scale, is as good or better in the paired score, adds no shimmer, costs up to about 0.3 to 0.5 ms per rebuild during fast spins at scale 3 (5 s windows that straddle starts; standing: 1.02 vs 1.05 ms, ghost_ws2).
+- Smoke ghost_smoke74g8 (Balanced, scale 3): menu shows Fill gaps at start and cycles Off, Character only, Full, Fill gaps (MENU lines); Ghost capture took 16 files; 0 exceptions; native after it ran. Menu text fits (ghost_text74g8\menu_text.png). Capture readback: XRSTAT "no slot" windows line up with the lab's own `eyes` shots, not the capture (capture windows 0).
+- A launch at DLSS Ultra Performance on the build 78 base vanished at 11 s with no log line and no dump (ghost_crash1); the same script on build 79 base ran clean. Not reproduced, cause unknown.
+- **Lesson for the master reference:** test at the player's settings. The lab ran World scale 1 for days while Steve played at 3; the fault scaled with it. gh_start.sh now writes Steve's newest RigA ini (gh_ini_steve.py) before every lab run and prints each setting a test changes.
