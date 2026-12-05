@@ -16,7 +16,7 @@ struct Settings {
     float worldScale = 1.0f;          // world size: 1 as the game, 2 = the world twice as big around you (live)
     int decoupled = 1;                // decoupled pitch, Steve 2026-11-26: default On (live)
     int hudAim = 1;                   // Fixed HUD tilts with the camera's aim when Decoupled pitch is on (reticle on the aim line)
-    int navVolume = 40;               // navigation sound, 0 = Off (Phase 2)
+    int navVolume = 20;               // navigation sound, 0 = Off (Phase 2)
     int shadowDist = 0;
     int rbEdgeMargin = 1;             // Rebuilt Stereo edge margin: 0 Off, 1 Small 2 %, 2 Medium 4 % (next launch)               // 0 game's setting, 1 Low, 2 Normal, 3 High (graphics_option.json, next launch)
     int cinSmooth = 2;                // build 83: cutscene smoothing 0 Off, 1 Blend, 2 Motion (live, saved CutsceneSmoothing)
@@ -46,12 +46,12 @@ static void LoadSettings() {
     g_set.worldScale = IniF(L"WorldScale", 1.0f); if (g_set.worldScale < 0.25f || g_set.worldScale > 4.f) g_set.worldScale = 1.f;
     g_set.decoupled = (int)IniF(L"DecoupledPitch", 1.0f);
     g_set.hudAim = (int)IniF(L"HudAim", 1.0f);
-    g_set.navVolume = (int)IniF(L"NavVolume", 40.0f); if (g_set.navVolume < 0 || g_set.navVolume > 100) g_set.navVolume = 40;
+    g_set.navVolume = (int)IniF(L"NavVolume", 20.0f); if (g_set.navVolume < 0 || g_set.navVolume > 100) g_set.navVolume = 20;
     g_set.shadowDist = (int)IniF(L"ShadowDistance", 0.0f); if (g_set.shadowDist < 0 || g_set.shadowDist > 3) g_set.shadowDist = 0;
     g_set.restFilter = (int)IniF(L"RestFilter", 0.0f) ? 1 : 0;
     g_set.cutScreen = (int)IniF(L"CutsceneView", 0.0f) ? 1 : 0;
     g_set.cinSmooth = (int)IniF(L"CutsceneSmoothing", 2.0f); if (g_set.cinSmooth < 0 || g_set.cinSmooth > 2) g_set.cinSmooth = 2; wxr::SetCinSmooth(g_set.cinSmooth);
-    g_set.rbClose = (int)IniF(L"RbClose", 1.0f) ? 1 : 0; DevSetRbClose(g_set.rbClose);
+    g_set.rbClose = 1; DevSetRbClose(1);  // build 83: hair fill always on (Steve: no row)
     g_set.dlss = (int)IniF(L"Dlss", 2.0f); if (g_set.dlss < 0 || g_set.dlss > 5) g_set.dlss = 2;
     Log("SETTINGS resolution %.2f hud %s size %.2f across %.2f height %.2f distance %.2f menu size %.2f across %.2f height %.2f distance %.2f menu key %d",
         g_set.resolution, g_set.hudMode ? "Follows head" : "Fixed", g_set.hudSize, g_set.hudAcross, g_set.hudHeight, g_set.hudDistance,
@@ -150,8 +150,7 @@ static void Build() {
             {"HUD distance", Value, "How far the HUD panel stands in front of you, in metres."}}},
         {"Experimental", {
             {"Cutscenes", Value, "How the game's in-engine cutscenes (story scenes and Theater scenes drawn by the game, not the videos) are shown. Screen: on a big screen in a black void, where the HUD sits, like the videos. The game plays them at 30 frames a second, which judders less on a screen, and the cutscene camera cannot make you cross-eyed. 3D: all around you in 3D, at the game's 30 frames a second. Screen is the default. Takes effect at once. Saved."},
-            {"Cutscene smoothing", Value, "Cutscenes on the Screen only. The game draws them 30 times a second; the headset shows more. Motion (default): the pictures in between are made by following how things move, so pans and movement look smooth (the scene shows about 1/30 s later, which you cannot notice on a screen). Blend: the two frames are mixed (smooth but soft on fast movement). Off: each game frame is shown until the next (the old way, choppy). Takes effect at once. Saved."},
-            {"Rebuilt outline", Value, "Rebuilt Stereo only. Fill gaps (default): a spot beside your character that neither eye saw (wider at a large World scale) is filled from the background next to it, never with a copy of your character. Character only: the older way; at a large World scale it shows a copy of your character in fast turns. Full: also at branches (more shimmer). Off: none. Takes effect at once. Not saved."}}},
+            {"Cutscene smoothing", Value, "Cutscenes on the Screen only. The game draws them 30 times a second; the headset shows more. Motion (default): the pictures in between are made by following how things move, so pans and movement look smooth (the scene shows about 1/30 s later, which you cannot notice on a screen). Blend: the two frames are mixed (smooth but soft on fast movement). Off: each game frame is shown until the next (the old way, choppy). Takes effect at once. Saved."}}},
         {"Mod Menu", {
             {"Menu size", Value, "Size of this menu. It has its own place, separate from the HUD."},
             {"Menu left / right", Value, "Moves this menu left or right, in metres."},
