@@ -3,6 +3,7 @@
     py -3.12 stepscan.py snap <file.npy>          addresses holding float32 1/30 (or float64 1/30) now
     py -3.12 stepscan.py new <before.npy> <out.txt> addresses holding it now that did not before
     py -3.12 stepscan.py poke <list.txt> <value>  write value (float32 or float64 as listed) to each listed address
+    py -3.12 stepscan.py rate <clockscan.txt> <gap_s>  speed (units per real second) of the first 20 clocks listed
 """
 import ctypes, ctypes.wintypes as w, subprocess, sys
 import numpy as np
@@ -11,6 +12,7 @@ k = ctypes.windll.kernel32
 out = subprocess.run(["tasklist", "/fi", "imagename eq WoLong.exe", "/fo", "csv", "/nh"], capture_output=True, text=True).stdout
 pid = int(out.split(",")[1].strip('"'))
 poke = sys.argv[1] == "poke"
+import time
 h = k.OpenProcess(0x0438 if poke else 0x0410, False, pid)
 
 
@@ -55,3 +57,19 @@ elif poke:
         data = np.float32(v).tobytes() if kind == "f32" else np.float64(v).tobytes()
         if k.WriteProcessMemory(h, ctypes.c_void_p(ad), data, len(data), None): n += 1
     print("poked", n)
+elif sys.argv[1] == "rate":
+    import re
+    cl = []
+    for line in open(sys.argv[2]):
+        m = re.match(r"(f32|f64|i32) ([0-9a-f]+)", line)
+        if m: cl.append((m.group(1), int(m.group(2), 16)))
+    cl = cl[:20]; fmt = {"f32": ("<f", 4), "f64": ("<d", 8), "i32": ("<i", 4)}
+    import struct
+    def rd():
+        r = []
+        for kind, ad in cl:
+            f, n = fmt[kind]; buf = (ctypes.c_char * n)()
+            k.ReadProcessMemory(h, ctypes.c_void_p(ad), buf, n, None); r.append(struct.unpack(f, bytes(buf))[0])
+        return r
+    t0 = time.perf_counter(); a = rd(); time.sleep(float(sys.argv[3])); t1 = time.perf_counter(); b = rd()
+    for (kind, ad), x, y in zip(cl, a, b): print("%s %x %.3f per s" % (kind, ad, (y - x) / (t1 - t0)))
