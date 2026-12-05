@@ -6,6 +6,11 @@ Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
 **Now (2026-12-05, early):** build 77 on RigA (xinput1_4.dll sha256 aac77cc32d10cb5d..., commit f003e7d): build 76 plus the ghosting thread's Test > Rebuilt hair fill (ini RbClose, default On, commit 2c67fc4). Smoke clean at 72 Hz (`evidence/WoLongVR/2026-12-04/b77/smoke.log`): native 3 to 8 ms per draw, Rebuilt 8.3 to 10 ms.
 
+## Build 81 (2026-12-05, on RigA, sha256 ca9e9344fb555417...)
+- Build 80 plus the ghosting thread's 74g9b (5cb23ab): the rebuilt eye reads the sky at the nearest texel (lab `rbsky`, default 2, no menu row); rebuilt sky detail 0.80 -> 1.00 of the real eye.
+- RigB smoke with Steve's ini (Rebuilt): 72.00 fps, 360 ticks per 5 s, no watchdog line.
+- Preset: same as build 80. Ask Steve: same sky detail in both eyes? Does the sky crawl when turning?
+
 ## Build 80 (2026-12-05, on RigA, sha256 7b7ec7f8fb155f20...)
 - Build 79 plus the ghosting thread's 74g8 (a4b9f5d): Test > Rebuilt outline "Fill gaps" (new default), Test > "Ghost capture" (Off; Armed saves 8 frames of both eyes to vrlab_snaps after the right stick is held full for 0.5 s).
 - RigB smoke with Steve's ini (Rebuilt): fort start, spins, 71.97 fps, 360 ticks per 5 s, no watchdog line.
