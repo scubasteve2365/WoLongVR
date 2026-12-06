@@ -834,3 +834,4 @@ xinput1_4.dll sha256 83e6b6563039a2e87b22b6c4e4b3d90a9bb56f146ca65ec55d3d8698bab
 - **Crops** (crops_up_w3.jpg, same frame, native pair, still): drawn, rebuilt Soft, rebuilt Sharp. Sharp is visibly closer to drawn on the ground grit and the cloak folds; no ringing seen.
 - **Decision:** Sharp passes all three rules (closer to 1, inside the guard, under 0.1 ms). Handed to RigA as build 88 with the row; default stays Soft until Steve picks. Sharper gives nothing over Sharp and costs more.
 - **Side note:** C: fell to 2.8 GB mid-run (cause not found); deleted 658 old bmp files in evidence\WoLongVR6-11-29 (CLEANUP_LOG.md), C: back to about 40 GB.
+- **Steve's headset check (build 88, RigA, Pimax, DLSS Performance):** could not see a difference between the three. Decision: Sharp becomes the default as a standard (no cost). Build 89 ships it; RigB smoke log `SETTINGS Rebuilt sharpness Sharp (RbFilter 3)` with no RbFilter key.

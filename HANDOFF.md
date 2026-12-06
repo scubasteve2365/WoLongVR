@@ -6,6 +6,10 @@ Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
 **Now (2026-12-05, early):** build 77 on RigA (xinput1_4.dll sha256 aac77cc32d10cb5d..., commit f003e7d): build 76 plus the ghosting thread's Test > Rebuilt hair fill (ini RbClose, default On, commit 2c67fc4). Smoke clean at 72 Hz (`evidence/WoLongVR/2026-12-04/b77/smoke.log`): native 3 to 8 ms per draw, Rebuilt 8.3 to 10 ms.
 
+## Build 89 (2026-12-06, on RigA, xinput1_4.dll sha256 0cf55d633924e625...)
+- Steve on build 88 (RigA log 2026-12-06 13:31): no visible difference between Soft, Sharp and Sharper, but take Sharp as the standard since it costs nothing. His log shows build 88, the row switching (MENU Rebuilt sharpness lines at 74-81 s with Rebuilt Stereo on, 355 rebuilds per 5 s) and RbFilter=3 saved; DLSS Performance.
+- Build 89: Rebuilt sharpness default Sharp (no RbFilter key = 3), help text updated, log line "SETTINGS Rebuilt sharpness ..." at load. Smoke on RigB with Steve's ini minus RbFilter: "SETTINGS Rebuilt sharpness Sharp (RbFilter 3)".
+
 ## Build 88 (2026-12-06, on RigA, xinput1_4.dll sha256 83e6b6563039a2e8...)
 - Rebuilt Stereo borrow plan step 2: rebuild shader filter 3 (5-tap Catmull-Rom, the 9-tap without its corners, weights renormalised, clamped to the 2x2 texels; sky keeps nearest). Menu Experimental > Rebuilt sharpness: Soft (filter 0, bilinear, default) / Sharp (filter 3) / Sharper (filter 1, 9-tap). Live, ini [Settings] RbFilter (0, 3, 1), default Soft.
 - Lab result (RE_NOTES 2026-12-06 build 88): Sharp lifts rebuilt detail from 0.72-0.83 of the drawn frames to 0.90-0.99, frame to frame wobble about 3x lower, error vs the real eye +0.01 dB on average, cost +0.01 ms (within noise). Sharper is no better than Sharp and costs about +0.2 ms.

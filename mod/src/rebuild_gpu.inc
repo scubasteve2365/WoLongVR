@@ -4,7 +4,7 @@
 // ---------------------------------------------------------------- step 3: both eyes' cameras every tick
 // World-to-clip (record +0x100, row vectors, reversed Z) of each eye for the tick being drawn, including an eye not drawn.
 static float g_rbVP[2][16];
-static std::atomic<int> g_rbFilter{0};  // build 88: 3 = 5-tap Catmull-Rom (Test row Rebuilt sharpness, Sharp)
+static std::atomic<int> g_rbFilter{3};  // build 88: 3 = 5-tap Catmull-Rom (Experimental row Rebuilt sharpness, Sharp); build 89: default
   // build 67 lab `rbfilter`: 1 Catmull-Rom colour fetch (scored 0.1-0.3 dB worse than bilinear on RigB), 0 bilinear
 static bool g_rbVizAll = false;  // lab `rbviz 1`: every rebuilt eye shows where its pixels came from (build 68)
 static int g_rbEdgeB = -1;            // lab `rbpairp near move lum edge`: paired second picture's outline rules (-1: same)
