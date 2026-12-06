@@ -792,3 +792,19 @@ Steve's snapshot 20261205_072253 (Rebuilt Stereo, in play): the sky in the left 
 
 ## 2026-12-06 correction: the held picture is one tick old
 - Reference 2.23 (REBUILT_STEREO.md) and this game's own Ghost captures of 2026-12-05 (evidence\WoLongVR\2026-12-05\ghost_ws*, GHOSTCAP lines): every rebuilt eye came from the eye drawn one tick earlier; the draw counter steps by 2 a tick. So the rebuilt eye's held picture is ONE tick old. Only each eye's DLSS history (its own last draw) is two ticks old. Notes above that say "two ticks" about DLSS history or the eye's own camera motion over its last draw stay right; the one that said the held picture is two ticks old (2026-12-05 cause paragraph) is corrected in place.
+
+## 2026-12-06 build 87: DLSS jitter probe (exe 1.0.26.0, sha256 43600c45...e16fbb)
+Lab `jitprobe 1` (log only), `tools/jit.sh`, RigB 72 Hz, Steve's RigA ini with World scale 1, fort start; per DLSS mode and stereo mode: 12 s probe off standing, 12 s probe on standing, 12 s full-speed right-stick spin. Log `evidence\WoLongVR\2026-12-06\jit\jit.log` (166 JITPROBE lines, both eyes, both modes). Verified live.
+- **The jitter table is not 64 entries.** The index (renderer +0xd98) runs 1..N and wraps to 1: N = 25 at DLSS Balanced, 73 at Ultra Performance (largest index 25 / 73). Index 0 is never used.
+- **No split.** Each eye's index steps by 1 per own draw in both modes (Rebuilt, Balanced: R 17 18 19 ... 24, L 18 19 ... 25; the same at Ultra Performance), so each eye walks the whole table over the whole pixel. Hist bit 8 (the drawn eye takes the index saved by the other eye's last draw) makes the eyes share one sequence one step apart, not halve it. With 25 or 73 entries (odd) a parity split could not happen anyway.
+
+| DLSS | mode | eye | mean x px | mean y px | share x>=0 | share y>=0 | distinct indices / 64 draws |
+|---|---|---|---|---|---|---|---|
+| Balanced | Native | L, R | -0.016 to -0.032 | -0.010 to -0.027 | 52-53 % | 47-50 % | 25 |
+| Balanced | Rebuilt | L, R | -0.016 to -0.032 | -0.010 to -0.027 | 52-53 % | 47-50 % | 25 |
+| Ultra Perf. | Native | L, R | -0.007 to -0.016 | -0.006 to -0.011 | 50-52 % | 48-50 % | 64 |
+| Ultra Perf. | Rebuilt | L, R | -0.007 to -0.012 | -0.006 to -0.011 | 50 % | 48 % | 64 |
+
+- **Projection check:** the small negative means are the Halton points' own bias, not a projection offset: Halton(2,3) points 1..25 minus 0.5 average -0.0225 / -0.0185 px (measured over the full cycle -0.021 / -0.019); points 1..73 about -0.007 / -0.013 (measured -0.007 to -0.016). Each 64-draw window covers a different part of the cycle, hence the spread. So the jitter the game sends matches its own table; no sign that the captured projection differs from the one depth was drawn with.
+- **Cost:** GPU busy per draw, probe off vs on standing: Native Balanced 8.40-8.55 / 8.50-8.56 ms, Rebuilt Balanced 10.73-11.11 / 11.08-11.10, Native Ultra Perf. 6.22-6.77 / 6.74-6.88, Rebuilt Ultra Perf. 9.30-9.31 / 9.26-9.30. Same within noise.
+- Step 1 of the borrow plan is closed: the alternating-eye jitter split does not happen in Wo Long; no table rewrite needed.

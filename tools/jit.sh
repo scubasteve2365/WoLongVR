@@ -13,7 +13,7 @@ for dl in bal up; do
   [ $dl = up ] && { $L cmd "dlsslive 4" >/dev/null; sleep 6; }
   for st in 0 1; do
     $L cmd "stereo $st" >/dev/null; sleep 6
-    $L cmd "lab mark $dl stereo $st probe off" >/dev/null; sleep 12
+    sleep 12
     $L cmd "jitprobe 1" >/dev/null; sleep 12
     $L pad "rs:1,0:12000" >/dev/null; sleep 1
     $L cmd "jitprobe 0" >/dev/null; sleep 2

@@ -6,6 +6,11 @@ Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
 **Now (2026-12-05, early):** build 77 on RigA (xinput1_4.dll sha256 aac77cc32d10cb5d..., commit f003e7d): build 76 plus the ghosting thread's Test > Rebuilt hair fill (ini RbClose, default On, commit 2c67fc4). Smoke clean at 72 Hz (`evidence/WoLongVR/2026-12-04/b77/smoke.log`): native 3 to 8 ms per draw, Rebuilt 8.3 to 10 ms.
 
+## Build 87 (2026-12-06, lab only, not handed off)
+- Rebuilt Stereo borrow plan step 1: log-only DLSS jitter probe (lab `jitprobe 0/1`, default 0) and lab `stereo 0/1`. Result: no split. The jitter index runs 1..25 (Balanced) or 1..73 (Ultra Performance), each eye steps through every entry in both modes, shares 50-53 % on both axes, means equal the Halton table's own bias. Probe costs nothing measurable. RE_NOTES 2026-12-06.
+- Correction: the rebuilt eye's held picture is one tick old (only each eye's DLSS history is two ticks old). RE_NOTES fixed.
+- RigA still has 1.0 (build 86).
+
 ## 1.0 (2026-12-05, released, xinput1_4.dll sha256 32660b96a2efea59..., zip WoLongVR-1.0.zip sha256 eb8e09acacfb8d3c...)
 - Build 86 plus version "1.0" and a shorter Cutscene smoothing text. Steve said ship after build 85's two fixes.
 - Steve, build 85 (Pimax then Quest 3): entry 2 still fast at the start; black blocks beside the cutscene screen on Quest.
