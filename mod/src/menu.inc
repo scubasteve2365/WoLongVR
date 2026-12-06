@@ -6,6 +6,7 @@
 static void DevSetRbClose(int on);  // ghost 74g6 (main.cpp)
 
 // ---------------------------------------------------------------- settings (WoLongVR.ini [Settings], saved on change)
+static int DevRbFilter(); static void DevSetRbFilter(int v);  // build 88: Rebuilt sharpness (main.cpp)
 struct Settings {
     float resolution = 1.0f;          // eye size = OpenXR's recommended size times this (next launch)
     int hudMode = 0;                  // 0 Fixed in the room, 1 Follows head
@@ -50,6 +51,7 @@ static void LoadSettings() {
     g_set.shadowDist = (int)IniF(L"ShadowDistance", 0.0f); if (g_set.shadowDist < 0 || g_set.shadowDist > 3) g_set.shadowDist = 0;
     g_set.restFilter = (int)IniF(L"RestFilter", 0.0f) ? 1 : 0;
     g_set.cutScreen = (int)IniF(L"CutsceneView", 0.0f) ? 1 : 0;
+    { int f = (int)IniF(L"RbFilter", 0.0f); if (f != 0 && f != 1 && f != 3) f = 0; DevSetRbFilter(f); }  // build 88
     g_set.cinSmooth = (int)IniF(L"CutsceneSmoothing", 2.0f); if (g_set.cinSmooth < 0 || g_set.cinSmooth > 2) g_set.cinSmooth = 2; wxr::SetCinSmooth(g_set.cinSmooth);
     g_set.rbClose = 1; DevSetRbClose(1);  // build 83: hair fill always on (Steve: no row)
     g_set.dlss = (int)IniF(L"Dlss", 2.0f); if (g_set.dlss < 0 || g_set.dlss > 5) g_set.dlss = 2;
@@ -105,6 +107,7 @@ static bool DevShadowFlat(); static void DevSetShadowFlat(bool on);
 static bool DevCastAll(); static void DevSetCastAll(bool on);
 static bool DevCacheFix(); static void DevSetCacheFix(bool on);
 static bool DevRebuilt(); static void DevSetRebuilt(bool on);
+
 static int DevRbMotion(); static void DevSetRbMotion(int v); static int DevRbEdge(); static void DevSetRbEdge(int v); static void DevSetRbClose(int on);
 static bool DevShadowNear(); static void DevSetShadowNear(bool on);
 
@@ -149,7 +152,8 @@ static void Build() {
             {"HUD distance", Value, "How far the HUD panel stands in front of you, in metres."}}},
         {"Experimental", {
             {"Cutscenes", Value, "How the game's in-engine cutscenes (story scenes and Theater scenes drawn by the game, not the videos) are shown. Screen: on a big screen in a black void, where the HUD sits, like the videos. The game plays them at 30 frames a second, which judders less on a screen, and the cutscene camera cannot make you cross-eyed. 3D: all around you in 3D, at the game's 30 frames a second. Screen is the default. Takes effect at once. Saved."},
-            {"Cutscene smoothing", Value, "Cutscenes on the Screen only. The game draws them 30 times a second. Motion (default): the frames in between are made by following how things move, so pans look smooth. Blend: two frames mixed (soft on fast movement). Off: each game frame held until the next (choppy). Takes effect at once. Saved."}}},
+            {"Cutscene smoothing", Value, "Cutscenes on the Screen only. The game draws them 30 times a second. Motion (default): the frames in between are made by following how things move, so pans look smooth. Blend: two frames mixed (soft on fast movement). Off: each game frame held until the next (choppy). Takes effect at once. Saved."},
+            {"Rebuilt sharpness", Value, "Rebuilt Stereo only, a test. How the rebuilt eye reads the picture it is made from. Soft (default): one smooth fetch, the rebuilt frames are a little softer than the drawn ones, which can look like a faint pulse while you move. Sharp: a 5-tap sharper fetch. Sharper: a 9-tap one. Compare while moving your head and turning: ground texture, branches, your character's edges. Takes effect at once. Saved."}}},
         {"Mod Menu", {
             {"Menu size", Value, "Size of this menu. It has its own place, separate from the HUD."},
             {"Menu left / right", Value, "Moves this menu left or right, in metres."},
@@ -188,6 +192,7 @@ static void ValueText(const std::string& l, char* out, size_t n) {
         const int now = GetPrivateProfileIntW(L"Settings", L"LoadPreset", 0, (g_dir + L"\\WoLongVR.ini").c_str());
         sprintf_s(out, n, "%s", now == (l == "Load VR baseline settings" ? 1 : 2) ? "Next launch" : ""); }
     else if (l == "Rebuilt hair fill") sprintf_s(out, n, "%s", g_set.rbClose ? "On" : "Off");
+    else if (l == "Rebuilt sharpness") sprintf_s(out, n, "%s", DevRbFilter() == 3 ? "Sharp" : DevRbFilter() == 1 ? "Sharper" : "Soft");
     else if (l == "Ghost capture") { int ph = wxr::GhostPhase(); sprintf_s(out, n, "%s", ph == 1 ? "Armed" : ph >= 2 ? "Capturing" : g_ghostTaken ? "Off (capture taken)" : "Off"); }
     else if (l == "Rebuilt outline") sprintf_s(out, n, "%s", DevRbEdge() == 18 ? "Fill gaps" : DevRbEdge() == 6 ? "Full" : DevRbEdge() == 2 ? "Character only" : "Off");
     else if (l == "Rebuilt motion") { static const char* k[6] = {"Game's", "Fix", "Camera only", "Doubled", "Matched + DLSS", "Matched"}; int m = DevRbMotion(); sprintf_s(out, n, "%s", k[m >= 0 && m < 6 ? m : 0]); }
@@ -225,6 +230,8 @@ static void Change(const std::string& l, int dir) {
     else if (l == "Shadow distance") g_set.shadowDist = (g_set.shadowDist + dir + 4) % 4;
     else if (l == "Stereo") { DevSetRebuilt(!DevRebuilt()); return; }
     else if (l == "Rebuilt edge margin") { g_set.rbEdgeMargin = (g_set.rbEdgeMargin + dir + 3) % 3; wchar_t b[8]; swprintf_s(b, L"%d", g_set.rbEdgeMargin); WritePrivateProfileStringW(L"Settings", L"RbEdgeMargin", b, (g_dir + L"\\WoLongVR.ini").c_str()); Log("MENU Rebuilt edge margin -> %d", g_set.rbEdgeMargin); return; }
+    else if (l == "Rebuilt sharpness") { static const int k[3] = {0, 3, 1}; int c = DevRbFilter() == 3 ? 1 : DevRbFilter() == 1 ? 2 : 0; c = (c + dir + 3) % 3; DevSetRbFilter(k[c]);
+        WritePrivateProfileStringW(L"Settings", L"RbFilter", k[c] == 3 ? L"3" : k[c] == 1 ? L"1" : L"0", (g_dir + L"\\WoLongVR.ini").c_str()); Log("MENU Rebuilt sharpness %s", c == 1 ? "Sharp" : c == 2 ? "Sharper" : "Soft"); }
     else if (l == "Rebuilt hair fill") { g_set.rbClose = g_set.rbClose ? 0 : 1; DevSetRbClose(g_set.rbClose); Log("MENU Rebuilt hair fill %s", g_set.rbClose ? "On" : "Off"); }
     else if (l == "Ghost capture") {
         if (wxr::GhostPhase() == 1) { wxr::GhostArm(false); Log("MENU Ghost capture -> Off"); }

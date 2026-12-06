@@ -40,7 +40,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 87";
+static const char* kVersion = "build 88";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -1172,6 +1172,8 @@ static void DevSetRbEdge(int v) { g_rbEdge = v; }
 static void DevSetRbClose(int on) { g_rbCloseR = on ? 2 : 0; g_rbCloseMin = 8; }  // ghost 74g6: Test > Rebuilt hair fill (lab `rbclose r min` for other radii)
 static float EyeScale() { return g_set.resolution * (1.f + g_rbMarginLaunch); }
 static bool DevRebuilt() { return g_altEye && g_rbMode >= 2; }
+static int DevRbFilter() { return g_rbFilter.load(); }
+static void DevSetRbFilter(int v) { g_rbFilter = v; }
 static void DevSetRebuilt(bool on) {
     bool have; { std::lock_guard<std::mutex> lk(g_rbMx); have = g_rbTag[0].res && g_rbTag[1].res; }
     if (on && !have && g_slState) *g_slState = 0;  // DLSS setup again, so its depth and motion tags are seen
@@ -2634,7 +2636,7 @@ static void Command(const std::string& line) {
     else if (c == "rbothercam") g_rbOtherCam = (int)a;
     else if (c == "vdlog") g_vdLog = (int)a;
     else if (c == "histb") g_histB = (int)a;
-    else if (c == "rbfilter") g_rbFilter = (int)a;
+    else if (c == "rbfilter") { g_rbFilter = (int)a; Log("LAB rbfilter %d", (int)a); }
     else if (c == "rbpairf") { g_rbFiltB = (int)a; g_rbVizB = a < 0; }
     else if (c == "rbmargin") g_rbMargin = a;
     else if (c == "slconst") g_slConstLog = (int)a;

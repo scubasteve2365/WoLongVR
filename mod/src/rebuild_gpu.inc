@@ -4,7 +4,8 @@
 // ---------------------------------------------------------------- step 3: both eyes' cameras every tick
 // World-to-clip (record +0x100, row vectors, reversed Z) of each eye for the tick being drawn, including an eye not drawn.
 static float g_rbVP[2][16];
-static std::atomic<int> g_rbFilter{0};  // build 67 lab `rbfilter`: 1 Catmull-Rom colour fetch (scored 0.1-0.3 dB worse than bilinear on RigB), 0 bilinear
+static std::atomic<int> g_rbFilter{0};  // build 88: 3 = 5-tap Catmull-Rom (Test row Rebuilt sharpness, Sharp)
+  // build 67 lab `rbfilter`: 1 Catmull-Rom colour fetch (scored 0.1-0.3 dB worse than bilinear on RigB), 0 bilinear
 static bool g_rbVizAll = false;  // lab `rbviz 1`: every rebuilt eye shows where its pixels came from (build 68)
 static int g_rbEdgeB = -1;            // lab `rbpairp near move lum edge`: paired second picture's outline rules (-1: same)
 static std::atomic<int> g_rbEdge{18};  // ghost 74g8 default 18 (Fill gaps: no character copy at any World scale, RE_NOTES 2026-12-05); build 74 was 2;  // build 74 default 2 (Steve, build 73: Full shimmers more on branches); 6 = own empty (2) + held colour next to a nearer depth step (4)  // lab `rbedge`: build 71 outline rules (bit 1 own nearer at centre, bit 2 own empty)
@@ -75,7 +76,13 @@ static const char kRbHlsl[] =
 "    float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);\n"
 "    float2 w12 = w1 + w2, o12 = w2 / w12;\n"
 "    float2 p0 = (t1 - 1) / sz, p3 = (t1 + 2) / sz, p12 = (t1 + o12) / sz;\n"
-"    float4 r = t.SampleLevel(lin, float2(p0.x, p0.y), 0) * w0.x * w0.y + t.SampleLevel(lin, float2(p12.x, p0.y), 0) * w12.x * w0.y + t.SampleLevel(lin, float2(p3.x, p0.y), 0) * w3.x * w0.y\n"
+"    float4 r;\n"
+"    if (fm == 3) {  // build 88: 5 taps (the 9 without the corners), weights renormalised\n"
+"        float wc = w12.x * w12.y, wu = w12.x * w0.y, wd = w12.x * w3.y, wl = w0.x * w12.y, wr = w3.x * w12.y;\n"
+"        r = (t.SampleLevel(lin, p12, 0) * wc + t.SampleLevel(lin, float2(p12.x, p0.y), 0) * wu + t.SampleLevel(lin, float2(p12.x, p3.y), 0) * wd\n"
+"           + t.SampleLevel(lin, float2(p0.x, p12.y), 0) * wl + t.SampleLevel(lin, float2(p3.x, p12.y), 0) * wr) / (wc + wu + wd + wl + wr);\n"
+"    } else\n"
+"    r = t.SampleLevel(lin, float2(p0.x, p0.y), 0) * w0.x * w0.y + t.SampleLevel(lin, float2(p12.x, p0.y), 0) * w12.x * w0.y + t.SampleLevel(lin, float2(p3.x, p0.y), 0) * w3.x * w0.y\n"
 "             + t.SampleLevel(lin, float2(p0.x, p12.y), 0) * w0.x * w12.y + t.SampleLevel(lin, float2(p12.x, p12.y), 0) * w12.x * w12.y + t.SampleLevel(lin, float2(p3.x, p12.y), 0) * w3.x * w12.y\n"
 "             + t.SampleLevel(lin, float2(p0.x, p3.y), 0) * w0.x * w3.y + t.SampleLevel(lin, float2(p12.x, p3.y), 0) * w12.x * w3.y + t.SampleLevel(lin, float2(p3.x, p3.y), 0) * w3.x * w3.y;\n"
 "    int2 b = clamp(int2(t1 - 0.5), int2(0, 0), int2(os) - 2);\n"
