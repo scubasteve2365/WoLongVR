@@ -6,6 +6,12 @@ Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
 **Now (2026-12-05, early):** build 77 on RigA (xinput1_4.dll sha256 aac77cc32d10cb5d..., commit f003e7d): build 76 plus the ghosting thread's Test > Rebuilt hair fill (ini RbClose, default On, commit 2c67fc4). Smoke clean at 72 Hz (`evidence/WoLongVR/2026-12-04/b77/smoke.log`): native 3 to 8 ms per draw, Rebuilt 8.3 to 10 ms.
 
+## Builds 91 and 92 (2026-12-06, lab only, not handed off; build 92 xinput1_4.dll sha256 69345e69c5751b9a...)
+- Borrow plan step 4 (look match). Build 91: lab `lookprobe 0/1` (log LOOKPROBE). Build 92: lab `lookmatch 0/1`, paired B `lookmatchb`. Both off by default, no menu row.
+- Result: the probe found drawn-eye pixels further from the eye's next drawn frame than held pixels, but the look part of it is small (no exposure offset between the eyes), and the look match did not move drawn-eye pixels clearly closer. Paired error mixed (+0.07 dB overall, better on still sky and branches, slightly worse on the character in spins). Step 4 closed with no change. RE_NOTES 2026-12-06 builds 91 and 92.
+- RigA still has build 89. Evidence: evidence\WoLongVR about 0.2 GB after purge.
+- Lab note: main.cpp's lab command else-if chain hit the compiler's nesting limit (C1061) in build 91; new lab commands go in their own `if` above it.
+
 ## Build 90 (2026-12-06, lab only, not handed off; xinput1_4.dll sha256 e3f770bd52ceea61...)
 - Part A (Steve, borrow plan step 3): an ini with RbFilter=0 (the old Soft default) moves to Sharp once (ini key RbFilterV89=1 marks it done, log "SETTINGS Rebuilt sharpness: the old default Soft moved to Sharp (once)"). Proven on RigB: first launch migrated, second did not. Builds 88 to 90 pushed.
 - Part B, edge texels follow their colour (closed depth pass, lab `rbedgecol 0/1`, paired B `rbedgecolb`): FAILED the lab test, step 3 closed with no change. No menu row, no ini key, always off. Numbers in RE_NOTES 2026-12-06 build 90.
