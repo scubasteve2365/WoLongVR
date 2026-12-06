@@ -40,7 +40,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 89";
+static const char* kVersion = "build 90";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -1168,6 +1168,8 @@ static int DevRbMotion() { return g_rbMvFixOn.load(); }
 static void DevSetRbMotion(int v) { g_rbMvFixOn = v; g_rbObjScale = 2.0f; }
 // Test row "Rebuilt outline" (build 71): 2 = own picture empty at this texel -> drawn eye (paired: box -0.6 to -0.8 points)
 static int DevRbEdge() { return g_rbEdge.load(); }
+static int DevRbEdgeCol() { return g_rbEdgeCol.load(); }
+static void DevSetRbEdgeCol(int v) { g_rbEdgeCol = v; }
 static void DevSetRbEdge(int v) { g_rbEdge = v; }
 static void DevSetRbClose(int on) { g_rbCloseR = on ? 2 : 0; g_rbCloseMin = 8; }  // ghost 74g6: Test > Rebuilt hair fill (lab `rbclose r min` for other radii)
 static float EyeScale() { return g_set.resolution * (1.f + g_rbMarginLaunch); }
@@ -2630,6 +2632,8 @@ static void Command(const std::string& line) {
     else if (c == "aimlog") g_aimLog = (int)a;
     else if (c == "rbjit") g_rbJitSign = a;
     else if (c == "rbclose") { g_rbCloseR = (int)a; if (b > 0) g_rbCloseMin = (int)b; Log("LAB close depth r %d min %d", g_rbCloseR.load(), g_rbCloseMin.load()); }
+    else if (c == "rbedgecol") { g_rbEdgeCol = (int)a; Log("LAB rbedgecol %d", (int)a); }
+    else if (c == "rbedgecolb") { g_rbEdgeColB = (int)a; Log("LAB paired B edge colour %d", (int)a); }
     else if (c == "rbcloseb") { g_rbCloseRB = (int)a; if (b > 0) g_rbCloseMinB = (int)b; Log("LAB paired B close depth r %d min %d", g_rbCloseRB.load(), g_rbCloseMinB.load()); }
     else if (c == "rbclosetol") { g_rbCloseTol = a; Log("LAB close tolerance %.3f", a); }
     else if (c == "rbjitb") { if (line.find("off") != std::string::npos) g_rbJitBOn = 0; else { g_rbJitBx = a; g_rbJitBy = b; g_rbJitBOn = 1; } Log("LAB paired B jitter sign %s x %.0f y %.0f", g_rbJitBOn ? "on" : "off", g_rbJitBx.load(), g_rbJitBy.load()); }

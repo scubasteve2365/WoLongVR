@@ -6,7 +6,7 @@
 static void DevSetRbClose(int on);  // ghost 74g6 (main.cpp)
 
 // ---------------------------------------------------------------- settings (WoLongVR.ini [Settings], saved on change)
-static int DevRbFilter(); static void DevSetRbFilter(int v);  // build 88: Rebuilt sharpness (main.cpp)
+static int DevRbFilter(); static void DevSetRbFilter(int v); static int DevRbEdgeCol(); static void DevSetRbEdgeCol(int v);  // build 88: Rebuilt sharpness (main.cpp)
 struct Settings {
     float resolution = 1.0f;          // eye size = OpenXR's recommended size times this (next launch)
     int hudMode = 0;                  // 0 Fixed in the room, 1 Follows head
@@ -51,7 +51,12 @@ static void LoadSettings() {
     g_set.shadowDist = (int)IniF(L"ShadowDistance", 0.0f); if (g_set.shadowDist < 0 || g_set.shadowDist > 3) g_set.shadowDist = 0;
     g_set.restFilter = (int)IniF(L"RestFilter", 0.0f) ? 1 : 0;
     g_set.cutScreen = (int)IniF(L"CutsceneView", 0.0f) ? 1 : 0;
-    { int f = (int)IniF(L"RbFilter", 3.0f); if (f != 0 && f != 1 && f != 3) f = 3; DevSetRbFilter(f); Log("SETTINGS Rebuilt sharpness %s (RbFilter %d)", f == 3 ? "Sharp" : f == 1 ? "Sharper" : "Soft", f); }  // build 88; build 89 default Sharp (Steve)
+    { int f = (int)IniF(L"RbFilter", 3.0f); if (f != 0 && f != 1 && f != 3) f = 3;
+      if (IniF(L"RbFilterV89", 0.0f) == 0.0f) {  // build 90: Soft (0) was the default until build 88; move it to Sharp once
+        if (f == 0) { f = 3; WritePrivateProfileStringW(L"Settings", L"RbFilter", L"3", IniPath().c_str()); Log("SETTINGS Rebuilt sharpness: the old default Soft moved to Sharp (once)"); }
+        WritePrivateProfileStringW(L"Settings", L"RbFilterV89", L"1", IniPath().c_str()); }
+ DevSetRbFilter(f); Log("SETTINGS Rebuilt sharpness %s (RbFilter %d)", f == 3 ? "Sharp" : f == 1 ? "Sharper" : "Soft", f); }  // build 88; build 89 default Sharp (Steve)
+    DevSetRbEdgeCol(IniF(L"RbEdgeCol", 0.0f) != 0.0f ? 1 : 0); Log("SETTINGS Rebuilt outline %s", DevRbEdgeCol() ? "Fill gaps + edge colour" : "Fill gaps");  // build 90
     g_set.cinSmooth = (int)IniF(L"CutsceneSmoothing", 2.0f); if (g_set.cinSmooth < 0 || g_set.cinSmooth > 2) g_set.cinSmooth = 2; wxr::SetCinSmooth(g_set.cinSmooth);
     g_set.rbClose = 1; DevSetRbClose(1);  // build 83: hair fill always on (Steve: no row)
     g_set.dlss = (int)IniF(L"Dlss", 2.0f); if (g_set.dlss < 0 || g_set.dlss > 5) g_set.dlss = 2;
@@ -153,6 +158,7 @@ static void Build() {
         {"Experimental", {
             {"Cutscenes", Value, "How the game's in-engine cutscenes (story scenes and Theater scenes drawn by the game, not the videos) are shown. Screen: on a big screen in a black void, where the HUD sits, like the videos. The game plays them at 30 frames a second, which judders less on a screen, and the cutscene camera cannot make you cross-eyed. 3D: all around you in 3D, at the game's 30 frames a second. Screen is the default. Takes effect at once. Saved."},
             {"Cutscene smoothing", Value, "Cutscenes on the Screen only. The game draws them 30 times a second. Motion (default): the frames in between are made by following how things move, so pans look smooth. Blend: two frames mixed (soft on fast movement). Off: each game frame held until the next (choppy). Takes effect at once. Saved."},
+            {"Rebuilt outline", Value, "Rebuilt Stereo only, a test. How the rebuilt eye treats the edges of things. Fill gaps (default): fills the gaps beside edges from the drawn eye. Fill gaps + edge colour: also moves each edge texel with the thing whose colour it carries, which should stop thin doubled copies of branches and outlines in fast turns. Compare on trees while turning fast. Takes effect at once. Saved."},
             {"Rebuilt sharpness", Value, "Rebuilt Stereo only. How the rebuilt eye reads the picture it is made from. Sharp (default): a 5-tap fetch that keeps the rebuilt frames about as sharp as the drawn ones, at no measurable cost. Soft: one smooth fetch, a little softer, which can look like a faint pulse while you move. Sharper: a 9-tap fetch, no better than Sharp and a little slower. Compare while moving your head and turning: ground texture, branches, your character's edges. Takes effect at once. Saved."}}},
         {"Mod Menu", {
             {"Menu size", Value, "Size of this menu. It has its own place, separate from the HUD."},
@@ -194,6 +200,7 @@ static void ValueText(const std::string& l, char* out, size_t n) {
     else if (l == "Rebuilt hair fill") sprintf_s(out, n, "%s", g_set.rbClose ? "On" : "Off");
     else if (l == "Rebuilt sharpness") sprintf_s(out, n, "%s", DevRbFilter() == 3 ? "Sharp" : DevRbFilter() == 1 ? "Sharper" : "Soft");
     else if (l == "Ghost capture") { int ph = wxr::GhostPhase(); sprintf_s(out, n, "%s", ph == 1 ? "Armed" : ph >= 2 ? "Capturing" : g_ghostTaken ? "Off (capture taken)" : "Off"); }
+    else if (l == "Rebuilt outline" && DevRbEdge() == 18) sprintf_s(out, n, "%s", DevRbEdgeCol() ? "Fill gaps + edge colour" : "Fill gaps");
     else if (l == "Rebuilt outline") sprintf_s(out, n, "%s", DevRbEdge() == 18 ? "Fill gaps" : DevRbEdge() == 6 ? "Full" : DevRbEdge() == 2 ? "Character only" : "Off");
     else if (l == "Rebuilt motion") { static const char* k[6] = {"Game's", "Fix", "Camera only", "Doubled", "Matched + DLSS", "Matched"}; int m = DevRbMotion(); sprintf_s(out, n, "%s", k[m >= 0 && m < 6 ? m : 0]); }
     else if (l == "Shadow cache fix") sprintf_s(out, n, "%s", DevCacheFix() ? "On" : "Off");
@@ -237,7 +244,8 @@ static void Change(const std::string& l, int dir) {
         if (wxr::GhostPhase() == 1) { wxr::GhostArm(false); Log("MENU Ghost capture -> Off"); }
         else if (wxr::GhostPhase() == 0) { bool ok = wxr::GhostArm(true); if (ok) g_ghostTaken = false; Log("MENU Ghost capture -> %s", ok ? "Armed" : "could not arm (VR not running)"); }
         return; }
-    else if (l == "Rebuilt outline") { { int e = DevRbEdge(), i = e == 18 ? 3 : e == 6 ? 2 : e == 2 ? 1 : 0; static const int v[4] = {0, 2, 6, 18}; DevSetRbEdge(v[(i + dir + 4) % 4]); } Log("MENU Rebuilt outline -> %d", DevRbEdge()); return; }
+    else if (l == "Rebuilt outline") { DevSetRbEdge(18); DevSetRbEdgeCol(!DevRbEdgeCol()); WritePrivateProfileStringW(L"Settings", L"RbEdgeCol", DevRbEdgeCol() ? L"1" : L"0", IniPath().c_str()); Log("MENU Rebuilt outline %s", DevRbEdgeCol() ? "Fill gaps + edge colour" : "Fill gaps"); return; }  // build 90: two choices
+    else if (l == "Rebuilt outline old") { { int e = DevRbEdge(), i = e == 18 ? 3 : e == 6 ? 2 : e == 2 ? 1 : 0; static const int v[4] = {0, 2, 6, 18}; DevSetRbEdge(v[(i + dir + 4) % 4]); } Log("MENU Rebuilt outline -> %d", DevRbEdge()); return; }
     else if (l == "Rebuilt motion") { DevSetRbMotion((DevRbMotion() + dir + 6) % 6); Log("MENU Rebuilt motion -> %d", DevRbMotion()); return; }
     else if (l == "Shadow cache fix") { DevSetCacheFix(!DevCacheFix()); Log("MENU Shadow cache fix -> %s", DevCacheFix() ? "On" : "Off"); return; }
     else if (l == "Shadow sync") { DevSetShadowLock(!DevShadowLock()); Log("MENU Shadow sync -> %s", DevShadowLock() ? "On" : "Off"); return; }

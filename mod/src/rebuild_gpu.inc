@@ -437,6 +437,7 @@ static std::atomic<uint64_t> c_rbMvFix{0};
 // depth and the motion vector of the texel that supplied it. Lab `rbclose r min` / `rbcloseb r min` (paired B).
 static const char kRbCloseHlsl[] =
 "cbuffer C : register(b0) { float4 s0[16]; uint2 ds; uint2 os; float4 s1[19]; uint closeR; uint closeMin; float closeTol; float closeFar; };\n"
+"Texture2D<float4> inC : register(t0);\n"
 "Texture2D<float> inD : register(t1);\n"
 "Texture2D<float2> inM : register(t4);\n"
 "RWTexture2D<float> outD : register(u0);\n"
@@ -456,10 +457,25 @@ static const char kRbCloseHlsl[] =
 "            else if (y2 == 0 && x2 > 0) side |= 16u; else if (y2 == 0 && x2 < 0) side |= 32u; else if (x2 == 0 && y2 > 0) side |= 64u; else if (x2 == 0 && y2 < 0) side |= 128u;\n"
 "        }\n"
 "        bool opp = (side & 3u) == 3u || (side & 12u) == 12u || (side & 48u) == 48u || (side & 192u) == 192u;\n"
-"        if (cnt >= closeMin && opp) { od = nb; om = inM[ni]; }\n"
+"        if (cnt >= (closeMin & 0xffffu) && opp) { od = nb; om = inM[ni]; }\n"
+"    }\n"
+"    if (closeMin >> 16) {  // build 90: edge texels follow their colour (after the hair fill)\n"
+"        float best = od * closeTol; int2 nn = int2(-1, -1);\n"
+"        for (int y3 = -2; y3 <= 2; y3++) for (int x3 = -2; x3 <= 2; x3++) { int2 t = clamp(int2(id) + int2(x3, y3), int2(0, 0), int2(ds) - 1); float v = inD[t]; if (v > best) { best = v; nn = t; } }\n"
+"        if (nn.x >= 0) {\n"
+"            int2 f = clamp(2 * int2(id) - nn, int2(0, 0), int2(ds) - 1);\n"
+"            if (inD[f] <= od * closeTol) {\n"
+"                float2 sc = float2(os) / float2(ds);\n"
+"                float3 c0 = inC.Load(int3(min(uint2((float2(id) + 0.5) * sc), os - 1), 0)).rgb;\n"
+"                float3 cn = inC.Load(int3(min(uint2((float2(nn) + 0.5) * sc), os - 1), 0)).rgb;\n"
+"                float3 cf = inC.Load(int3(min(uint2((float2(f) + 0.5) * sc), os - 1), 0)).rgb;\n"
+"                if (dot(c0 - cn, c0 - cn) < dot(c0 - cf, c0 - cf)) { od = inD[nn]; om = inM[nn]; }\n"
+"            }\n"
+"        }\n"
 "    }\n"
 "    outD[id] = od; outM[id] = om;\n"
 "}\n";
+static std::atomic<int> g_rbEdgeCol{0}; static int g_rbEdgeColB = -1;  // build 90: edge colour rule (lab rbedgecol, paired B rbedgecolb; menu Rebuilt outline)
 static std::atomic<int> g_rbCloseR{0}, g_rbCloseMin{3}, g_rbCloseRB{-1}, g_rbCloseMinB{3}; static std::atomic<float> g_rbCloseTol{1.07f};
 static ID3D12PipelineState* g_rbPsoClose = nullptr; static ID3D12DescriptorHeap* g_rbHeapC = nullptr;
 static ID3D12Resource *g_rbCD[2] = {}, *g_rbCM[2] = {};
@@ -696,7 +712,9 @@ static bool RbRunAs(ID3D12CommandQueue* q, int src, int dst, int mode, bool seco
     k.closeR = (uint32_t)(second && g_rbCloseRB >= 0 ? g_rbCloseRB.load() : g_rbCloseR.load()); k.closeMin = (uint32_t)(second && g_rbCloseRB >= 0 ? g_rbCloseMinB.load() : g_rbCloseMin.load());
     k.closeTol = g_rbCloseTol; k.closeFar = second && g_rbNearB > 0 ? g_rbNearB : g_rbNearer.load();
     k.gapR = RbGapReach(mVP[src], mVP[dst], g_rbW); k.skySel = (uint32_t)(second && g_rbSkyB >= 0 ? g_rbSkyB : g_rbSky.load());
-    bool closeOn = k.closeR > 0 && g_rbPsoClose && g_rbHeapC;
+    const bool edgeCol = (second && g_rbEdgeColB >= 0 ? g_rbEdgeColB : g_rbEdgeCol.load()) != 0;
+    if (edgeCol) k.closeMin |= 1u << 16;
+    bool closeOn = (k.closeR > 0 || edgeCol) && g_rbPsoClose && g_rbHeapC;
     if (closeOn && (!g_rbCD[0] || g_rbCD[0]->GetDesc().Width != g_rbW || g_rbCD[0]->GetDesc().Height != g_rbH)) {
         for (int e = 0; e < 2; e++) {
             // build 78: the old ones are NOT released. A rebuild list that reads them may still be in flight on the GPU when the
@@ -737,6 +755,7 @@ static bool RbRunAs(ID3D12CommandQueue* q, int src, int dst, int mode, bool seco
             int e = eyes[i];
             D3D12_CPU_DESCRIPTOR_HANDLE c = g_rbHeapC->GetCPUDescriptorHandleForHeapStart(); c.ptr += (SIZE_T)g_rbInc * (24 * a + 12 * i);
             D3D12_CPU_DESCRIPTOR_HANDLE c1 = c, c4 = c, u0 = c, u1 = c; c1.ptr += g_rbInc * 1; c4.ptr += g_rbInc * 4; u0.ptr += g_rbInc * 6; u1.ptr += g_rbInc * 7;
+            sv.Format = cd.Format; g_rbDev->CreateShaderResourceView(g_saveTex[e], &sv, c);  // build 90: colour for the edge rule
             sv.Format = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS; g_rbDev->CreateShaderResourceView(g_rbDepth[e], &sv, c1);
             sv.Format = DXGI_FORMAT_R16G16_FLOAT; g_rbDev->CreateShaderResourceView(g_rbMv[e], &sv, c4);
             D3D12_UNORDERED_ACCESS_VIEW_DESC cu{}; cu.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
