@@ -835,3 +835,26 @@ xinput1_4.dll sha256 83e6b6563039a2e87b22b6c4e4b3d90a9bb56f146ca65ec55d3d8698bab
 - **Decision:** Sharp passes all three rules (closer to 1, inside the guard, under 0.1 ms). Handed to RigA as build 88 with the row; default stays Soft until Steve picks. Sharper gives nothing over Sharp and costs more.
 - **Side note:** C: fell to 2.8 GB mid-run (cause not found); deleted 658 old bmp files in evidence\WoLongVR6-11-29 (CLEANUP_LOG.md), C: back to about 40 GB.
 - **Steve's headset check (build 88, RigA, Pimax, DLSS Performance):** could not see a difference between the three. Decision: Sharp becomes the default as a standard (no cost). Build 89 ships it; RigB smoke log `SETTINGS Rebuilt sharpness Sharp (RbFilter 3)` with no RbFilter key.
+
+
+## 2026-12-06 build 90: edge texels follow their colour (borrow plan step 3), WoLong.exe 1.0.26.0
+
+Build 90 lab dll sha256 8b3b9b1e428d756e95d7e66fc0f8db011ce0f17495299b0adbdae37384c424fb (with the menu row; the committed build 90 without the row is e3f770bd52ceea619fdc46d521336189c7867c2465f08a8f1172860119e30608).
+
+- **Rule (rebuild_gpu.inc kRbCloseHlsl, after the hair fill):** for each depth texel, the nearest neighbour within 2 texels that is clearly nearer (more than closeTol 1.07x, reverse Z); the far texel on the opposite side (2*id - near, must not be nearer); colours read from the eye's saved colour picture (output size) at the depth texels' centres. If this texel's colour is closer to the near one, it takes the near texel's depth and motion vector. Close pass now runs when the hair fill or the edge rule is on. Close shader compiles offline (tools/hlsl_check.py). Lab `rbedgecol 0/1`, `rbedgecolb -1/0/1` (paired B).
+- **Spot:** fort start, Steve's RigA ini of 2026-12-06 (EyeW/H 4200x3652, Sharp), camera tilted up one 200 ms stick step: bare trees with thin branches against the sky, character in the middle (tools/scout90.sh). Boxes: character x .42-.62 y .38-.72, branches x .50-.95 y .15-.45.
+- **Paired (native lab pair, A Fill gaps, B Fill gaps + edge colour, both Sharp; 24 pairs: still, sway 8 deg 1 Hz, full spins both ways twice; DLSS Balanced and Ultra Perf., World scale 1 and 3; tools/b90.sh, b90_score.py, b90_an.py):** control B = A scored exactly 0 in 3 of 4 settings; the 4th (Ultra Perf., scale 3) had a broken B capture (13 dB, a stale picture), not a rule effect. B minus A, dB (negative = edge colour worse), share of pixels off by more than 24:
+
+| Area | B - A | off > 24, A -> B |
+|---|---|---|
+| Whole eye | -0.80 | 4.69 % -> 5.57 % |
+| Character box | -0.77 | 7.51 % -> 8.35 % |
+| Branch box | -0.32 | 3.54 % -> 3.59 % |
+| Character edges | -0.48 | 14.6 % -> 15.6 % |
+| Branch edges | -0.24 | 21.3 % -> 21.8 % |
+
+  Worse in every setting (Balanced scale 1 -0.55 whole, up to Ultra Perf. scale 3 -1.02) and in every motion (still -1.82, sway -0.80, spin right -0.44, spin left -0.65 whole; branch box +0.02 only in left spins).
+- **Why (crops `C:\VRLab\evidence\WoLongVR\keep\p_up_w3_2_still_cmp.jpg`, `C:\VRLab\evidence\WoLongVR\keep\edge_fringe.jpg`):** edge colour adds a fringe of dark dotted texels outside the mace, the character's outline and the second character: background texels next to a dark object whose colour is closer to the object than to the far side get pulled forward and splatted with the object, leaving dots in the background. A likely contributor: the depth is jittered render size and the colour is DLSS output, so colour at a depth texel's centre is off by up to half a render pixel.
+- **Branch shimmer (real Rebuilt Stereo, eyesnc 16 of the branch box, rebuilt / drawn frame-to-frame change):** off 0.98-1.05, on 0.98-1.04 per motion; no difference.
+- **Cost:** not measured cleanly; the spin windows passed different scenery (off 1.32-1.72 ms, on 1.02-1.50 ms per rebuild), so on/off is inside the scene spread. Not needed: it failed on error.
+- **Decision:** fails the pass rule (B must be better or equal on outline and branch error). Step 3 closed without a change. The rule stays in code behind lab `rbedgecol` (off), no menu row.

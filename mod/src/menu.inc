@@ -56,7 +56,7 @@ static void LoadSettings() {
         if (f == 0) { f = 3; WritePrivateProfileStringW(L"Settings", L"RbFilter", L"3", IniPath().c_str()); Log("SETTINGS Rebuilt sharpness: the old default Soft moved to Sharp (once)"); }
         WritePrivateProfileStringW(L"Settings", L"RbFilterV89", L"1", IniPath().c_str()); }
  DevSetRbFilter(f); Log("SETTINGS Rebuilt sharpness %s (RbFilter %d)", f == 3 ? "Sharp" : f == 1 ? "Sharper" : "Soft", f); }  // build 88; build 89 default Sharp (Steve)
-    DevSetRbEdgeCol(IniF(L"RbEdgeCol", 0.0f) != 0.0f ? 1 : 0); Log("SETTINGS Rebuilt outline %s", DevRbEdgeCol() ? "Fill gaps + edge colour" : "Fill gaps");  // build 90
+    // build 90: edge colour (lab rbedgecol) failed its lab test (RE_NOTES 2026-12-06 build 90): no menu row, no ini key, always off
     g_set.cinSmooth = (int)IniF(L"CutsceneSmoothing", 2.0f); if (g_set.cinSmooth < 0 || g_set.cinSmooth > 2) g_set.cinSmooth = 2; wxr::SetCinSmooth(g_set.cinSmooth);
     g_set.rbClose = 1; DevSetRbClose(1);  // build 83: hair fill always on (Steve: no row)
     g_set.dlss = (int)IniF(L"Dlss", 2.0f); if (g_set.dlss < 0 || g_set.dlss > 5) g_set.dlss = 2;
@@ -158,7 +158,6 @@ static void Build() {
         {"Experimental", {
             {"Cutscenes", Value, "How the game's in-engine cutscenes (story scenes and Theater scenes drawn by the game, not the videos) are shown. Screen: on a big screen in a black void, where the HUD sits, like the videos. The game plays them at 30 frames a second, which judders less on a screen, and the cutscene camera cannot make you cross-eyed. 3D: all around you in 3D, at the game's 30 frames a second. Screen is the default. Takes effect at once. Saved."},
             {"Cutscene smoothing", Value, "Cutscenes on the Screen only. The game draws them 30 times a second. Motion (default): the frames in between are made by following how things move, so pans look smooth. Blend: two frames mixed (soft on fast movement). Off: each game frame held until the next (choppy). Takes effect at once. Saved."},
-            {"Rebuilt outline", Value, "Rebuilt Stereo only, a test. How the rebuilt eye treats the edges of things. Fill gaps (default): fills the gaps beside edges from the drawn eye. Fill gaps + edge colour: also moves each edge texel with the thing whose colour it carries, which should stop thin doubled copies of branches and outlines in fast turns. Compare on trees while turning fast. Takes effect at once. Saved."},
             {"Rebuilt sharpness", Value, "Rebuilt Stereo only. How the rebuilt eye reads the picture it is made from. Sharp (default): a 5-tap fetch that keeps the rebuilt frames about as sharp as the drawn ones, at no measurable cost. Soft: one smooth fetch, a little softer, which can look like a faint pulse while you move. Sharper: a 9-tap fetch, no better than Sharp and a little slower. Compare while moving your head and turning: ground texture, branches, your character's edges. Takes effect at once. Saved."}}},
         {"Mod Menu", {
             {"Menu size", Value, "Size of this menu. It has its own place, separate from the HUD."},
