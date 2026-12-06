@@ -42,7 +42,7 @@ def literal(text, name):
 
 
 text = open(SRC, encoding='utf-8').read()
-for name, entries in (('kRbHlsl', ['Clear', 'Splat', 'Resolve', 'SplatOwn', 'Resolve2']), ('kRbMvHlsl', ['MvTile', 'MvFix']), ('kRbCloseHlsl', ['Close']), ('kRbLookHlsl', ['LookProbe'])):
+for name, entries in (('kRbHlsl', ['Clear', 'Splat', 'Resolve', 'SplatOwn', 'Resolve2', 'LookCell']), ('kRbMvHlsl', ['MvTile', 'MvFix']), ('kRbCloseHlsl', ['Close']), ('kRbLookHlsl', ['LookProbe'])):
     if name not in text:
         continue
     src = literal(text, name)

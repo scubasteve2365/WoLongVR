@@ -215,6 +215,7 @@ static void HistLog() {
         Log("LOOKPROBE held %.4f (%.1f%%) drawn-move %.4f (%.1f%%) drawn-near %.4f (%.1f%%) gapwalk %.4f (%.1f%%) sky %.4f (%.1f%%) | tint held %.4f move %.4f near %.4f gap %.4f sky %.4f | drawn luma %.3f %.3f %.3f %.3f %.3f | cells %.0f %.0f %.0f %.0f %.0f | probes %u",
             L[0], P[0], L[1], P[1], L[2], P[2], L[3], P[3], L[4], P[4], T[0], T[1], T[2], T[3], T[4], D[0], D[1], D[2], D[3], D[4],
             g_lkAcc[2], g_lkAcc[7], g_lkAcc[12], g_lkAcc[17], g_lkAcc[22], g_lkProbes);
+        { double c = g_lkAcc[27]; Log("LOOKPROBE same surface held-drawn: luma %.4f tint %.4f signed luma %+.4f, cells %.0f, %.1f%% of pixels", c ? g_lkAcc[25] / 1024.0 / c : 0, c ? g_lkAcc[26] / 1024.0 / c : 0, c ? g_lkAcc[29] / 1024.0 / c - 1 : 0, c, px ? 100.0 * g_lkAcc[28] / px : 0); }
         for (double& v : g_lkAcc) v = 0; g_lkProbes = 0;
     }
     if (g_rbMode >= 2 && (g_rbCloseR || g_rbCloseRB >= 0)) Log("RBCLOSE closed rebuilds %llu (r %d min %d, B r %d min %d)", (unsigned long long)c_rbClose.exchange(0), g_rbCloseR.load(), g_rbCloseMin.load(), g_rbCloseRB.load(), g_rbCloseMinB.load());
