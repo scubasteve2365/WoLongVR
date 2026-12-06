@@ -208,6 +208,15 @@ static void HistLog() {
             g_rbQN[1], g_rbQN[1] ? g_rbQSum[1] / g_rbQN[1] : 0.0, g_rbQN[2], g_rbQN[2] ? g_rbQSum[2] / g_rbQN[2] : 0.0);
         for (int k = 0; k < 3; k++) { g_rbQSum[k] = 0; g_rbQN[k] = 0; }
     }
+    if (g_lookProbe && g_lkProbes) {  // build 91: per source, mean over cells of |luma diff| and |tint diff| against the next drawn frame
+        double px = 0; for (int i = 0; i < 5; i++) px += g_lkAcc[i * 5 + 3];
+        double L[5], T[5], P[5], D[5];
+        for (int i = 0; i < 5; i++) { double c = g_lkAcc[i * 5 + 2]; L[i] = c ? g_lkAcc[i * 5] / 1024.0 / c : 0; T[i] = c ? g_lkAcc[i * 5 + 1] / 1024.0 / c : 0; D[i] = c ? g_lkAcc[i * 5 + 4] / 1024.0 / c : 0; P[i] = px ? 100.0 * g_lkAcc[i * 5 + 3] / px : 0; }
+        Log("LOOKPROBE held %.4f (%.1f%%) drawn-move %.4f (%.1f%%) drawn-near %.4f (%.1f%%) gapwalk %.4f (%.1f%%) sky %.4f (%.1f%%) | tint held %.4f move %.4f near %.4f gap %.4f sky %.4f | drawn luma %.3f %.3f %.3f %.3f %.3f | cells %.0f %.0f %.0f %.0f %.0f | probes %u",
+            L[0], P[0], L[1], P[1], L[2], P[2], L[3], P[3], L[4], P[4], T[0], T[1], T[2], T[3], T[4], D[0], D[1], D[2], D[3], D[4],
+            g_lkAcc[2], g_lkAcc[7], g_lkAcc[12], g_lkAcc[17], g_lkAcc[22], g_lkProbes);
+        for (double& v : g_lkAcc) v = 0; g_lkProbes = 0;
+    }
     if (g_rbMode >= 2 && (g_rbCloseR || g_rbCloseRB >= 0)) Log("RBCLOSE closed rebuilds %llu (r %d min %d, B r %d min %d)", (unsigned long long)c_rbClose.exchange(0), g_rbCloseR.load(), g_rbCloseMin.load(), g_rbCloseRB.load(), g_rbCloseMinB.load());
     if (g_rbMode >= 2) Log("RBRING %s: rebuilds with their draw's matrices %llu, of them different from the live ones %llu, draw not in the ring %llu", g_rbRingOn ? "on" : "off (lab)", (unsigned long long)c_rbRingUse.exchange(0), (unsigned long long)c_rbRingDiff.exchange(0), (unsigned long long)c_rbRingMiss.exchange(0));
     if (g_rbMode) Log("REBUILD mode %d | per-eye copies %llu, without tags %llu | tags seen: depth %p motion %p", g_rbMode.load(), (unsigned long long)c_rbCopies.exchange(0), (unsigned long long)c_rbNoTag.exchange(0), (void*)g_rbTag[0].res, (void*)g_rbTag[1].res);

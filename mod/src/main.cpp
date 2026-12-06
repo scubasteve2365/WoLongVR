@@ -40,7 +40,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 90";
+static const char* kVersion = "build 91";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -2530,6 +2530,7 @@ static void Command(const std::string& line) {
     if (n < 1) return;
     std::string c = w;
     uint8_t* app = App();
+    if (c == "lookprobe") { g_lookProbe = (int)a; Log("LAB lookprobe %d", (int)a); }  // build 91 (own if: the else-if chain is at the compiler limit)
     if (c == "camdump") g_camDump = true;
     else if (c == "eye") g_eye = a;
     else if (c == "ctl") g_ctl = a != 0;

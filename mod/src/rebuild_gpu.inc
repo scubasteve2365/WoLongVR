@@ -45,7 +45,10 @@ static const char kRbHlsl[] =
 "    row_major float4x4 heldInv; row_major float4x4 heldVP; uint own; float nearer; uint filt; uint edge;\n"
 "    row_major float4x4 srcPrev; row_major float4x4 heldPrev; float moveThr; float lumThr; float2 srcJit;\n"
 "    float2 heldJit; float jitSign; float viz; uint closeR0; uint closeMin0; float closeTol0; float closeFar0; uint gapR; uint skySel;\n"
+"    uint look; uint lookPad0; uint lookPad1; uint lookPad2;\n"
 "};\n"
+"RWTexture2D<uint> tagOut : register(u3);  // build 91: look probe, where each rebuilt pixel came from\n"
+"void Tag(uint2 id, uint v) { if (look & 1) tagOut[id] = v; }\n"
 "Texture2D<float4> srcColor : register(t0);\n"
 "Texture2D<float> srcDepth : register(t1);\n"
 "RWTexture2D<uint> map : register(u0);\n"
@@ -307,12 +310,12 @@ float Try2(bool fromOwn, float2 n, float d, bool sky, out float2 s) {
     // The drawn eye where the held picture has nothing valid, where it sees something clearly nearer (moved in front since),
     // and for things that move by themselves (as the first resolve, own 3).
     bool takeDrawn = drawnOk && (!ownOk || cd > od * nearer || (own >= 3 && ((ko & 1) || ((kd & 1) && cd >= od * 0.97))));
-    if (takeDrawn) { outColor[id] = viz > 0 ? float4(1, 0, 0, 1) : Fetch(srcColor, sdr); return; }
-    if (ownOk) { outColor[id] = viz > 0 ? float4(0, 0.8, 0, 1) : Fetch(heldColor, so); return; }
+    if (takeDrawn) { Tag(id, (own >= 3 && ((ko & 1) || ((kd & 1) && cd >= od * 0.97))) && !(!ownOk || cd > od * nearer) ? 2 : 3); outColor[id] = viz > 0 ? float4(1, 0, 0, 1) : Fetch(srcColor, sdr); return; }
+    if (ownOk) { Tag(id, 1); outColor[id] = viz > 0 ? float4(0, 0.8, 0, 1) : Fetch(heldColor, so); return; }
     // sky (no depth, so never in a map): valid only where the source picture shows sky there too
-    if ((skySel & 4) && Try2(false, n, 0, true, s) < 1e8) { outColor[id] = viz > 0 ? float4(0.5, 0, 0, 1) : FetchSky(srcColor, s); return; }
-    if (own && Try2(true, n, 0, true, s) < 1e8) { outColor[id] = viz > 0 ? float4(0, 0.4, 0, 1) : FetchSky(heldColor, s); return; }
-    if (Try2(false, n, 0, true, s) < 1e8) { outColor[id] = viz > 0 ? float4(0.5, 0, 0, 1) : FetchSky(srcColor, s); return; }
+    if ((skySel & 4) && Try2(false, n, 0, true, s) < 1e8) { Tag(id, 5); outColor[id] = viz > 0 ? float4(0.5, 0, 0, 1) : FetchSky(srcColor, s); return; }
+    if (own && Try2(true, n, 0, true, s) < 1e8) { Tag(id, 1); outColor[id] = viz > 0 ? float4(0, 0.4, 0, 1) : FetchSky(heldColor, s); return; }
+    if (Try2(false, n, 0, true, s) < 1e8) { Tag(id, 5); outColor[id] = viz > 0 ? float4(0.5, 0, 0, 1) : FetchSky(srcColor, s); return; }
     // Seen by neither picture. Walk out in 8 directions to the first texel with a valid guess of its own (or valid sky).
     // Of those, leave out the nearest thing (the outline that uncovered this spot) and take the closest of the rest:
     // its colour is stretched over the gap.
@@ -345,7 +348,7 @@ float Try2(bool fromOwn, float2 n, float d, bool sky, out float2 s) {
     if (pick >= 0) {
         float4 col = 0;
         if (ho[pick]) col = Fetch(heldColor, hs[pick]); else col = Fetch(srcColor, hs[pick]);
-        outColor[id] = viz > 0 ? float4(0, 0, 1, 1) : col;
+        Tag(id, 4); outColor[id] = viz > 0 ? float4(0, 0, 1, 1) : col;
         return;
     }
     // last resort (nothing valid within reach): the held picture turned to this view, as the first resolve did
@@ -354,9 +357,64 @@ float Try2(bool fromOwn, float2 n, float d, bool sky, out float2 s) {
     float2 s9 = saturate(float2(c9.x / c9.w * 0.5 + 0.5, -c9.y / c9.w * 0.5 + 0.5));
     float4 col9 = 0;
     if (own) col9 = Fetch(heldColor, s9); else col9 = Fetch(srcColor, s9);
-    outColor[id] = viz > 0 ? float4(1, 0, 1, 1) : col9;
+    Tag(id, 4); outColor[id] = viz > 0 ? float4(1, 0, 1, 1) : col9;
 }
 )HLSL";
+// Build 91: look probe (lab `lookprobe 1`, log only). Per 16x16 cell and per source of the rebuilt pixels (tag written by
+// Resolve2: 1 held picture, 2 drawn eye for motion, 3 drawn eye because nearer or the held has nothing, 4 gap walk, 5 sky
+// from the drawn eye), the mean colour of the rebuilt pixels against the mean colour of the same pixels in the eye's next
+// drawn frame. Per source: sum over cells (with 16 or more of its pixels) of |luma difference| and |tint difference|, cell
+// count, pixel count, and the drawn luma (scale). Fixed point x1024 into a raw buffer read back on the CPU (LOOKPROBE).
+static const char kRbLookHlsl[] = R"HLSL(
+cbuffer C : register(b0) { float4 s0[16]; uint2 ds; uint2 os; };
+Texture2D<float4> drawn : register(t0);
+Texture2D<float4> reb : register(t2);
+Texture2D<uint> tagIn : register(t6);
+RWByteAddressBuffer sums : register(u4);
+groupshared uint g[35];
+[numthreads(16, 16, 1)] void LookProbe(uint2 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
+    if (gi < 35) g[gi] = 0;
+    GroupMemoryBarrierWithGroupSync();
+    if (all(id < os)) {
+        uint t = tagIn[id];
+        if (t >= 1 && t <= 5) {
+            uint b = (t - 1) * 7;
+            float3 a = saturate(reb[id].rgb), c = saturate(drawn[id].rgb);
+            InterlockedAdd(g[b + 0], (uint)(a.r * 255 + 0.5)); InterlockedAdd(g[b + 1], (uint)(a.g * 255 + 0.5)); InterlockedAdd(g[b + 2], (uint)(a.b * 255 + 0.5));
+            InterlockedAdd(g[b + 3], (uint)(c.r * 255 + 0.5)); InterlockedAdd(g[b + 4], (uint)(c.g * 255 + 0.5)); InterlockedAdd(g[b + 5], (uint)(c.b * 255 + 0.5));
+            InterlockedAdd(g[b + 6], 1u);
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (gi < 5) {
+        uint b = gi * 7, n = g[b + 6];
+        if (n >= 16) {
+            float3 a = float3(g[b], g[b + 1], g[b + 2]) / (255.0 * n), c = float3(g[b + 3], g[b + 4], g[b + 5]) / (255.0 * n);
+            float3 w = float3(0.299, 0.587, 0.114);
+            float la = dot(a, w), lc = dot(c, w);
+            float3 ca = a / max(a.r + a.g + a.b, 0.02), cc = c / max(c.r + c.g + c.b, 0.02);
+            float tint = abs(ca.r - cc.r) + abs(ca.b - cc.b);
+            sums.InterlockedAdd(gi * 20 + 0, (uint)(abs(la - lc) * 1024 + 0.5));
+            sums.InterlockedAdd(gi * 20 + 4, (uint)(min(tint, 2.0) * 1024 + 0.5));
+            sums.InterlockedAdd(gi * 20 + 8, 1u);
+            sums.InterlockedAdd(gi * 20 + 16, (uint)(lc * 1024 + 0.5));
+        }
+        if (n) sums.InterlockedAdd(gi * 20 + 12, n);
+    }
+}
+)HLSL";
+static ID3D12PipelineState* g_rbPsoLook = nullptr; static ID3D12DescriptorHeap* g_rbHeapL = nullptr;
+static std::atomic<int> g_lookProbe{0};  // build 91: lab `lookprobe 0/1`
+static ID3D12Resource *g_lkTagNow = nullptr, *g_lkOut[2] = {}, *g_lkTag[2] = {}, *g_lkSum = nullptr, *g_lkZero = nullptr, *g_lkRead = nullptr;
+static uint32_t* g_lkReadMem = nullptr; static bool g_lkHave[2] = {}; static bool g_lkSlot[64] = {};
+static double g_lkAcc[26] = {}; static uint32_t g_lkProbes = 0;
+static void LookRead(int a) {
+    if (a < 0 || a >= 64 || !g_lkSlot[a] || !g_lkReadMem) return;
+    const uint32_t* u = g_lkReadMem + 64 * a;
+    for (int i = 0; i < 25; i++) g_lkAcc[i] += u[i];
+    g_lkProbes++; g_lkSlot[a] = false;
+}
+
 // Guide step 10 (build 57): in Rebuilt Stereo each eye's DLSS history is two ticks old. The camera part of the game's
 // vectors follows the eye's own previous camera (two ticks), but things moving by themselves carry one tick of movement,
 // so DLSS is told they moved half as far and trails them. Right before an eye's DLSS call, the vectors are split into
@@ -480,7 +538,7 @@ static std::atomic<int> g_rbCloseR{0}, g_rbCloseMin{3}, g_rbCloseRB{-1}, g_rbClo
 static ID3D12PipelineState* g_rbPsoClose = nullptr; static ID3D12DescriptorHeap* g_rbHeapC = nullptr;
 static ID3D12Resource *g_rbCD[2] = {}, *g_rbCM[2] = {};
 static std::atomic<uint64_t> c_rbClose{0};
-struct RbConst { float srcInv[16], dstVP[16], dstInv[16], srcVP[16]; uint32_t ds[2], os[2]; float heldInv[16], heldVP[16]; uint32_t own; float nearer; uint32_t pad[2]; float srcPrev[16], heldPrev[16]; float moveThr; float lumThr; float srcJit[2]; float heldJit[2]; float jitSign; float viz; uint32_t closeR, closeMin; float closeTol, closeFar; uint32_t gapR; uint32_t skySel; };
+struct RbConst { float srcInv[16], dstVP[16], dstInv[16], srcVP[16]; uint32_t ds[2], os[2]; float heldInv[16], heldVP[16]; uint32_t own; float nearer; uint32_t pad[2]; float srcPrev[16], heldPrev[16]; float moveThr; float lumThr; float srcJit[2]; float heldJit[2]; float jitSign; float viz; uint32_t closeR, closeMin; float closeTol, closeFar; uint32_t gapR; uint32_t skySel; uint32_t look, lookPad[3]; };
 static std::atomic<float> g_rbLumThr{0.35f};  // relative brightness change that counts as a moved shadow (lab `rblum`)
 static std::atomic<float> g_rbMoveThr{0.0015f};  // uv a draw: moving by itself above this (lab `rbmove`)
 static std::atomic<float> g_rbNearer{1.07f};  // drawn eye where it sees something this much nearer (reversed Z ratio); lab `rbnear`
@@ -562,12 +620,15 @@ static bool RbInitGpu(ID3D12Device* dev) {
         if (FAILED(compile(kRbHlsl, sizeof kRbHlsl - 1, "rebuild", nullptr, nullptr, names[i], "cs_5_0", 0, 0, &cs[i], &err))) {
             Log("REBUILD shader %s: %s", names[i], err ? (const char*)err->GetBufferPointer() : "?"); return false; }
     }
-    D3D12_DESCRIPTOR_RANGE r[2] = {};
+    D3D12_DESCRIPTOR_RANGE r[5] = {};  // build 91: + u3 at 9, t6 at 10, u4 at 11 (look probe)
+    r[2].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV; r[2].NumDescriptors = 1; r[2].BaseShaderRegister = 3; r[2].OffsetInDescriptorsFromTableStart = 9;
+    r[3].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; r[3].NumDescriptors = 1; r[3].BaseShaderRegister = 6; r[3].OffsetInDescriptorsFromTableStart = 10;
+    r[4].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV; r[4].NumDescriptors = 1; r[4].BaseShaderRegister = 4; r[4].OffsetInDescriptorsFromTableStart = 11;
     r[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; r[0].NumDescriptors = 6; r[0].OffsetInDescriptorsFromTableStart = 0;
     r[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV; r[1].NumDescriptors = 3; r[1].OffsetInDescriptorsFromTableStart = 6;
     D3D12_ROOT_PARAMETER p[2] = {};
     p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; p[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-    p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; p[1].DescriptorTable.NumDescriptorRanges = 2; p[1].DescriptorTable.pDescriptorRanges = r;
+    p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; p[1].DescriptorTable.NumDescriptorRanges = 5; p[1].DescriptorTable.pDescriptorRanges = r;
     p[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     D3D12_STATIC_SAMPLER_DESC s{}; s.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR; s.AddressU = s.AddressV = s.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     s.MaxLOD = D3D12_FLOAT32_MAX; s.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -613,6 +674,15 @@ static bool RbInitGpu(ID3D12Device* dev) {
             if (FAILED(dev->CreateComputePipelineState(&pd, __uuidof(ID3D12PipelineState), (void**)&g_rbPsoClose)) || FAILED(dev->CreateDescriptorHeap(&hc, __uuidof(ID3D12DescriptorHeap), (void**)&g_rbHeapC))) { g_rbPsoClose = nullptr; Log("REBUILD close pass unavailable"); }
         }
     }
+    {   // build 91: look probe pass (optional)
+        ID3DBlob *lb = nullptr, *le = nullptr;
+        if (FAILED(compile(kRbLookHlsl, sizeof kRbLookHlsl - 1, "look", nullptr, nullptr, "LookProbe", "cs_5_0", 0, 0, &lb, &le))) Log("REBUILD shader LookProbe: %s", le ? (const char*)le->GetBufferPointer() : "?");
+        else {
+            D3D12_COMPUTE_PIPELINE_STATE_DESC pd{}; pd.pRootSignature = g_rbRoot; pd.CS.pShaderBytecode = lb->GetBufferPointer(); pd.CS.BytecodeLength = lb->GetBufferSize();
+            D3D12_DESCRIPTOR_HEAP_DESC hl{}; hl.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; hl.NumDescriptors = 12 * kRbRing; hl.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+            if (FAILED(dev->CreateComputePipelineState(&pd, __uuidof(ID3D12PipelineState), (void**)&g_rbPsoLook)) || FAILED(dev->CreateDescriptorHeap(&hl, __uuidof(ID3D12DescriptorHeap), (void**)&g_rbHeapL))) { g_rbPsoLook = nullptr; Log("REBUILD look probe unavailable"); }
+        }
+    }
     if (FAILED(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), (void**)&g_rbFence))) { g_rbRoot = nullptr; return false; }
     g_rbDev = dev; g_rbDev->AddRef(); g_rbGpuFailed = false;
     Log("REBUILD compute ready (5 passes)");
@@ -653,7 +723,7 @@ static void RbTimeEnd(ID3D12CommandQueue* q, ID3D12GraphicsCommandList* l, int a
 static int RbSlot() {
     int a = g_rbAt;
     if (g_rbFence->GetCompletedValue() < g_rbAllocDone[a]) { c_rbBusy++; return -1; }
-    RbTimeRead(a);
+    RbTimeRead(a); LookRead(a);
     g_rbAt = (a + 1) % kRbRing;
     g_rbAlloc[a]->Reset(); g_rbList->Reset(g_rbAlloc[a], nullptr);
     return a;
@@ -727,6 +797,30 @@ static bool RbRunAs(ID3D12CommandQueue* q, int src, int dst, int mode, bool seco
     }
     if (closeOn && (!g_rbCD[0] || !g_rbCD[1] || !g_rbCM[0] || !g_rbCM[1])) closeOn = false;
     k.nearer = second && g_rbNearB > 0 ? g_rbNearB : g_rbNearer.load(); k.viz = (second && g_rbVizB) || g_rbVizAll ? 1.f : 0.f; k.pad[0] = (uint32_t)(second && g_rbFiltB >= 0 ? g_rbFiltB : g_rbFilter.load()); k.pad[1] = (uint32_t)(second && g_rbEdgeB >= 0 ? g_rbEdgeB : g_rbEdge.load());
+    // build 91: look probe resources (lab `lookprobe 1`): only in real Rebuilt Stereo with Resolve2
+    const bool lookOn = g_lookProbe && !second && own && g_altEye && g_rbPsoLook && g_rbHeapL && g_rbPsoResolve2 && (k.pad[1] & 16);
+    if (lookOn && (!g_lkTagNow || g_lkTagNow->GetDesc().Width != cd.Width || g_lkTagNow->GetDesc().Height != cd.Height)) {
+        g_lkTagNow = RbTexture(g_rbDev, (UINT)cd.Width, cd.Height, DXGI_FORMAT_R32_UINT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        for (int e = 0; e < 2; e++) {
+            g_lkOut[e] = RbTexture(g_rbDev, (UINT)cd.Width, cd.Height, cd.Format, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            g_lkTag[e] = RbTexture(g_rbDev, (UINT)cd.Width, cd.Height, DXGI_FORMAT_R32_UINT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            g_lkHave[e] = false;
+        }
+        if (!g_lkSum) {
+            D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT; bd.Width = 256; bd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+            if (FAILED(g_rbDev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, __uuidof(ID3D12Resource), (void**)&g_lkSum))) g_lkSum = nullptr;
+            hp.Type = D3D12_HEAP_TYPE_UPLOAD; bd.Flags = D3D12_RESOURCE_FLAG_NONE;
+            if (FAILED(g_rbDev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, __uuidof(ID3D12Resource), (void**)&g_lkZero))) g_lkZero = nullptr;
+            else { void* z = nullptr; D3D12_RANGE none{0, 0}; if (SUCCEEDED(g_lkZero->Map(0, &none, &z))) { memset(z, 0, 256); g_lkZero->Unmap(0, nullptr); } }
+            hp.Type = D3D12_HEAP_TYPE_READBACK; bd.Width = 256 * 64;
+            if (FAILED(g_rbDev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, __uuidof(ID3D12Resource), (void**)&g_lkRead))) g_lkRead = nullptr;
+            else g_lkRead->Map(0, nullptr, (void**)&g_lkReadMem);
+        }
+        Log("REBUILD look probe textures %llux%u", (unsigned long long)cd.Width, cd.Height);
+    }
+    k.look = lookOn && g_lkTagNow && g_lkOut[0] && g_lkOut[1] && g_lkTag[0] && g_lkTag[1] && g_lkSum && g_lkZero && g_lkReadMem ? 1u : 0u;
+    if (!k.look && !second) g_lkHave[0] = g_lkHave[1] = false;
     static_assert(sizeof(RbConst) <= 768, "constants"); memcpy(g_rbCbMem + 768 * a, &k, sizeof k);
     D3D12_CPU_DESCRIPTOR_HANDLE h = g_rbHeap->GetCPUDescriptorHandleForHeapStart(); h.ptr += (SIZE_T)g_rbInc * 12 * a;
     D3D12_SHADER_RESOURCE_VIEW_DESC sv{}; sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D; sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; sv.Texture2D.MipLevels = 1;
@@ -741,6 +835,7 @@ static bool RbRunAs(ID3D12CommandQueue* q, int src, int dst, int mode, bool seco
     uv.Format = DXGI_FORMAT_R32_UINT; g_rbDev->CreateUnorderedAccessView(g_rbMap, nullptr, &uv, h); h.ptr += g_rbInc;
     uv.Format = cd.Format; g_rbDev->CreateUnorderedAccessView(out, nullptr, &uv, h); h.ptr += g_rbInc;
     uv.Format = DXGI_FORMAT_R32_UINT; g_rbDev->CreateUnorderedAccessView(g_rbOwnMap, nullptr, &uv, h);
+    if (k.look) { D3D12_CPU_DESCRIPTOR_HANDLE h9 = h; h9.ptr += g_rbInc; g_rbDev->CreateUnorderedAccessView(g_lkTagNow, nullptr, &uv, h9); }  // build 91: u3 tag
     auto* l = g_rbList;
     RbTimeBegin(l, a);
     RbBarrier(l, g_saveTex[src], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -771,6 +866,24 @@ static bool RbRunAs(ID3D12CommandQueue* q, int src, int dst, int mode, bool seco
         }
         c_rbClose++;
     }
+    if (k.look && g_lkHave[src]) {  // build 91: the drawn eye's new picture against its own rebuilt frame of the last tick
+        D3D12_CPU_DESCRIPTOR_HANDLE c = g_rbHeapL->GetCPUDescriptorHandleForHeapStart(); c.ptr += (SIZE_T)g_rbInc * 12 * a;
+        D3D12_CPU_DESCRIPTOR_HANDLE c2 = c, c10 = c, c11 = c; c2.ptr += g_rbInc * 2; c10.ptr += g_rbInc * 10; c11.ptr += g_rbInc * 11;
+        sv.Format = cd.Format; g_rbDev->CreateShaderResourceView(g_saveTex[src], &sv, c); g_rbDev->CreateShaderResourceView(g_lkOut[src], &sv, c2);
+        sv.Format = DXGI_FORMAT_R32_UINT; g_rbDev->CreateShaderResourceView(g_lkTag[src], &sv, c10);
+        D3D12_UNORDERED_ACCESS_VIEW_DESC bu{}; bu.ViewDimension = D3D12_UAV_DIMENSION_BUFFER; bu.Format = DXGI_FORMAT_R32_TYPELESS; bu.Buffer.NumElements = 64; bu.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+        g_rbDev->CreateUnorderedAccessView(g_lkSum, nullptr, &bu, c11);
+        l->CopyBufferRegion(g_lkSum, 0, g_lkZero, 0, 256);
+        RbBarrier(l, g_lkSum, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        l->SetDescriptorHeaps(1, &g_rbHeapL); l->SetPipelineState(g_rbPsoLook);
+        D3D12_GPU_DESCRIPTOR_HANDLE lg = g_rbHeapL->GetGPUDescriptorHandleForHeapStart(); lg.ptr += (UINT64)g_rbInc * 12 * a;
+        l->SetComputeRootDescriptorTable(1, lg);
+        l->Dispatch(((UINT)cd.Width + 15) / 16, (cd.Height + 15) / 16, 1);
+        RbBarrier(l, g_lkSum, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        l->CopyBufferRegion(g_lkRead, 256 * (UINT64)a, g_lkSum, 0, 256);
+        RbBarrier(l, g_lkSum, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+        g_lkSlot[a] = true; g_lkHave[src] = false;
+    }
     l->SetDescriptorHeaps(1, &g_rbHeap);
     D3D12_GPU_DESCRIPTOR_HANDLE gh = g_rbHeap->GetGPUDescriptorHandleForHeapStart(); gh.ptr += (UINT64)g_rbInc * 12 * a;
     l->SetComputeRootDescriptorTable(1, gh);
@@ -782,6 +895,16 @@ static bool RbRunAs(ID3D12CommandQueue* q, int src, int dst, int mode, bool seco
     l->ResourceBarrier(2, ub2);
     l->SetPipelineState((k.pad[1] & 16) && g_rbPsoResolve2 ? g_rbPsoResolve2 : g_rbPsoResolve); l->Dispatch(((UINT)cd.Width + 15) / 16, (cd.Height + 15) / 16, 1);  // build 75: outline bit 16 = Resolve2
     RbBarrier(l, out, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    if (k.look) {  // build 91: keep this rebuilt frame and where its pixels came from, for the eye's next drawn frame
+        RbBarrier(l, g_lkTagNow, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        RbBarrier(l, g_lkOut[dst], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+        RbBarrier(l, g_lkTag[dst], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+        l->CopyResource(g_lkOut[dst], out); l->CopyResource(g_lkTag[dst], g_lkTagNow);
+        RbBarrier(l, g_lkOut[dst], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        RbBarrier(l, g_lkTag[dst], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        RbBarrier(l, g_lkTagNow, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        g_lkHave[dst] = true;
+    }
     RbBarrier(l, g_saveTex[src], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
     if (own) RbBarrier(l, g_saveTex[dst], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
     RbTimeEnd(q, l, a, second ? 2 : closeOn ? 1 : 0);
