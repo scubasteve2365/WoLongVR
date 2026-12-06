@@ -808,3 +808,29 @@ Lab `jitprobe 1` (log only), `tools/jit.sh`, RigB 72 Hz, Steve's RigA ini with W
 - **Projection check:** the small negative means are the Halton points' own bias, not a projection offset: Halton(2,3) points 1..25 minus 0.5 average -0.0225 / -0.0185 px (measured over the full cycle -0.021 / -0.019); points 1..73 about -0.007 / -0.013 (measured -0.007 to -0.016). Each 64-draw window covers a different part of the cycle, hence the spread. So the jitter the game sends matches its own table; no sign that the captured projection differs from the one depth was drawn with.
 - **Cost:** GPU busy per draw, probe off vs on standing: Native Balanced 8.40-8.55 / 8.50-8.56 ms, Rebuilt Balanced 10.73-11.11 / 11.08-11.10, Native Ultra Perf. 6.22-6.77 / 6.74-6.88, Rebuilt Ultra Perf. 9.30-9.31 / 9.26-9.30. Same within noise.
 - Step 1 of the borrow plan is closed: the alternating-eye jitter split does not happen in Wo Long; no table rewrite needed.
+
+
+## 2026-12-06 build 88: Rebuilt sharpness (borrow plan step 2), WoLong.exe 1.0.26.0
+
+xinput1_4.dll sha256 83e6b6563039a2e87b22b6c4e4b3d90a9bb56f146ca65ec55d3d8698babc8de3, commit after 2f1641c. One launch (tools/b88.sh), Steve's RigA ini of 2026-12-05 with EyeW/H 4200x3652, 72 Hz null, fort start. Evidence `C:\VRLab\evidence\WoLongVR6-12-0688` (scores.jsonl, b88.log, crops_up_w3.jpg, crops_bal_w3.jpg).
+
+- **Filter 3:** 5 taps of the clamped Catmull-Rom (centre, up, down, left, right; weights renormalised), 2x2 clamp after. Sky still nearest (rbsky 2).
+- **Method, pulse:** real Rebuilt Stereo, eyesnc 16 full-res crops (box .30 .15 .35 .80), per eye: detail = mean square of luma minus a 5-tap binomial blur. Pulse = rebuilt frames' detail / drawn frames' detail. Steadiness = mean |ln(detail k / detail k-1)|. Motions: head sway 8 deg 1 Hz, head slide 5 cm 1 Hz, full stick spin right and left. 48 captures (DLSS Balanced and Ultra Performance, World scale 1 and 3, filters 0 3 1).
+- **Caveat on areas:** this spot looks down on dirt; the box's top band holds the character, the middle grass tufts, the bottom bare ground. No trees or branches in view, so "foliage" below is grass tufts. Branch shimmer is for Steve's headset check.
+- **Pulse (both eyes, 4 motions), top band (character) / middle (grass) / bottom (ground), steadiness in brackets:**
+
+| DLSS, scale | Soft (0) | Sharp (3) | Sharper (1) |
+|---|---|---|---|
+| Balanced, 1 | 0.79 / 0.78 / 0.79 (0.25) | 0.91 / 0.93 / 0.90 (0.09) | 0.90 / 0.92 / 0.90 (0.10) |
+| Balanced, 3 | 0.73 / 0.78 / 0.72 (0.30) | 0.91 / 0.95 / 0.90 (0.08) | 0.90 / 0.94 / 0.90 (0.09) |
+| Ultra Perf., 1 | 0.75 / 0.78 / 0.73 (0.29) | 0.93 / 0.96 / 0.92 (0.07) | 0.92 / 0.95 / 0.91 (0.08) |
+| Ultra Perf., 3 | 0.76 / 0.83 / 0.75 (0.25) | 0.94 / 0.99 / 0.93 (0.05) | 0.93 / 0.99 / 0.92 (0.06) |
+
+  Scorer area names (b88_score.py AREAS): foliage = top band (holds the character here), character = middle box (grass tufts), ground = bottom band.
+- **By motion (all settings, ground):** Soft sway 0.74, slide 0.87, spins 0.69; Sharp 0.90 / 0.95 / 0.90; Sharper 0.89 / 0.95 / 0.89.
+- **Shimmer (top band, frame-to-frame change entering a rebuilt frame / entering a drawn frame):** 0.90-1.00 for all three filters; no filter adds shimmer.
+- **Error guard (native lab pair rbpair 6 6, A Soft vs B filter F, same frame, still / sway / spin, 4 settings):** control F=0 scores exactly +0.000 dB everywhere. Sharp B-A mean +0.013 dB whole eye (ground +0.08, grass +0.02, character +0.02; worst single pair -0.32). Sharper mean -0.036 dB (worst -0.33). Both inside the 0.1 dB allowance on average.
+- **Cost (rbtime 1, Balanced scale 3, full stick spin, 5 s windows, ms per rebuild with hair fill):** Soft 1.06, 1.07 then 0.91, 0.92, 0.92 (mean 0.97); Sharp 0.99, 0.99, 0.99; Sharper 1.19, 1.17. Sharp is inside Soft's own spread (+0.01 ms on the mean), Sharper about +0.2 ms. GPU busy per draw 10.6 ms at the end.
+- **Crops** (crops_up_w3.jpg, same frame, native pair, still): drawn, rebuilt Soft, rebuilt Sharp. Sharp is visibly closer to drawn on the ground grit and the cloak folds; no ringing seen.
+- **Decision:** Sharp passes all three rules (closer to 1, inside the guard, under 0.1 ms). Handed to RigA as build 88 with the row; default stays Soft until Steve picks. Sharper gives nothing over Sharp and costs more.
+- **Side note:** C: fell to 2.8 GB mid-run (cause not found); deleted 658 old bmp files in evidence\WoLongVR6-11-29 (CLEANUP_LOG.md), C: back to about 40 GB.

@@ -6,6 +6,12 @@ Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
 **Now (2026-12-05, early):** build 77 on RigA (xinput1_4.dll sha256 aac77cc32d10cb5d..., commit f003e7d): build 76 plus the ghosting thread's Test > Rebuilt hair fill (ini RbClose, default On, commit 2c67fc4). Smoke clean at 72 Hz (`evidence/WoLongVR/2026-12-04/b77/smoke.log`): native 3 to 8 ms per draw, Rebuilt 8.3 to 10 ms.
 
+## Build 88 (2026-12-06, on RigA, xinput1_4.dll sha256 83e6b6563039a2e8...)
+- Rebuilt Stereo borrow plan step 2: rebuild shader filter 3 (5-tap Catmull-Rom, the 9-tap without its corners, weights renormalised, clamped to the 2x2 texels; sky keeps nearest). Menu Experimental > Rebuilt sharpness: Soft (filter 0, bilinear, default) / Sharp (filter 3) / Sharper (filter 1, 9-tap). Live, ini [Settings] RbFilter (0, 3, 1), default Soft.
+- Lab result (RE_NOTES 2026-12-06 build 88): Sharp lifts rebuilt detail from 0.72-0.83 of the drawn frames to 0.90-0.99, frame to frame wobble about 3x lower, error vs the real eye +0.01 dB on average, cost +0.01 ms (within noise). Sharper is no better than Sharp and costs about +0.2 ms.
+- Ask Steve: compare Soft against Sharp while moving his head and turning (ground texture, branches, the character's edges). The default stays Soft until he picks.
+- Lab scripts: tools/b88.sh (one launch), b88_score.py, b88_an.py, b88_crop.py.
+
 ## Build 87 (2026-12-06, lab only, not handed off)
 - Rebuilt Stereo borrow plan step 1: log-only DLSS jitter probe (lab `jitprobe 0/1`, default 0) and lab `stereo 0/1`. Result: no split. The jitter index runs 1..25 (Balanced) or 1..73 (Ultra Performance), each eye steps through every entry in both modes, shares 50-53 % on both axes, means equal the Halton table's own bias. Probe costs nothing measurable. RE_NOTES 2026-12-06.
 - Correction: the rebuilt eye's held picture is one tick old (only each eye's DLSS history is two ticks old). RE_NOTES fixed.
