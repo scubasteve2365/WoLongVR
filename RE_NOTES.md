@@ -812,7 +812,7 @@ Lab `jitprobe 1` (log only), `tools/jit.sh`, RigB 72 Hz, Steve's RigA ini with W
 
 ## 2026-12-06 build 88: Rebuilt sharpness (borrow plan step 2), WoLong.exe 1.0.26.0
 
-xinput1_4.dll sha256 83e6b6563039a2e87b22b6c4e4b3d90a9bb56f146ca65ec55d3d8698babc8de3, commit after 2f1641c. One launch (tools/b88.sh), Steve's RigA ini of 2026-12-05 with EyeW/H 4200x3652, 72 Hz null, fort start. Evidence `C:\VRLab\evidence\WoLongVR6-12-0688` (scores.jsonl, b88.log, crops_up_w3.jpg, crops_bal_w3.jpg).
+xinput1_4.dll sha256 83e6b6563039a2e87b22b6c4e4b3d90a9bb56f146ca65ec55d3d8698babc8de3, commit after 2f1641c. One launch (tools/b88.sh), Steve's RigA ini of 2026-12-05 with EyeW/H 4200x3652, 72 Hz null, fort start. Evidence `C:\VRLab\evidence\WoLongVR6-12-0688` (scores.jsonl, b88.log, crops_bal_w3.jpg); the cited crop is kept at `C:VRLabevidenceWoLongVRkeepops_up_w3.jpg`).
 
 - **Filter 3:** 5 taps of the clamped Catmull-Rom (centre, up, down, left, right; weights renormalised), 2x2 clamp after. Sky still nearest (rbsky 2).
 - **Method, pulse:** real Rebuilt Stereo, eyesnc 16 full-res crops (box .30 .15 .35 .80), per eye: detail = mean square of luma minus a 5-tap binomial blur. Pulse = rebuilt frames' detail / drawn frames' detail. Steadiness = mean |ln(detail k / detail k-1)|. Motions: head sway 8 deg 1 Hz, head slide 5 cm 1 Hz, full stick spin right and left. 48 captures (DLSS Balanced and Ultra Performance, World scale 1 and 3, filters 0 3 1).
@@ -831,7 +831,7 @@ xinput1_4.dll sha256 83e6b6563039a2e87b22b6c4e4b3d90a9bb56f146ca65ec55d3d8698bab
 - **Shimmer (top band, frame-to-frame change entering a rebuilt frame / entering a drawn frame):** 0.90-1.00 for all three filters; no filter adds shimmer.
 - **Error guard (native lab pair rbpair 6 6, A Soft vs B filter F, same frame, still / sway / spin, 4 settings):** control F=0 scores exactly +0.000 dB everywhere. Sharp B-A mean +0.013 dB whole eye (ground +0.08, grass +0.02, character +0.02; worst single pair -0.32). Sharper mean -0.036 dB (worst -0.33). Both inside the 0.1 dB allowance on average.
 - **Cost (rbtime 1, Balanced scale 3, full stick spin, 5 s windows, ms per rebuild with hair fill):** Soft 1.06, 1.07 then 0.91, 0.92, 0.92 (mean 0.97); Sharp 0.99, 0.99, 0.99; Sharper 1.19, 1.17. Sharp is inside Soft's own spread (+0.01 ms on the mean), Sharper about +0.2 ms. GPU busy per draw 10.6 ms at the end.
-- **Crops** (crops_up_w3.jpg, same frame, native pair, still): drawn, rebuilt Soft, rebuilt Sharp. Sharp is visibly closer to drawn on the ground grit and the cloak folds; no ringing seen.
+- **Crops** (`C:VRLabevidenceWoLongVRkeepops_up_w3.jpg`, same frame, native pair, still): drawn, rebuilt Soft, rebuilt Sharp. Sharp is visibly closer to drawn on the ground grit and the cloak folds; no ringing seen.
 - **Decision:** Sharp passes all three rules (closer to 1, inside the guard, under 0.1 ms). Handed to RigA as build 88 with the row; default stays Soft until Steve picks. Sharper gives nothing over Sharp and costs more.
 - **Side note:** C: fell to 2.8 GB mid-run (cause not found); deleted 658 old bmp files in evidence\WoLongVR6-11-29 (CLEANUP_LOG.md), C: back to about 40 GB.
 - **Steve's headset check (build 88, RigA, Pimax, DLSS Performance):** could not see a difference between the three. Decision: Sharp becomes the default as a standard (no cost). Build 89 ships it; RigB smoke log `SETTINGS Rebuilt sharpness Sharp (RbFilter 3)` with no RbFilter key.

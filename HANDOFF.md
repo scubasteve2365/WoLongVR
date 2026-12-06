@@ -7,6 +7,7 @@ Updated 2026-12-03. Phase 2 (gate passed on build 13).
 **Now (2026-12-05, early):** build 77 on RigA (xinput1_4.dll sha256 aac77cc32d10cb5d..., commit f003e7d): build 76 plus the ghosting thread's Test > Rebuilt hair fill (ini RbClose, default On, commit 2c67fc4). Smoke clean at 72 Hz (`evidence/WoLongVR/2026-12-04/b77/smoke.log`): native 3 to 8 ms per draw, Rebuilt 8.3 to 10 ms.
 
 ## Build 89 (2026-12-06, on RigA, xinput1_4.dll sha256 0cf55d633924e625...)
+- Evidence (2026-12-06 13:45, after purge 0): evidenceWoLongVR 0.2 GB, keep holds crops_up_w3.jpg. Rule: RULES.md "Cleaning up evidence" (purge when used).
 - Steve on build 88 (RigA log 2026-12-06 13:31): no visible difference between Soft, Sharp and Sharper, but take Sharp as the standard since it costs nothing. His log shows build 88, the row switching (MENU Rebuilt sharpness lines at 74-81 s with Rebuilt Stereo on, 355 rebuilds per 5 s) and RbFilter=3 saved; DLSS Performance.
 - Build 89: Rebuilt sharpness default Sharp (no RbFilter key = 3), help text updated, log line "SETTINGS Rebuilt sharpness ..." at load. Smoke on RigB with Steve's ini minus RbFilter: "SETTINGS Rebuilt sharpness Sharp (RbFilter 3)".
 
