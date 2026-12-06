@@ -27,6 +27,31 @@ static void VpCopy(const void* vp, uint8_t* out, uint32_t n) { memcpy(out, vp, 0
 static int EyeViewport() { int e = g_cmdEye.load(); return ((g_hist & 1) && (e == 0 || e == 1)) ? e + 1 : 0; }
 static bool g_resetPending[3];
 
+
+// Build 87 (Steve 2026-12-06, Rebuilt Stereo borrow plan step 1): log-only DLSS jitter probe, lab `jitprobe 0/1`.
+// Per eye over 64 DLSS constant calls: mean jitter (px, as sent to Streamline), share >= 0 on each axis, the jitter index
+// (renderer +0xd98, read at HistBefore) and the draw counter. Another modder found that with alternating eyes a 64-entry
+// Halton table indexed by frame & 63 gives each eye only one half of the pixel in x.
+static std::atomic<int> g_jitProbe{0};
+static std::atomic<uint8_t*> g_jpRenderer{nullptr};
+struct JitAcc { int n = 0; double sx = 0, sy = 0; int px = 0, py = 0; int maxIdx = -1; uint64_t seen[4] = {}; int seq[8]; int nseq = 0; int lastDraw = 0; int idxNow = -1; };
+static JitAcc g_jp[2];
+static int g_jpMaxIdx = -1;
+static void JitProbeAdd(int eye, float jx, float jy) {
+    JitAcc& a = g_jp[eye];
+    int idx = a.idxNow;
+    a.n++; a.sx += jx; a.sy += jy; if (jx >= 0) a.px++; if (jy >= 0) a.py++;
+    if (idx >= 0 && idx < 256) a.seen[idx >> 6] |= 1ull << (idx & 63);
+    if (idx > a.maxIdx) a.maxIdx = idx; if (idx > g_jpMaxIdx) g_jpMaxIdx = idx;
+    if (a.nseq < 8) a.seq[a.nseq++] = idx;
+    if (a.n >= 64) {
+        int distinct = 0; for (auto w : a.seen) distinct += (int)__popcnt64(w);
+        char sq[96] = {}; int o = 0; for (int i = 0; i < a.nseq; i++) o += sprintf_s(sq + o, sizeof(sq) - o, "%s%d", i ? " " : "", a.seq[i]);
+        Log("JITPROBE eye %s mode %s: mean x %+.3f y %+.3f px, share x>=0 %.0f%%, share y>=0 %.0f%%, distinct indices %d, index seq (first 8) %s | largest index %d (table %d?), draw %d",
+            eye ? "R" : "L", g_altEye ? "Rebuilt" : "Native", a.sx / a.n, a.sy / a.n, 100.0 * a.px / a.n, 100.0 * a.py / a.n, distinct, sq, a.maxIdx, g_jpMaxIdx + 1, a.lastDraw);
+        a = JitAcc{};
+    }
+}
 static std::atomic<int> g_slConstLog{0};
 static int __cdecl H_slConst(const void* values, const void* frame, const void* vp) {
     int n = EyeViewport();
@@ -35,7 +60,7 @@ static int __cdecl H_slConst(const void* values, const void* frame, const void* 
     uint8_t* blk = (uint8_t*)values;  // a reset reaches only the eye drawn next: carry it to the other eye too
     if (blk[0x1bf]) { g_resetPending[n == 1 ? 2 : 1] = true; g_resetPending[n] = false; }
     else if (g_resetPending[n]) { blk[0x1bf] = 1; g_resetPending[n] = false; }
-    { const float* j = (const float*)(blk + 32 + 5 * 64); g_rbJitNow[n - 1][0] = j[0]; g_rbJitNow[n - 1][1] = j[1]; }  // after five 4x4 matrices
+    { const float* j = (const float*)(blk + 32 + 5 * 64); g_rbJitNow[n - 1][0] = j[0]; g_rbJitNow[n - 1][1] = j[1]; if (g_jitProbe.load()) JitProbeAdd(n - 1, j[0], j[1]); }  // after five 4x4 matrices
     if (g_slConstLog > 0) {  // lab `slconst N`: the DLSS constants of the next N eye calls (build 63)
         g_slConstLog--;
         const float* f = (const float*)(blk + 32);
@@ -154,10 +179,12 @@ static void HistBefore(int eye, uint8_t* renderer, uint8_t* vd, uint8_t* rec, ui
         bool bOwn = g_histB.load() != 0;
         memcpy(vd + 0x9c0, bOwn ? (h.bodies >= 1 ? h.body[0] : now) : (h.bodies >= 2 ? h.body[1] : (h.bodies >= 1 ? h.body[0] : now)), 0x148);
     }
+    if (g_jitProbe.load() && renderer) { g_jp[eye].idxNow = -2; }  // index read after the hist-8 handling below
     if (g_hist & 8) {
         if (eye == 0) { g_jitterIdx = *(int32_t*)(renderer + 0xd98); if (g_drawCounter) g_drawCount = *g_drawCounter; }
         else { *(int32_t*)(renderer + 0xd98) = g_jitterIdx; if (g_drawCounter) *g_drawCounter = g_drawCount; }
     }
+    if (g_jitProbe.load() && renderer) { g_jp[eye].idxNow = *(int32_t*)(renderer + 0xd98); g_jp[eye].lastDraw = g_drawCounter ? *g_drawCounter : 0; }
     if (device && g_cbTableOk && WriteCallback(device, 0x200 | (uint64_t)eye | ((uint64_t)(g_rbMode >= 1 ? g_rbVPSeq : 0) << 16))) c_eyeMarks++;
 }
 static void HistAfter(int eye, uint8_t* rec_clean) {

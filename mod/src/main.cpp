@@ -40,7 +40,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "1.0";
+static const char* kVersion = "build 87";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -2638,6 +2638,8 @@ static void Command(const std::string& line) {
     else if (c == "rbpairf") { g_rbFiltB = (int)a; g_rbVizB = a < 0; }
     else if (c == "rbmargin") g_rbMargin = a;
     else if (c == "slconst") g_slConstLog = (int)a;
+    else if (c == "stereo") { DevSetRebuilt(a != 0); Log("LAB stereo %s", a ? "Rebuilt" : "Native"); }
+    else if (c == "jitprobe") { g_jitProbe = (int)a; for (auto& x : g_jp) x = JitAcc{}; Log("LAB jitprobe %d", (int)a); }
     else if (c == "jitlog") Log("JIT left %.3f %.3f right %.3f %.3f (depth copies: left %.3f %.3f right %.3f %.3f)", g_rbJitNow[0][0], g_rbJitNow[0][1], g_rbJitNow[1][0], g_rbJitNow[1][1], g_rbJitDepth[0][0], g_rbJitDepth[0][1], g_rbJitDepth[1][0], g_rbJitDepth[1][1]);
     else if (c == "aimpitchabs") g_aimPitchAbs = (int)a;
     else if (c == "rbmvfix") g_rbMvFixOn = (int)a;
