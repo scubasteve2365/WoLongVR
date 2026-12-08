@@ -40,7 +40,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 92";
+static const char* kVersion = "build 93";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -626,6 +626,13 @@ static std::atomic<int> g_altEye{0};
 static std::atomic<int> g_rbOtherCam{1};
 static std::atomic<int> g_vdLog{0};  // lab `vdlog N`
 static std::atomic<float> g_rbMargin{0.0f};  // Rebuilt Stereo edge margin (tangent scale - 1); lab `rbmargin`  // lab `rbothercam`
+// Build 93 (Steve 2026-12-08, clouds not matching between the eyes on the Pimax): the game's sky and cloud pass places the
+// sky from the camera record's FOV and aspect (+0x148, +0x14c), which can only describe a lens centred on the view axis.
+// Headset lenses are off centre (Pimax, Quest), so the clouds were drawn at the same screen spot in both eyes while the
+// world carried the lens offset: clouds beyond infinity. Symmetric lens: each eye is drawn and sent with a lens centred on
+// its axis that covers the real one (SymLens 1 sideways only, 2 also up and down, 0 off); the runtime crops the extra.
+static std::atomic<int> g_symLens{1};
+static std::atomic<int> g_fakeLensOn{0}; static float g_fakeLens[4] = {};  // lab `fakelens L R U D` (left eye tangents, right mirrored)
 static int g_drawOrder = -1, g_altNext = 0;
 static wxr::Views g_altViews[2]; static bool g_altHave[2] = {false, false};
 static std::atomic<uint64_t> c_altDraws{0}, c_altHeldSent{0};
@@ -2200,6 +2207,19 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
                 memcpy(r, o, sizeof o);
             }
         }
+        if (g_fakeLensOn.load()) {  // lab: a headset's lens on RigB's even null driver lens
+            for (int e = 0; e < 2; e++) {
+                float L = g_fakeLens[0], R = g_fakeLens[1];
+                if (e == 1) { float t = L; L = -R; R = -t; }
+                v.fov[e][0] = std::atan(L); v.fov[e][1] = std::atan(R); v.fov[e][2] = std::atan(g_fakeLens[2]); v.fov[e][3] = std::atan(g_fakeLens[3]);
+            }
+        }
+        if (int sl = g_symLens.load()) {
+            for (int e = 0; e < 2; e++) {
+                float h = std::fmax(-v.fov[e][0], v.fov[e][1]); v.fov[e][0] = -h; v.fov[e][1] = h;
+                if (sl >= 2) { float u = std::fmax(v.fov[e][2], -v.fov[e][3]); v.fov[e][2] = u; v.fov[e][3] = -u; }
+            }
+        }
         // Build 65 (Rebuilt Stereo, Enshrouded's "edge margin"): each eye is drawn and sent a little wider than the lens, so
         // when the head moves the held picture still has something past the edge (Steve: a flickering band at the left and
         // right edges of view). The headset shows only its lens, so the extra is cropped by the runtime.
@@ -2532,6 +2552,10 @@ static void Command(const std::string& line) {
     uint8_t* app = App();
     if (c == "lookmatch") { g_lookMatch = (int)a; Log("LAB lookmatch %d", (int)a); }
     if (c == "lookmatchb") { g_lookMatchB = (int)a; Log("LAB paired B look match %d", (int)a); }
+    if (c == "symlens") { g_symLens = (int)a; Log("LAB symlens %d", (int)a); }
+    if (c == "fakelens") { float t[4] = {}; int k = sscanf_s(line.c_str(), "%*s %f %f %f %f", &t[0], &t[1], &t[2], &t[3]);
+        if (k == 4) { memcpy(g_fakeLens, t, sizeof t); g_fakeLensOn = 1; } else g_fakeLensOn = 0;
+        Log("LAB fakelens %s %.3f %.3f %.3f %.3f", g_fakeLensOn.load() ? "on" : "off", t[0], t[1], t[2], t[3]); }  // build 93 (own ifs)
     if (c == "lookprobe") { g_lookProbe = (int)a; Log("LAB lookprobe %d", (int)a); }  // build 91 (own if: the else-if chain is at the compiler limit)
     if (c == "camdump") g_camDump = true;
     else if (c == "eye") g_eye = a;
@@ -2911,6 +2935,8 @@ static void InitThread() {
     g_viewsTravel = Ini(L"ViewsTravel", 1);
     g_hudWhite = Ini(L"HudWhite", 1);
     g_lensFields = Ini(L"LensFields", 1);
+    g_symLens = Ini(L"SymLens", 1);
+    Log("LENS symmetric lens %d (SymLens: 0 off, 1 sideways, 2 sideways and up/down)", g_symLens.load());
     g_fromGame = Ini(L"EyeFromGame", 1);
     g_freePresent = Ini(L"FreePresent", 1);
     g_hist = Ini(L"Hist", 15);
