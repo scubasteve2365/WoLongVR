@@ -6,6 +6,11 @@ Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
 **Now (2026-12-05, early):** build 77 on RigA (xinput1_4.dll sha256 aac77cc32d10cb5d..., commit f003e7d): build 76 plus the ghosting thread's Test > Rebuilt hair fill (ini RbClose, default On, commit 2c67fc4). Smoke clean at 72 Hz (`evidence/WoLongVR/2026-12-04/b77/smoke.log`): native 3 to 8 ms per draw, Rebuilt 8.3 to 10 ms.
 
+## Build 94 (2026-12-08, xinput1_4.dll sha256 31622922ec89810cd126959151fba0fd1e9ae47b64bd96d4a5e36705bc7c73c9)
+- Steve: add 7 % more width to win back the sharpness the symmetric lens costs, on Pimax and Quest alike. Eye picture x1.07 wide while SymLens is on (ini SymGrow, default 1.07). Height unchanged. The new width starts with the launch (eye size from the headset at start).
+- RigB (fake Pimax lens): Rebuilt GPU per draw 9.09 -> 9.53 ms (+0.44), native +0.45 ms per eye, 72.00 fps, sky still 0.00 deg between the eyes. RE_NOTES 2026-12-08 build 94.
+- Preset: Steve's ini as it is (no SymLens or SymGrow keys = on, 1.07).
+
 ## Build 93 (2026-12-08, xinput1_4.dll sha256 49c10ff8857d470e73c1ce613a71159945aacdf671b14eb0ab4b2af887ac5af3, commit see git log)
 - Steve, build 89 (Pimax): clouds and sky mismatched between the eyes. His snapshots: clouds drawn at the same screen spot in both eyes while the world carries the lens offset (about 314 eye pixels), so clouds sit beyond infinity. Cause: the game's sky pass uses the record's centred FOV, the Pimax and Quest lenses are off centre. RigB's centred null lens hid it.
 - Fix: symmetric lens per eye (ini SymLens, default 1, lab `symlens`), like UEVR's projection override. Proven on RigB with fake Pimax and Quest 3 lenses (lab `fakelens`): sky shift between eyes 3.7 deg -> 0.00, sky difference 9-25 -> 0.2 of 255, native and Rebuilt. Cost +0.05 ms (noise). Sideways sharpness about 7 % lower on the Pimax (same pixel count). RE_NOTES 2026-12-08.

@@ -892,3 +892,15 @@ exe 1.0.26.0 (sha256 43600c45...6fbb). Steve, build 89, Pimax (SteamVR, lighthou
 b_pim_s0_grid.jpg` and `rb_pim_s1_grid.jpg`.
 - **Cost (Rebuilt, Pimax-like lens, head sway, 11 s each, GPU per draw):** SymLens 0 9.03 ms, SymLens 1 9.08 ms (noise). Same pixel count, so sideways sharpness drops by the lens's asymmetry: about 7 % on Steve's Pimax (from his snapshot offset), about 24 % on a Quest 3. Not compensated yet (a wider eye picture would cost about as much GPU).
 - Not verified: in Steve's headset.
+
+## 2026-12-08 (RigB, 72 Hz null, Steve's RigA ini, build 94): wider eye picture for the symmetric lens
+Steve: add the 7 % for Pimax and Quest alike. Build 94: while SymLens is on, the eye picture is SymGrow (ini, default 1.07, 1 to 1.25) times wider; height unchanged. Log "LENS ... eye width x1.07 (SymGrow)", RENDERSIZE "eyes 4494x3652" from the headset's 4200x3652. tools/b94.sh, one launch each with SymGrow 1.0 and 1.07, Pimax-like fakelens, head sway, 30 s Rebuilt then 20 s native.
+
+| | SymGrow 1.00 | SymGrow 1.07 | change |
+|---|---|---|---|
+| Rebuilt, GPU per draw (one draw per frame) | 9.09 ms | 9.53 ms | +0.44 ms (+4.8 %) |
+| Native, GPU per draw (two per frame) | 7.50 ms | 7.95 ms | +0.45 ms per eye |
+| Rebuilt fps | 72.00 | 72.00 | |
+| Sky shift between eyes / sky diff | 0.00 deg / 0.19 | 0.00 deg / 0.17 | |
+
+Not verified: Steve's headset; RigA cost (his build 89 run: Rebuilt 10.3 ms median, so about 10.8 expected).
