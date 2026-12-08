@@ -888,6 +888,7 @@ exe 1.0.26.0 (sha256 43600c45...6fbb). Steve, build 89, Pimax (SteamVR, lighthou
 | Rebuilt | Quest 3 | +2.01 deg (search limit), 24.96 | 0.00, 0.16 | 0.00, 0.19 |
 | Rebuilt | null (centred) | | 0.00, 0.16 | |
 
-  Sky diff = mean abs difference of the sky tiles (0-255) between the eyes at shift 0. Crops `C:\VRLab\evidence\WoLongVR\keepb_pim_s0_grid.jpg` and `rb_pim_s1_grid.jpg`.
+  Sky diff = mean abs difference of the sky tiles (0-255) between the eyes at shift 0. Crops `C:\VRLab\evidence\WoLongVR\keep
+b_pim_s0_grid.jpg` and `rb_pim_s1_grid.jpg`.
 - **Cost (Rebuilt, Pimax-like lens, head sway, 11 s each, GPU per draw):** SymLens 0 9.03 ms, SymLens 1 9.08 ms (noise). Same pixel count, so sideways sharpness drops by the lens's asymmetry: about 7 % on Steve's Pimax (from his snapshot offset), about 24 % on a Quest 3. Not compensated yet (a wider eye picture would cost about as much GPU).
 - Not verified: in Steve's headset.
