@@ -6,6 +6,12 @@ Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
 **Now (2026-12-05, early):** build 77 on RigA (xinput1_4.dll sha256 aac77cc32d10cb5d..., commit f003e7d): build 76 plus the ghosting thread's Test > Rebuilt hair fill (ini RbClose, default On, commit 2c67fc4). Smoke clean at 72 Hz (`evidence/WoLongVR/2026-12-04/b77/smoke.log`): native 3 to 8 ms per draw, Rebuilt 8.3 to 10 ms.
 
+## Build 93 (2026-12-08, xinput1_4.dll sha256 49c10ff8857d470e73c1ce613a71159945aacdf671b14eb0ab4b2af887ac5af3, commit see git log)
+- Steve, build 89 (Pimax): clouds and sky mismatched between the eyes. His snapshots: clouds drawn at the same screen spot in both eyes while the world carries the lens offset (about 314 eye pixels), so clouds sit beyond infinity. Cause: the game's sky pass uses the record's centred FOV, the Pimax and Quest lenses are off centre. RigB's centred null lens hid it.
+- Fix: symmetric lens per eye (ini SymLens, default 1, lab `symlens`), like UEVR's projection override. Proven on RigB with fake Pimax and Quest 3 lenses (lab `fakelens`): sky shift between eyes 3.7 deg -> 0.00, sky difference 9-25 -> 0.2 of 255, native and Rebuilt. Cost +0.05 ms (noise). Sideways sharpness about 7 % lower on the Pimax (same pixel count). RE_NOTES 2026-12-08.
+- Preset: Steve's ini as it is (SymLens not in it = On). No menu row.
+- Builds 91 and 92 (lab only) are inside, both off. Mod repo commits not pushed (public repo, Steve's OK needed).
+
 ## Builds 91 and 92 (2026-12-06, lab only, not handed off; build 92 xinput1_4.dll sha256 69345e69c5751b9a...)
 - Borrow plan step 4 (look match). Build 91: lab `lookprobe 0/1` (log LOOKPROBE). Build 92: lab `lookmatch 0/1`, paired B `lookmatchb`. Both off by default, no menu row.
 - Result: the probe found drawn-eye pixels further from the eye's next drawn frame than held pixels, but the look part of it is small (no exposure offset between the eyes), and the look match did not move drawn-eye pixels clearly closer. Paired error mixed (+0.07 dB overall, better on still sky and branches, slightly worse on the character in spins). Step 4 closed with no change. RE_NOTES 2026-12-06 builds 91 and 92.

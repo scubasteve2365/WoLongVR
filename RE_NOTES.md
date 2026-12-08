@@ -872,3 +872,22 @@ Build 91 (probe) and 91b (same-surface gap); build 92 (look match) xinput1_4.dll
 - **Paired (native lab pair, A off, B look match, both Sharp; 16 pairs; control B = A scored exactly 0 in all 4 settings), B minus A dB:** whole +0.07, character -0.03, branch box +0.34, character edges 0.00, branch edges +0.27. By motion: still whole +0.37 (branch box +1.43, mostly sky), sway +0.06, spin right -0.10 (character -0.15), spin left -0.07. Crop `C:\VRLab\evidence\WoLongVR\keep\b92_still_cmp.jpg` (real, A, B; the scorer's label says "edge colour", it is look match): no visible difference.
 - **Cost (Balanced scale 3, head sway, 5 s windows):** off 1.10-1.12 ms, on 1.12-1.18 ms per rebuild, about +0.04 ms.
 - **Decision:** fails "drawn-eye pixels move clearly closer to the eye's own look" (the look gap between the eyes is small and has no offset), and the paired error is slightly worse in spins on the character. Step 4 closed with no change; probe and look match stay behind lab switches, off.
+
+## 2026-12-08 (RigB, 72 Hz null, Steve's RigA ini of 2026-12-08, build 93): clouds beyond infinity on off-centre lenses
+exe 1.0.26.0 (sha256 43600c45...6fbb). Steve, build 89, Pimax (SteamVR, lighthouse), Rebuilt Stereo, DLSS Performance, World scale 3, CloudsOff default (volumetric clouds off, painted sky): "clouds and sky still kind of eye mismatch". Log `riga_20261208_131926_WoLongVR.log`, snapshots 20261208_130504 and 130518 (rocky canyon, blue sky, big white clouds).
+- **His snapshots (4336x1886, each eye half size), left minus right shift by block match:** far hill tree +157 px, far mountain +161, rocks +174 to +178, character +213 to +254, so the world's infinity offset (lens centres) is about +157. Clouds: about 0 (-3 to +6) in both snapshots. Aligned on the world (shift 157) the clouds differ in place and shape between the eyes (mean abs diff 26 and 32 of 255); aligned at shift 0 they match almost exactly. So the clouds sit at the same screen spot in both eyes, ignoring each eye's lens centre: they look beyond infinity (eyes must diverge), about 314 eye pixels at 4336 wide.
+- **Cause:** the sky and cloud pass places the sky from the camera record's FOV and aspect (+0x148, +0x14c). Since build 4 those carry the eye's lens as the nearest symmetric one, which cannot hold an off-centre lens. RigB's null driver lens is centred, which is why build 79 measured sky disparity 0 here. Not a DLSS, history or Rebuilt effect: native shows it the same.
+- **Fix, build 93, ini [Settings] SymLens (default 1), lab `symlens 0/1/2`:** each eye is drawn and sent with a lens centred on its own axis that covers the real one (1 sideways, 2 also up and down); the runtime crops the extra. Same idea as UEVR's Horizontal/Vertical Projection Override "Symmetric" (praydog UEVR commit 4ee5c6b, src/mods/vr/runtimes/OpenXR.cpp). Lab `fakelens L R U D` puts a headset's lens (left eye tangents, right mirrored) on RigB's null driver.
+- **Proof (tools/b93.sh, b93_sky.py; both eyes mapped into one tangent grid, open-sky tiles matched sideways; infinity must be 0):**
+
+| stereo | lens | SymLens 0 | SymLens 1 | SymLens 2 |
+|---|---|---|---|---|
+| native | Pimax-like -1.25 1.08 1.15 -1.15 | +3.74 deg, sky diff 9.19 | 0.00 deg, 0.33 | 0.00, 0.22 |
+| native | Steve's Quest 3 -1.376 0.839 0.966 -1.428 | +3.62 deg (search limit), 19.61 | 0.00, 0.18 | 0.00, 0.18 |
+| Rebuilt | Pimax-like | +3.69 deg, 9.62 | 0.00, 0.16 | 0.00, 0.18 |
+| Rebuilt | Quest 3 | +2.01 deg (search limit), 24.96 | 0.00, 0.16 | 0.00, 0.19 |
+| Rebuilt | null (centred) | | 0.00, 0.16 | |
+
+  Sky diff = mean abs difference of the sky tiles (0-255) between the eyes at shift 0. Crops `C:\VRLab\evidence\WoLongVR\keepb_pim_s0_grid.jpg` and `rb_pim_s1_grid.jpg`.
+- **Cost (Rebuilt, Pimax-like lens, head sway, 11 s each, GPU per draw):** SymLens 0 9.03 ms, SymLens 1 9.08 ms (noise). Same pixel count, so sideways sharpness drops by the lens's asymmetry: about 7 % on Steve's Pimax (from his snapshot offset), about 24 % on a Quest 3. Not compensated yet (a wider eye picture would cost about as much GPU).
+- Not verified: in Steve's headset.

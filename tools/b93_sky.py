@@ -21,14 +21,14 @@ def remap(img, lens):
 a, b = remap(A, lensA), remap(B, lensB)
 ga, gb = a.mean(2), b.mean(2)
 deg_per_px = np.degrees(np.arctan(ts[1:]) - np.arctan(ts[:-1])).mean()
-T = 48; shifts = []; diffs = []
-for y in range(0, H // 2 - T, T):
-    for x in range(64, N - T - 64, T):
+T = 96; shifts = []; diffs = []
+for y in range(0, H // 2 - T, T//2):
+    for x in range(96, N - T - 96, T//2):
         pa = a[y:y+T, x:x+T]
-        sky = (pa[..., 2] > pa[..., 0] + 10) & (pa.mean(2) > 90)
-        if sky.mean() < 0.95 or ga[y:y+T, x:x+T].std() < 2.0: continue  # sky with some structure (cloud edges)
+        g = ga[y:y+T, x:x+T]; lap = np.abs(4*g[1:-1,1:-1]-g[:-2,1:-1]-g[2:,1:-1]-g[1:-1,:-2]-g[1:-1,2:]).mean()
+        if g.mean() < 70 or lap > 1.5 or g.std() < 1.0: continue  # open sky: bright, no fine detail (no branches), some structure
         p = ga[y:y+T, x:x+T] - ga[y:y+T, x:x+T].mean(); best = (-2, 0)
-        for dx in range(-60, 61):
+        for dx in range(-80, 81):
             q = gb[y:y+T, x+dx:x+dx+T]; q = q - q.mean()
             c = (p*q).sum() / (np.sqrt((p*p).sum()*(q*q).sum()) + 1e-6)
             if c > best[0]: best = (c, dx)
