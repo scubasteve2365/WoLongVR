@@ -40,11 +40,12 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 93";
+static const char* kVersion = "build 94";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
 static std::wstring g_dir;
+static float SymGrow();  // build 94, defined beside EyeScale
 static uint8_t* g_base = nullptr;
 static size_t g_imageSize = 0;
 
@@ -368,6 +369,15 @@ static int g_eyeTargetW = 0, g_eyeTargetH = 0;
 // RbEdgeMargin 0 Off, 1 Small 2 %, 2 Medium 4 %, used when the game starts in Rebuilt Stereo.
 static float g_rbMarginLaunch = 0.f;
 static float EyeScale();
+// Build 94 (Steve 2026-12-08): the symmetric lens (SymLens) makes each eye's picture cover a wider lens with the same
+// pixels; the eye picture gets this much more width to keep the sharpness (ini SymGrow, default 1.07 = 7 %, Steve's
+// choice for Pimax and Quest alike). Read from the ini directly: the eye size is chosen at the game's start.
+static float SymGrow() {
+    std::wstring ini = g_dir + L"\\WoLongVR.ini";
+    if (!GetPrivateProfileIntW(L"Settings", L"SymLens", 1, ini.c_str())) return 1.f;
+    wchar_t b[32]; GetPrivateProfileStringW(L"Settings", L"SymGrow", L"1.07", b, 32, ini.c_str());
+    float g = (float)_wtof(b); return g >= 1.f && g <= 1.25f ? g : 1.07f;
+}
 static bool g_eyeSizeAsked = false;
 static int g_eyeSizeMode = 1;           // ini EyeSize: 1 on, 0 the game's own size
 static int g_eyeSizeWindowId = 0;
@@ -675,6 +685,7 @@ static uint64_t __fastcall H_idSetter(uint64_t flag) {
                 }
             }
             int w = (((int)(rw * res)) + 1) & ~1, h = g_eye169 ? (((w * 9 / 16) + 1) & ~1) : ((((int)(rh * res)) + 1) & ~1);
+            w = (((int)(w * SymGrow())) + 1) & ~1;  // build 94
             if (w > 8192) w = 8192; if (h > 8192) h = 8192;
             if (w != g_startW || h != g_startH) Log("RENDERSIZE headset asks %dx%d now (Resolution %d%%): eyes %dx%d this launch (last run %dx%d), waited %llu ms", rw, rh, (int)lroundf(res * 100), w, h, g_startW, g_startH, (unsigned long long)(GetTickCount64() - t0));
             g_startW = w; g_startH = h;
@@ -707,6 +718,7 @@ static void ApplyEyeSize(uint8_t* app) {
         // 16:9 eye pictures (Steve, 2026-11-20): the game's UI only lays out at 16:9 and wider, so each eye is rendered
         // 16:9 at the headset's width and stretched over the eye's view by the projection layer (fewer rows than asked).
         g_eyeTargetH = g_eye169 ? (((g_eyeTargetW * 9 / 16) + 1) & ~1) : ((((int)(rh * EyeScale())) + 1) & ~1);
+        g_eyeTargetW = (((int)(g_eyeTargetW * SymGrow())) + 1) & ~1;  // build 94: wider for the symmetric lens
         if (g_eyeTargetW > 8192) g_eyeTargetW = 8192;
         if (g_eyeTargetH > 8192) g_eyeTargetH = 8192;
         { wchar_t b[32]; std::wstring ini = g_dir + L"\\WoLongVR.ini";
@@ -2936,7 +2948,7 @@ static void InitThread() {
     g_hudWhite = Ini(L"HudWhite", 1);
     g_lensFields = Ini(L"LensFields", 1);
     g_symLens = Ini(L"SymLens", 1);
-    Log("LENS symmetric lens %d (SymLens: 0 off, 1 sideways, 2 sideways and up/down)", g_symLens.load());
+    Log("LENS symmetric lens %d (SymLens: 0 off, 1 sideways, 2 sideways and up/down), eye width x%.2f (SymGrow)", g_symLens.load(), SymGrow());
     g_fromGame = Ini(L"EyeFromGame", 1);
     g_freePresent = Ini(L"FreePresent", 1);
     g_hist = Ini(L"Hist", 15);

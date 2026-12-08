@@ -74,7 +74,7 @@ static int g_eyeNowW = 0, g_eyeNowH = 0;  // eye image size running now
 static bool DevRebuilt();
 static void NextEyeSize(int* w, int* h) {
     float sc = g_set.resolution * (1.f + (DevRebuilt() ? g_set.rbEdgeMargin * 0.02f : 0.f));
-    *w = ((int)(wxr::RecommendedWidth() * sc) + 1) & ~1;
+    *w = ((int)(wxr::RecommendedWidth() * sc * SymGrow()) + 1) & ~1;  // build 94
     *h = ((int)(wxr::RecommendedHeight() * sc) + 1) & ~1;  // square default; Eye169=1 in the ini makes it 16:9
 }
 
