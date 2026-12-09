@@ -40,7 +40,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 94";
+static const char* kVersion = "build 95L";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -767,6 +767,7 @@ using CtorFn = void*(__fastcall*)(void*, void*, uint8_t*, float, uint64_t, uint6
                                   uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
                                   uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 static CtorFn o_ctor;
+static void LodPlaneApply(uint8_t* rec);
 static void* __fastcall H_ctor(void* rec, void* alloc, uint8_t* src, float a4, uint64_t a5, uint64_t a6, uint64_t a7, uint64_t a8, uint64_t a9,
                                uint64_t a10, uint64_t a11, uint64_t a12, uint64_t a13, uint64_t a14, uint64_t a15, uint64_t a16, uint64_t a17,
                                uint64_t a18, uint64_t a19, uint64_t a20, uint64_t a21, uint64_t a22, uint64_t a23, uint64_t a24,
@@ -797,6 +798,7 @@ static void* __fastcall H_ctor(void* rec, void* alloc, uint8_t* src, float a4, u
         } else MoveSideways(src, m, true);
     }
     void* r = o_ctor(rec, alloc, src, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28);
+    if (idx == 0) LodPlaneApply((uint8_t*)r);
     if (vr && g_mode == 1) {
         std::lock_guard<std::mutex> lk(g_tagMx);
         RecViews& t = g_recViews[g_recAt++ & 7];
@@ -1367,6 +1369,26 @@ static uint8_t* g_gpuCullEnable = nullptr;   // exe+2f609c0, 1 = live this tick
 using GpuCullUpdFn = void(__fastcall*)(void*, void*, uint8_t);
 static GpuCullUpdFn o_gpuCullUpd;
 static std::atomic<uint64_t> c_gpuCullOff{0};
+// Build 95 probe (lab only, 2026-12-09, culling thread): what drops objects, and the distance lever.
+// CULL_OBJECT exe+194c400 (seventh pass): 1 = dropped, out reason 0 frustum, 1 CPU occluder, 2 GPU result.
+// Model LOD option (exe+4141f80: 0 HIGH, 1 NORMAL, 2 LOW) scales squared LOD distances by 2.25 / 1 / 0.5625 (or 0.25),
+// read live at each use (exe+626248 character LOD, exe+e09dd2 per-object show/fade distance).
+// lodplane F: the culling frustum's plane at +0x40 (the one exe+16b9d60 measures model LOD depth from) scaled by 1/F,
+// so model LOD depth reads F times nearer; inside/outside tests keep their sign.
+using CullObjFn = uint8_t(__fastcall*)(uint8_t*, void*, int, void*, int*);
+static CullObjFn o_cullObj = nullptr;
+static std::atomic<uint64_t> c_cullCalls{0}, c_cullDrop[4]{};
+static std::atomic<float> g_lodPlane{1.f};
+static uint8_t __fastcall H_cullObj(uint8_t* rec, void* bounds, int type, void* h, int* why) {
+    int w = 3; uint8_t r = o_cullObj(rec, bounds, type, h, &w);
+    if (why) *why = w;
+    c_cullCalls++; if (r) c_cullDrop[w & 3]++;
+    return r;
+}
+static void LodPlaneApply(uint8_t* rec) {
+    float f = g_lodPlane.load(); if (!rec || f == 1.f || f <= 0.f) return;
+    float* pl = (float*)(rec + 0x25d0 + 0x40); for (int i = 0; i < 4; i++) pl[i] /= f;
+}
 static void __fastcall H_gpuCullUpd(void* obj, void* ctx, uint8_t off) {
     if (!g_gpuCull && g_vrOn) { if (!off) c_gpuCullOff++; off = 1; }
     o_gpuCullUpd(obj, ctx, off);
@@ -2436,6 +2458,9 @@ static void __fastcall StatsMaybe() {
         g_optVsync ? *g_optVsync : -1, g_optFps ? *g_optFps : -1, c_ctor.exchange(0) / f, c_viewBegin.exchange(0) / f, c_vsrn.exchange(0) / f,
         c_nodeA.exchange(0) / f, c_nodeB.exchange(0) / f, c_slotDone.exchange(0) / f, g_maskSeen.load(), g_maskOr.exchange(0), slots,
         g_tidTick.load(), g_tidCtor.load(), g_tidVsrn.load(), g_tidPresent.load());
+    { uint64_t n = c_cullCalls.exchange(0); if (n) Log("CULLSTAT tests %llu dropped frustum %llu occluder %llu gpu %llu other %llu | model_lod %d lodplane %.2f",
+        (unsigned long long)n, (unsigned long long)c_cullDrop[0].exchange(0), (unsigned long long)c_cullDrop[1].exchange(0),
+        (unsigned long long)c_cullDrop[2].exchange(0), (unsigned long long)c_cullDrop[3].exchange(0), *(int32_t*)(g_base + 0x4141f80), g_lodPlane.load()); }
     wxr::Stats xs;
     wxr::TakeStats(&xs);
     { char gl[200]; gpu::TakeLine(gl, sizeof gl); if (gl[0]) Log("GPU per draw, average/max:%s", gl); }
@@ -2564,6 +2589,11 @@ static void Command(const std::string& line) {
     uint8_t* app = App();
     if (c == "lookmatch") { g_lookMatch = (int)a; Log("LAB lookmatch %d", (int)a); }
     if (c == "lookmatchb") { g_lookMatchB = (int)a; Log("LAB paired B look match %d", (int)a); }
+    if (c == "modellod") { int32_t* m = (int32_t*)(g_base + 0x4141f80); int o = *m; *m = (int)a; Log("LAB modellod %d -> %d (0 HIGH 1 NORMAL 2 LOW)", o, (int)a); }
+    if (c == "lodplane") { g_lodPlane = a > 0 ? a : 1.f; Log("LAB lodplane %.2f", g_lodPlane.load()); }
+    if (c == "lodinfo") { const float* cp = *(const float**)(g_base + 0x3118b50);
+        Log("LODINFO model_lod %d shadow_q %d shadow_dist %d | pos@3118b50 %.1f %.1f %.1f", *(int32_t*)(g_base + 0x4141f80),
+            *(int32_t*)(g_base + 0x4141f58), *(int32_t*)(g_base + 0x4141f5c), cp ? cp[0] : 0.f, cp ? cp[1] : 0.f, cp ? cp[2] : 0.f); }
     if (c == "symlens") { g_symLens = (int)a; Log("LAB symlens %d", (int)a); }
     if (c == "fakelens") { float t[4] = {}; int k = sscanf_s(line.c_str(), "%*s %f %f %f %f", &t[0], &t[1], &t[2], &t[3]);
         if (k == 4) { memcpy(g_fakeLens, t, sizeof t); g_fakeLensOn = 1; } else g_fakeLensOn = 0;
@@ -3018,6 +3048,9 @@ static void InitThread() {
     g_gpuCullEnable = Need("GPUCULL_ENABLE.glob", "41 0F B6 C2 45 84 C0 0F 45 C8 84 C9 0F 95 05", 2, 15);
     { uint8_t* site = Need("GPUCULL_UPDATE.call", "44 0F B6 C3 48 8B D6 E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 85 C9", 0, 7);
       if (site) HookCall("GPUCULL_UPDATE", site, (void*)H_gpuCullUpd, (void**)&o_gpuCullUpd); }
+    { uint8_t* co = Need("CULL_OBJECT.body", "48 89 AC 24 ?? ?? ?? ?? 48 81 C1 ?? ?? ?? ?? 48 89 74 24 70", 0, -0x2d);
+      if (co && Ini(L"CullProbe", 0)) { MH_STATUS x = MH_CreateHook(co, (void*)H_cullObj, (void**)&o_cullObj); if (x == MH_OK) x = MH_EnableHook(co);
+          Log("HOOKED CULL_OBJECT exe+%zx %s (lab probe)", Rva(co), MH_StatusToString(x)); } }
     g_slWrapper = Need("SL_WRAPPER.glob", "48 8D 05 ?? ?? ?? ?? 48 83 C4 30 5B C3 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 83 3D ?? ?? ?? ?? FF 75 DE 33 D2 41 B8 ?? ?? ?? ?? 48 8D 1D ?? ?? ?? ?? 48 8B CB E8 ?? ?? ?? ?? E8", 2, 3);
     g_slState = (int32_t*)Need("SL_DLSS_STATE.glob", "8B 0D ?? ?? ?? ?? 85 C9 74 17 83 F9 01 74 09 48 8D 0D", 2, 2);
     g_drawCounter = (int32_t*)Need("VIEW_SETUP.counter", "8B 15 ?? ?? ?? ?? 83 E2 07 48 8B C8 E8 ?? ?? ?? ?? FF 05 ?? ?? ?? ?? 49 8B CC", 2, 2);
