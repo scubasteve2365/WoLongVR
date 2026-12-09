@@ -40,7 +40,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 95L";
+static const char* kVersion = "build 95";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -352,6 +352,7 @@ static void CullCamera(uint8_t* c, const wxr::Views& v) {
 }
 
 static std::atomic<bool> g_restFast{true};  // build 74, Performance > Rest screen filter: Fast leaves the filter draw out
+static void DrawDistApplySetting();
 #include "menu.inc"
 #include "gpu.inc"
 static uint8_t* g_presentDev = nullptr;  // CDX12GraphicsDevice seen at Present (+0x28f0 queue)
@@ -1385,6 +1386,56 @@ static uint8_t __fastcall H_cullObj(uint8_t* rec, void* bounds, int type, void* 
     c_cullCalls++; if (r) c_cullDrop[w & 3]++;
     return r;
 }
+// Build 95 (Steve 2026-12-09: Model LOD was already High, wants more): the Model LOD High factor (2.25 on squared
+// distances = 1.5x distance) is a shared constant read rip-relative at two places: character LOD (exe+626259, xmm3) and
+// the per-object show/fade distance (exe+e09de2, xmm4). Those two loads are pointed at the mod's own float, a page
+// allocated within 2 GB of the exe, holding 2.25 x K squared (K = extra draw distance on top of High).
+static float* g_drawDistF = nullptr;
+static std::atomic<float> g_drawDistK{1.f};
+static void DrawDistSet(float k) {
+    if (k < 0.05f || k > 8.f) k = 1.f;
+    g_drawDistK = k; if (g_drawDistF) *(volatile float*)g_drawDistF = 2.25f * k * k;
+}
+static int DrawDistPatch(uint8_t* load) {  // load = F3 0F 10 xx disp32 (movss xmmN, [rip+disp32])
+    if (!load || load[0] != 0xF3 || load[1] != 0x0F || load[2] != 0x10) return 0;
+    int32_t* d = (int32_t*)(load + 4); const float* cur = (const float*)(load + 8 + *d);
+    if (*cur != 2.25f) return 0;
+    intptr_t rel = (intptr_t)((uint8_t*)g_drawDistF - (load + 8));
+    if (rel > INT32_MAX || rel < INT32_MIN) return 0;
+    DWORD op; if (!VirtualProtect(d, 4, PAGE_EXECUTE_READWRITE, &op)) return 0;
+    *d = (int32_t)rel; VirtualProtect(d, 4, op, &op); FlushInstructionCache(GetCurrentProcess(), d, 4);
+    return 1;
+}
+static void DrawDistInstall(uint8_t* charSite, uint8_t* objSite) {
+    for (uintptr_t a = ((uintptr_t)g_base & ~0xffffull) - 0x10000; a > (uintptr_t)g_base - 0x70000000ull && !g_drawDistF; a -= 0x10000)
+        g_drawDistF = (float*)VirtualAlloc((void*)a, 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!g_drawDistF) { Log("DRAWDIST no page near the exe"); return; }
+    DrawDistSet(g_drawDistK.load());
+    int a = DrawDistPatch(charSite ? charSite + 0x11 : nullptr), b = DrawDistPatch(objSite ? objSite + 0x10 : nullptr);
+    Log("DRAWDIST page %p, character LOD %s, object show distance %s, x%.2f on High", (void*)g_drawDistF, a ? "patched" : "NOT patched", b ? "patched" : "NOT patched", g_drawDistK.load());
+}
+// LOD pick exe+1bca9c0 (rcx set, edx 0/1, r8 model, xmm3 distance, two out pointers on the stack): every model LOD choice
+// seen from CULL_OBJECT's caller and 4 other systems. Lab `lodscale K`: the distance handed in is divided by K.
+using LodSelFn = uint64_t(__fastcall*)(void*, int, void*, float, void*, void*);
+static LodSelFn o_lodSel = nullptr;
+static std::atomic<float> g_lodScale{1.f};
+static std::atomic<uint64_t> c_lodSel{0};
+static uint64_t __fastcall H_lodSel(void* a, int b, void* m, float dist, void* o1, void* o2) {
+    c_lodSel++; float k = g_lodScale.load();
+    return o_lodSel(a, b, m, k != 1.f ? dist / k : dist, o1, o2);
+}
+// Lab probe: the per-object quality step exe+e09850 (rcx = object): after it, +0x204 = 0 far, 1 middle, 2 near
+// (WoLongFix's "Improve LOD" forces near here); +0x1fc / +0x200 = its two distances. Counted per 5 s.
+using QualStepFn = void(__fastcall*)(uint8_t*, void*);
+static QualStepFn o_qualStep = nullptr;
+static std::atomic<uint64_t> c_qual[4]{}; static std::atomic<float> g_qualNearMax{0}, g_qualFarMax{0};
+static void __fastcall H_qualStep(uint8_t* o, void* ctx) {
+    o_qualStep(o, ctx);
+    uint8_t st = o[0x204]; c_qual[st < 3 ? st : 3]++;
+    float a = *(float*)(o + 0x1fc), b = *(float*)(o + 0x200);
+    if (a > g_qualNearMax.load()) g_qualNearMax = a; if (b > g_qualFarMax.load()) g_qualFarMax = b;
+}
+static void DrawDistApplySetting() { static const float k[5] = {1.f, 1.5f, 2.f, 3.f, 8.f}; DrawDistSet(k[g_set.drawDist < 5 ? g_set.drawDist : 2]); }
 static void LodPlaneApply(uint8_t* rec) {
     float f = g_lodPlane.load(); if (!rec || f == 1.f || f <= 0.f) return;
     float* pl = (float*)(rec + 0x25d0 + 0x40); for (int i = 0; i < 4; i++) pl[i] /= f;
@@ -2461,6 +2512,9 @@ static void __fastcall StatsMaybe() {
     { uint64_t n = c_cullCalls.exchange(0); if (n) Log("CULLSTAT tests %llu dropped frustum %llu occluder %llu gpu %llu other %llu | model_lod %d lodplane %.2f",
         (unsigned long long)n, (unsigned long long)c_cullDrop[0].exchange(0), (unsigned long long)c_cullDrop[1].exchange(0),
         (unsigned long long)c_cullDrop[2].exchange(0), (unsigned long long)c_cullDrop[3].exchange(0), *(int32_t*)(g_base + 0x4141f80), g_lodPlane.load()); }
+    { uint64_t q0 = c_qual[0].exchange(0), q1 = c_qual[1].exchange(0), q2 = c_qual[2].exchange(0), q3 = c_qual[3].exchange(0);
+      if (q0 + q1 + q2 + q3) Log("QUALSTEP far %llu middle %llu near %llu other %llu | max distances %.0f %.0f (squared) | drawdist x%.2f",
+        (unsigned long long)q0, (unsigned long long)q1, (unsigned long long)q2, (unsigned long long)q3, g_qualNearMax.exchange(0), g_qualFarMax.exchange(0), g_drawDistK.load()); }
     wxr::Stats xs;
     wxr::TakeStats(&xs);
     { char gl[200]; gpu::TakeLine(gl, sizeof gl); if (gl[0]) Log("GPU per draw, average/max:%s", gl); }
@@ -2590,6 +2644,8 @@ static void Command(const std::string& line) {
     if (c == "lookmatch") { g_lookMatch = (int)a; Log("LAB lookmatch %d", (int)a); }
     if (c == "lookmatchb") { g_lookMatchB = (int)a; Log("LAB paired B look match %d", (int)a); }
     if (c == "modellod") { int32_t* m = (int32_t*)(g_base + 0x4141f80); int o = *m; *m = (int)a; Log("LAB modellod %d -> %d (0 HIGH 1 NORMAL 2 LOW)", o, (int)a); }
+    if (c == "drawdist") { DrawDistSet(a); Log("LAB drawdist x%.2f (High factor %.3f)", g_drawDistK.load(), g_drawDistF ? *g_drawDistF : 0.f); }
+    if (c == "lodscale") { g_lodScale = a > 0 ? a : 1.f; Log("LAB lodscale %.2f (LOD picks last 5 s %llu)", g_lodScale.load(), (unsigned long long)c_lodSel.exchange(0)); }
     if (c == "lodplane") { g_lodPlane = a > 0 ? a : 1.f; Log("LAB lodplane %.2f", g_lodPlane.load()); }
     if (c == "lodinfo") { const float* cp = *(const float**)(g_base + 0x3118b50);
         Log("LODINFO model_lod %d shadow_q %d shadow_dist %d | pos@3118b50 %.1f %.1f %.1f", *(int32_t*)(g_base + 0x4141f80),
@@ -3051,6 +3107,12 @@ static void InitThread() {
     { uint8_t* co = Need("CULL_OBJECT.body", "48 89 AC 24 ?? ?? ?? ?? 48 81 C1 ?? ?? ?? ?? 48 89 74 24 70", 0, -0x2d);
       if (co && Ini(L"CullProbe", 0)) { MH_STATUS x = MH_CreateHook(co, (void*)H_cullObj, (void**)&o_cullObj); if (x == MH_OK) x = MH_EnableHook(co);
           Log("HOOKED CULL_OBJECT exe+%zx %s (lab probe)", Rva(co), MH_StatusToString(x)); } }
+    { uint8_t* ls = Need("LOD_SELECT.body", "48 89 5C 24 20 55 56 41 56 48 83 EC 40 49 8B 00", 0, 0);
+      if (ls) { MH_STATUS x = MH_CreateHook(ls, (void*)H_lodSel, (void**)&o_lodSel); if (x == MH_OK) x = MH_EnableHook(ls); Log("HOOKED LOD_SELECT exe+%zx %s", Rva(ls), MH_StatusToString(x)); } }
+    { uint8_t* qs = Need("QUAL_STEP.body", "48 8B C4 56 57 41 54 41 56 41 57 48 81 EC ?? ?? ?? ?? 48 C7 40 88 ?? ?? ?? ?? 48 89 58 18", 0, 0);
+      if (qs && Ini(L"CullProbe", 0)) { MH_STATUS x = MH_CreateHook(qs, (void*)H_qualStep, (void**)&o_qualStep); if (x == MH_OK) x = MH_EnableHook(qs); Log("HOOKED QUAL_STEP exe+%zx %s (lab probe)", Rva(qs), MH_StatusToString(x)); } }
+    DrawDistInstall(Need("DRAWDIST_CHAR.site", "8B 0D ?? ?? ?? ?? 44 8B C1 F3 0F 10 25 ?? ?? ?? ?? F3 0F 10 1D", 0, 0),
+                    Need("DRAWDIST_OBJ.site", "8B 0D ?? ?? ?? ?? 8B D1 F3 0F 10 05 ?? ?? ?? ?? F3 0F 10 25", 0, 0));
     g_slWrapper = Need("SL_WRAPPER.glob", "48 8D 05 ?? ?? ?? ?? 48 83 C4 30 5B C3 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 83 3D ?? ?? ?? ?? FF 75 DE 33 D2 41 B8 ?? ?? ?? ?? 48 8D 1D ?? ?? ?? ?? 48 8B CB E8 ?? ?? ?? ?? E8", 2, 3);
     g_slState = (int32_t*)Need("SL_DLSS_STATE.glob", "8B 0D ?? ?? ?? ?? 85 C9 74 17 83 F9 01 74 09 48 8D 0D", 2, 2);
     g_drawCounter = (int32_t*)Need("VIEW_SETUP.counter", "8B 15 ?? ?? ?? ?? 83 E2 07 48 8B C8 E8 ?? ?? ?? ?? FF 05 ?? ?? ?? ?? 49 8B CC", 2, 2);
@@ -3085,6 +3147,7 @@ static void InitThread() {
 
     LoadSettings();
     g_restFast = g_set.restFilter == 0;
+    DrawDistApplySetting();
     g_cineRate = Ini(L"CutsceneRate", 1);
     g_uiDual = Ini(L"UiDual", 1); Log("UIDUAL %d (Rebuilt Stereo: HUD over black and white from the same draw)", g_uiDual.load());
     HookKeyboard();

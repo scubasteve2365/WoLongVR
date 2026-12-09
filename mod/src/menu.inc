@@ -23,6 +23,7 @@ struct Settings {
     int cinSmooth = 2;                // build 83: cutscene smoothing 0 Off, 1 Blend, 2 Motion (live, saved CutsceneSmoothing)
     int cutScreen = 0;                // build 76: in-engine cutscenes, 0 Screen (in a black void), 1 3D (live)
     int rbClose = 1;                  // ghost 74g6: Rebuilt hair fill, 1 On (closed depth radius 2, min 8), 0 Off (live, saved RbClose)
+    int drawDist = 2;                 // build 95: 0 Game's, 1 1.5x, 2 2x (default), 3 3x, 4 Max 8x on top of Model LOD High (live, saved DrawDistance)
     int restFilter = 0;               // build 74: rest screen filter, 0 Fast (left out), 1 Game's (live)
     int dlss = 2;                     // 0 the game's own, 1 Quality, 2 Balanced, 3 Performance, 4 Ultra Performance (next launch)
 };
@@ -50,6 +51,7 @@ static void LoadSettings() {
     g_set.navVolume = (int)IniF(L"NavVolume", 20.0f); if (g_set.navVolume < 0 || g_set.navVolume > 100) g_set.navVolume = 20;
     g_set.shadowDist = (int)IniF(L"ShadowDistance", 0.0f); if (g_set.shadowDist < 0 || g_set.shadowDist > 3) g_set.shadowDist = 0;
     g_set.restFilter = (int)IniF(L"RestFilter", 0.0f) ? 1 : 0;
+    g_set.drawDist = (int)IniF(L"DrawDistance", 2.0f); if (g_set.drawDist < 0 || g_set.drawDist > 4) g_set.drawDist = 2;
     g_set.cutScreen = (int)IniF(L"CutsceneView", 0.0f) ? 1 : 0;
     { int f = (int)IniF(L"RbFilter", 3.0f); if (f != 0 && f != 1 && f != 3) f = 3;
       if (IniF(L"RbFilterV89", 0.0f) == 0.0f) {  // build 90: Soft (0) was the default until build 88; move it to Sharp once
@@ -65,7 +67,7 @@ static void LoadSettings() {
         g_set.menuSize, g_set.menuAcross, g_set.menuHeight, g_set.menuDistance, g_set.menuKey);
 }
 static void SaveSettings() {
-    SaveF(L"Resolution", g_set.resolution); SaveF(L"HudMode", (float)g_set.hudMode); SaveF(L"Dlss", (float)g_set.dlss); SaveF(L"ShadowDistance", (float)g_set.shadowDist); SaveF(L"NavVolume", (float)g_set.navVolume); SaveF(L"HudAim", (float)g_set.hudAim); SaveF(L"RestFilter", (float)g_set.restFilter); SaveF(L"CutsceneView", (float)g_set.cutScreen); SaveF(L"CutsceneSmoothing", (float)g_set.cinSmooth); SaveF(L"RbClose", (float)g_set.rbClose);
+    SaveF(L"Resolution", g_set.resolution); SaveF(L"HudMode", (float)g_set.hudMode); SaveF(L"Dlss", (float)g_set.dlss); SaveF(L"ShadowDistance", (float)g_set.shadowDist); SaveF(L"NavVolume", (float)g_set.navVolume); SaveF(L"HudAim", (float)g_set.hudAim); SaveF(L"RestFilter", (float)g_set.restFilter); SaveF(L"DrawDistance", (float)g_set.drawDist); SaveF(L"CutsceneView", (float)g_set.cutScreen); SaveF(L"CutsceneSmoothing", (float)g_set.cinSmooth); SaveF(L"RbClose", (float)g_set.rbClose);
     SaveF(L"Picture", (float)g_set.picture); SaveF(L"WorldScale", g_set.worldScale); SaveF(L"DecoupledPitch", (float)g_set.decoupled);
     SaveF(L"HudSize", g_set.hudSize); SaveF(L"HudAcross", g_set.hudAcross); SaveF(L"HudHeight", g_set.hudHeight); SaveF(L"HudDistance", g_set.hudDistance);
     SaveF(L"MenuSize", g_set.menuSize); SaveF(L"MenuAcross", g_set.menuAcross); SaveF(L"MenuHeight", g_set.menuHeight); SaveF(L"MenuDistance", g_set.menuDistance);
@@ -140,6 +142,7 @@ static void Build() {
             {"Recenter", Button, "Places the view, the HUD and this menu in front of you again, at your current height and facing. The headset's own recenter does the same."},
             {"World scale", Value, "How big the world feels around you. 100% is the game's own size; higher makes the world smaller (a miniature, you bigger), lower makes it bigger around you. Takes effect at once."},
             {"Decoupled pitch", Value, "On: tilting the game camera up or down does not tilt your view, the world stays level and you look up and down with your head. Off: the camera's tilt moves your view as in the flat game."},
+            {"Draw distance", Value, "How far away people and objects keep their full detail and stay shown, on top of the game's Model LOD setting (set that to High in Graphics Settings). The headset's wide view shows the edges where things pop in and out; a longer distance moves that further away. Game's is the flat game's distance; Max keeps nearly everything in full detail. 2x costs about 0.1 ms. Takes effect at once. Saved."},
             {"Close menu", Button, "Closes the mod menu. The menu key or both sticks held also close it."}}},
         {"Performance", {
             {"Stereo", Value, "Native: both eyes are drawn by the game every frame (best picture, about twice the work of the flat game). Rebuilt Stereo: the game draws one eye per frame, taking turns, and the other eye is rebuilt from the drawn one's depth (close to twice the frame rate; edges and shiny or moving things can be slightly off). Takes effect at once. Saved."},
@@ -187,6 +190,7 @@ static void ValueText(const std::string& l, char* out, size_t n) {
     else if (l == "Navigation sound") { if (g_set.navVolume) sprintf_s(out, n, "%d%%", g_set.navVolume); else sprintf_s(out, n, "Off"); }
     else if (l == "Decoupled pitch") sprintf_s(out, n, "%s", g_set.decoupled ? "On" : "Off");
     else if (l == "Rest screen filter") sprintf_s(out, n, "%s", g_set.restFilter ? "Game's" : "Fast");
+    else if (l == "Draw distance") { static const char* k[5] = {"Game's", "1.5x", "2x", "3x", "Max"}; sprintf_s(out, n, "%s", k[g_set.drawDist]); }
     else if (l == "Cutscene smoothing") { static const char* k[3] = {"Off", "Blend", "Motion"}; sprintf_s(out, n, "%s", k[g_set.cinSmooth]); }
     else if (l == "Cutscenes") sprintf_s(out, n, "%s", g_set.cutScreen ? "3D" : "Screen");
     else if (l == "Picture") { static const char* k[3] = {"Auto", "Steady", "Panel"}; sprintf_s(out, n, "%s", k[g_set.picture]); }
@@ -229,6 +233,7 @@ static void Change(const std::string& l, int dir) {
     else if (l == "Decoupled pitch") g_set.decoupled = g_set.decoupled ? 0 : 1;
     else if (l == "Cutscene smoothing") { g_set.cinSmooth = (g_set.cinSmooth + dir + 3) % 3; wxr::SetCinSmooth(g_set.cinSmooth); }
     else if (l == "Cutscenes") { g_set.cutScreen = g_set.cutScreen ? 0 : 1; Log("MENU cutscenes %s", g_set.cutScreen ? "3D" : "Screen"); }
+    else if (l == "Draw distance") { g_set.drawDist = (g_set.drawDist + dir + 5) % 5; DrawDistApplySetting(); Log("MENU draw distance %d", g_set.drawDist); }
     else if (l == "Rest screen filter") { g_set.restFilter = g_set.restFilter ? 0 : 1; g_restFast = g_set.restFilter == 0; Log("MENU rest screen filter %s", g_set.restFilter ? "Game's" : "Fast"); }
     else if (l == "Picture") { g_set.picture = (g_set.picture + dir + 3) % 3; wxr::SetPicture(g_set.picture); }
     else if (l == "HUD") g_set.hudMode = g_set.hudMode ? 0 : 1;
