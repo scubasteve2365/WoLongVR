@@ -769,6 +769,8 @@ using CtorFn = void*(__fastcall*)(void*, void*, uint8_t*, float, uint64_t, uint6
                                   uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 static CtorFn o_ctor;
 static void LodPlaneApply(uint8_t* rec);
+static void PrimListSample();
+static void PrimListNote(void* rec);
 static void* __fastcall H_ctor(void* rec, void* alloc, uint8_t* src, float a4, uint64_t a5, uint64_t a6, uint64_t a7, uint64_t a8, uint64_t a9,
                                uint64_t a10, uint64_t a11, uint64_t a12, uint64_t a13, uint64_t a14, uint64_t a15, uint64_t a16, uint64_t a17,
                                uint64_t a18, uint64_t a19, uint64_t a20, uint64_t a21, uint64_t a22, uint64_t a23, uint64_t a24,
@@ -777,6 +779,7 @@ static void* __fastcall H_ctor(void* rec, void* alloc, uint8_t* src, float a4, u
     g_ctorTotal++;
     g_tidCtor = GetCurrentThreadId();
     uint32_t idx = g_ctorThisFrame++;
+    if (idx == 0) PrimListSample();
     if (g_camDump.exchange(false)) {
         Log("CAMDUMP ctor call %u this frame, a4 %.4f a5 %llx", idx, a4, (unsigned long long)a5);
         DumpCamera("source", src);
@@ -800,6 +803,7 @@ static void* __fastcall H_ctor(void* rec, void* alloc, uint8_t* src, float a4, u
     }
     void* r = o_ctor(rec, alloc, src, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28);
     if (idx == 0) LodPlaneApply((uint8_t*)r);
+    if (idx == 0) PrimListNote(r);
     if (vr && g_mode == 1) {
         std::lock_guard<std::mutex> lk(g_tagMx);
         RecViews& t = g_recViews[g_recAt++ & 7];
@@ -1434,6 +1438,18 @@ static void __fastcall H_qualStep(uint8_t* o, void* ctx) {
     uint8_t st = o[0x204]; c_qual[st < 3 ? st : 3]++;
     float a = *(float*)(o + 0x1fc), b = *(float*)(o + 0x200);
     if (a > g_qualNearMax.load()) g_qualNearMax = a; if (b > g_qualFarMax.load()) g_qualFarMax = b;
+}
+// Lab probe (lights and shadows, 2026-12-09): the frame camera record's primitive list (+0x26e0 pointers, +0x26e8 capacity,
+// +0x26ec count, filled lock-free by model and light registration exe+1c06570; full = the entry is dropped). Sampled
+// from the previous tick's slot-0 record at the next constructor call.
+static std::atomic<void*> g_primRec{nullptr};
+static std::atomic<uint32_t> g_primMax{0}, g_primCap{0}; static std::atomic<uint64_t> c_primFull{0}, c_primTicks{0};
+static void PrimListNote(void* rec) { g_primRec = rec; }
+static void PrimListSample() {
+    uint8_t* r = (uint8_t*)g_primRec.exchange(nullptr); if (!r) return;
+    uint32_t v[2]; if (!SafeRead(r + 0x26e8, v, 8)) return;
+    uint32_t cap = v[0], n = v[1]; if (cap == 0 || cap > 10000000) return;
+    c_primTicks++; g_primCap = cap; if (n > g_primMax.load()) g_primMax = n; if (n >= cap) c_primFull++;
 }
 static void DrawDistApplySetting() { static const float k[5] = {1.f, 1.5f, 2.f, 3.f, 8.f}; DrawDistSet(k[g_set.drawDist < 5 ? g_set.drawDist : 2]); }
 static void LodPlaneApply(uint8_t* rec) {
@@ -2515,6 +2531,7 @@ static void __fastcall StatsMaybe() {
     { uint64_t q0 = c_qual[0].exchange(0), q1 = c_qual[1].exchange(0), q2 = c_qual[2].exchange(0), q3 = c_qual[3].exchange(0);
       if (q0 + q1 + q2 + q3) Log("QUALSTEP far %llu middle %llu near %llu other %llu | max distances %.0f %.0f (squared) | drawdist x%.2f",
         (unsigned long long)q0, (unsigned long long)q1, (unsigned long long)q2, (unsigned long long)q3, g_qualNearMax.exchange(0), g_qualFarMax.exchange(0), g_drawDistK.load()); }
+    { uint64_t t = c_primTicks.exchange(0); if (t) Log("PRIMLIST ticks %llu capacity %u max used %u full %llu", (unsigned long long)t, g_primCap.load(), g_primMax.exchange(0), (unsigned long long)c_primFull.exchange(0)); }
     wxr::Stats xs;
     wxr::TakeStats(&xs);
     { char gl[200]; gpu::TakeLine(gl, sizeof gl); if (gl[0]) Log("GPU per draw, average/max:%s", gl); }
