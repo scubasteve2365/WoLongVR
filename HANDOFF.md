@@ -6,6 +6,12 @@ Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
 **Now (2026-12-05, early):** build 77 on RigA (xinput1_4.dll sha256 aac77cc32d10cb5d..., commit f003e7d): build 76 plus the ghosting thread's Test > Rebuilt hair fill (ini RbClose, default On, commit 2c67fc4). Smoke clean at 72 Hz (`evidence/WoLongVR/2026-12-04/b77/smoke.log`): native 3 to 8 ms per draw, Rebuilt 8.3 to 10 ms.
 
+## Build 95 (2026-12-09, xinput1_4.dll sha256 71ee87b54060892b7c366b9238f68a81c40b1d93aec6169df8202fc0856b95e9, commit 6a55a76, on RigA 12:47 Eastern)
+- Build 94 plus General > Draw distance (Game's / 1.5x / 2x default / 3x / Max), live, ini DrawDistance. Stretches the game's Model LOD High distances (character LOD and the per-object quality step exe+e09850, the spot Lyall's WoLongFix "Improve LOD" patches). Needs the game's Model LOD on High (Steve has High).
+- Proven by counter: objects in the far step 14222 -> 1350 per 5 s at 2x, 54 at Max. Cost at 72 Hz +0.1 ms (2x), +0.25 ms (Max) per eye. No visible change at RigB's fort view (switches happen far away in fog): Steve checks in the headset.
+- Not covered: frustum culling (already covers VR), lights and shadow distances (shadow capsule fix untouched). Lab probes lodplane / lodscale / CULLSTAT / QUALSTEP stay as lab commands ([Probe] CullProbe=1).
+- Steve to test: in an open area with NPCs or enemies at a distance, General > Draw distance Game's vs 2x vs Max: less popping? any frame drops?
+
 ## Build 94 (2026-12-08, xinput1_4.dll sha256 31622922ec89810cd126959151fba0fd1e9ae47b64bd96d4a5e36705bc7c73c9)
 - Steve: add 7 % more width to win back the sharpness the symmetric lens costs, on Pimax and Quest alike. Eye picture x1.07 wide while SymLens is on (ini SymGrow, default 1.07). Height unchanged. The new width starts with the launch (eye size from the headset at start).
 - RigB (fake Pimax lens): Rebuilt GPU per draw 9.09 -> 9.53 ms (+0.44), native +0.45 ms per eye, 72.00 fps, sky still 0.00 deg between the eyes. RE_NOTES 2026-12-08 build 94.
