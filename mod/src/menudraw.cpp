@@ -120,7 +120,7 @@ ID3D11ShaderResourceView* DrawMenu(ID3D11Device* dev, ID3D11DeviceContext* ctx, 
     // Build 38: the rows scroll so the chosen one is never under the explanation box (it hid the DLSS row).
     float x0 = 50, x1 = (float)kW - 50, ry = 178;
     const float ey = (float)kH - 200;
-    int fit = (int)((ey - 8 - ry) / 60.0f); if (fit < 1) fit = 1;
+    int fit = (int)((ey - 8 - ry) / 58.0f); if (fit < 1) fit = 1;
     int first = 0;
     if (m.rowCount > fit) { first = m.row - fit / 2; if (first < 0) first = 0; if (first > m.rowCount - fit) first = m.rowCount - fit; }
     int last = m.rowCount < first + fit ? m.rowCount : first + fit;
@@ -147,7 +147,7 @@ ID3D11ShaderResourceView* DrawMenu(ID3D11Device* dev, ID3D11DeviceContext* ctx, 
                 Text(dl, g_fText, x1 - 60, ry, on ? cream : dim, ">");
             }
         }
-        ry += 60;
+        ry += 58;  // build 96: 58 (was 60) so 7 rows fit without scrolling (General, Performance)
     }
     // Explanation box at the bottom.
     dl->AddRectFilled(ImVec2(30, ey), ImVec2((float)kW - 30, (float)kH - 70), panel, 4.0f);

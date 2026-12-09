@@ -6,6 +6,14 @@ Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
 **Now (2026-12-05, early):** build 77 on RigA (xinput1_4.dll sha256 aac77cc32d10cb5d..., commit f003e7d): build 76 plus the ghosting thread's Test > Rebuilt hair fill (ini RbClose, default On, commit 2c67fc4). Smoke clean at 72 Hz (`evidence/WoLongVR/2026-12-04/b77/smoke.log`): native 3 to 8 ms per draw, Rebuilt 8.3 to 10 ms.
 
+## Build 96 (2026-12-09, xinput1_4.dll sha256 f68545de5fcc935ab7e67b6986003b848af12b9b614fd0ffcde3ce80d6f22876)
+- Build 95 plus General > Vignette (Off default / Game's), live, ini Vignette (0 Off, 1 Game's). Steve: wants the game's dark corners gone.
+- The vignette is the game's own "limb darkening" (composite parameter LimbDarkenningLinFade, -1 = off), not the mod: the 1.0 public build (86) shows the same dark corners at Steve's night save. Hooks on its two per-frame setters (exe+1b65240 enable, exe+1b65d60 value) write -1 after the game's write while Off. Draw distance row untouched.
+- Proven on RigB at Steve's night camp save, fake Pimax lens: edge / centre brightness 0.50 (Game's) -> 1.25 (Off), centre unchanged, back to 0.50 on Game's. Top-right sky 4 -> 75 of 255. Cost: none (GPU per draw 10.2-10.4 / 9.2-9.3 ms either way, 72 of 72 ticks).
+- Menu rows 58 px apart (was 60): General and Performance now show all 7 rows without scrolling.
+- Lab only: [Probe] ParamProbe=1 (logs shader parameter names found), lab `hwbp <hex>` / `hwbpoff` (hardware write watch, logs the writing code), `vigoff 0/1`.
+- Steve to test: a dark area; General > Vignette Off vs Game's.
+
 ## Build 95 (2026-12-09, xinput1_4.dll sha256 71ee87b54060892b7c366b9238f68a81c40b1d93aec6169df8202fc0856b95e9, commit 6a55a76, on RigA 12:47 Eastern)
 - Build 94 plus General > Draw distance (Game's / 1.5x / 2x default / 3x / Max), live, ini DrawDistance. Stretches the game's Model LOD High distances (character LOD and the per-object quality step exe+e09850, the spot Lyall's WoLongFix "Improve LOD" patches). Needs the game's Model LOD on High (Steve has High).
 - Proven by counter: objects in the far step 14222 -> 1350 per 5 s at 2x, 54 at Max. Cost at 72 Hz +0.1 ms (2x), +0.25 ms (Max) per eye. No visible change at RigB's fort view (switches happen far away in fog): Steve checks in the headset.

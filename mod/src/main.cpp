@@ -14,6 +14,7 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <psapi.h>
+#include <tlhelp32.h>
 #include <intrin.h>
 #include <atomic>
 #include <chrono>
@@ -40,7 +41,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 95";
+static const char* kVersion = "build 96";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -353,6 +354,7 @@ static void CullCamera(uint8_t* c, const wxr::Views& v) {
 
 static std::atomic<bool> g_restFast{true};  // build 74, Performance > Rest screen filter: Fast leaves the filter draw out
 static void DrawDistApplySetting();
+static void VigApplySetting();
 #include "menu.inc"
 #include "gpu.inc"
 static uint8_t* g_presentDev = nullptr;  // CDX12GraphicsDevice seen at Present (+0x28f0 queue)
@@ -1418,6 +1420,52 @@ static void DrawDistInstall(uint8_t* charSite, uint8_t* objSite) {
     int a = DrawDistPatch(charSite ? charSite + 0x11 : nullptr), b = DrawDistPatch(objSite ? objSite + 0x10 : nullptr);
     Log("DRAWDIST page %p, character LOD %s, object show distance %s, x%.2f on High", (void*)g_drawDistF, a ? "patched" : "NOT patched", b ? "patched" : "NOT patched", g_drawDistK.load());
 }
+// Build 96 (Steve 2026-12-09: wants the game's dark-corner vignette off). The game calls it limb darkening: the
+// composite shader parameter "LimbDarkenningLinFade" (-1 = off) is written every frame by two setters on the same
+// post-process object: exe+1b65240 (obj, enable: writes obj+0x70 when enabled and above 0, else -1) and exe+1b65d60
+// (obj, value: keeps it in obj+0x70 and writes it). Both write the parameter record at [obj+0xb00]+0x10. Hooked:
+// after the game's write, with the Vignette setting off, the record gets -1. Live; the game's own value is untouched.
+// Found 2026-12-09 with the PARAM_FIND probe (names) and a hardware write watch on the record (both lab only).
+using LimbEnFn = void(__fastcall*)(uint8_t*, bool);
+using LimbValFn = void(__fastcall*)(uint8_t*, float);
+static LimbEnFn o_limbEn = nullptr; static LimbValFn o_limbVal = nullptr;
+static std::atomic<bool> g_vigOff{false};
+static std::atomic<float> g_vigGame{-2.f};
+static std::atomic<uint64_t> c_vigCalls{0}, c_vigOver{0};
+static void VigOver(uint8_t* o, float wrote) {
+    g_vigGame = wrote; c_vigCalls++;
+    if (!g_vigOff.load() || !o) return;
+    uint8_t* rec = *(uint8_t**)(o + 0xb00);
+    if (rec && *(volatile float*)(rec + 0x10) == wrote) { *(volatile float*)(rec + 0x10) = -1.f; c_vigOver++; }
+}
+static void __fastcall H_limbEn(uint8_t* o, bool en) {
+    o_limbEn(o, en);
+    float v = *(float*)(o + 0x70); VigOver(o, (en && v > 0.f) ? v : -1.f);
+}
+static void __fastcall H_limbVal(uint8_t* o, float v) { o_limbVal(o, v); VigOver(o, v); }
+static void VigInstall(uint8_t* en, uint8_t* val) {
+    int ok = 0;
+    if (en && val && MH_CreateHook(en, (void*)H_limbEn, (void**)&o_limbEn) == MH_OK && MH_CreateHook(val, (void*)H_limbVal, (void**)&o_limbVal) == MH_OK
+        && MH_EnableHook(en) == MH_OK && MH_EnableHook(val) == MH_OK) ok = 1;
+    Log("VIGNETTE limb darkening setters %s", ok ? "hooked" : "NOT hooked (Vignette row does nothing)");
+}
+// Lab probe (ParamProbe=1): the shader parameter lookup by name exe+1761ea0 (rcx table, rdx name). Logs each caller
+// that asks for a name with "ignet" in it, with the value the record holds (+0x10).
+using ParamFindFn = uint8_t*(__fastcall*)(void*, const char*);
+static ParamFindFn o_paramFind = nullptr;
+static std::atomic<uint64_t> c_paramFind{0}, c_paramVig{0};
+static std::mutex g_paramMx; static std::map<uintptr_t, int> g_paramSeen;
+static uint8_t* __fastcall H_paramFind(void* t, const char* name) {
+    uint8_t* r = o_paramFind(t, name); c_paramFind++;
+    if (name && r) {
+        if (strstr(name, "ignet")) c_paramVig++;
+        uintptr_t ra = (uintptr_t)name;
+        std::lock_guard<std::mutex> g(g_paramMx);
+        if (g_paramSeen.size() < 600 && g_paramSeen.emplace(ra, 1).second)
+            Log("PARAMFIND %s from exe+%zx table %p record %p value %.4f", name, Rva((uint8_t*)ra), t, r, r ? *(float*)(r + 0x10) : -9.f);
+    }
+    return r;
+}
 // LOD pick exe+1bca9c0 (rcx set, edx 0/1, r8 model, xmm3 distance, two out pointers on the stack): every model LOD choice
 // seen from CULL_OBJECT's caller and 4 other systems. Lab `lodscale K`: the distance handed in is divided by K.
 using LodSelFn = uint64_t(__fastcall*)(void*, int, void*, float, void*, void*);
@@ -1451,6 +1499,7 @@ static void PrimListSample() {
     uint32_t cap = v[0], n = v[1]; if (cap == 0 || cap > 10000000) return;
     c_primTicks++; g_primCap = cap; if (n > g_primMax.load()) g_primMax = n; if (n >= cap) c_primFull++;
 }
+static void VigApplySetting() { g_vigOff = g_set.vignette == 0; }
 static void DrawDistApplySetting() { static const float k[5] = {1.f, 1.5f, 2.f, 3.f, 8.f}; DrawDistSet(k[g_set.drawDist < 5 ? g_set.drawDist : 2]); }
 static void LodPlaneApply(uint8_t* rec) {
     float f = g_lodPlane.load(); if (!rec || f == 1.f || f <= 0.f) return;
@@ -2531,6 +2580,8 @@ static void __fastcall StatsMaybe() {
     { uint64_t q0 = c_qual[0].exchange(0), q1 = c_qual[1].exchange(0), q2 = c_qual[2].exchange(0), q3 = c_qual[3].exchange(0);
       if (q0 + q1 + q2 + q3) Log("QUALSTEP far %llu middle %llu near %llu other %llu | max distances %.0f %.0f (squared) | drawdist x%.2f",
         (unsigned long long)q0, (unsigned long long)q1, (unsigned long long)q2, (unsigned long long)q3, g_qualNearMax.exchange(0), g_qualFarMax.exchange(0), g_drawDistK.load()); }
+    if (o_limbEn) { uint64_t n = c_vigCalls.exchange(0); if (n) Log("VIGSTAT limb fade writes %llu, set to off %llu, game value %.4f", (unsigned long long)n, (unsigned long long)c_vigOver.exchange(0), g_vigGame.load()); }
+    if (o_paramFind) Log("PARAMSTAT finds %llu vignette names %llu", (unsigned long long)c_paramFind.exchange(0), (unsigned long long)c_paramVig.exchange(0));
     { uint64_t t = c_primTicks.exchange(0); if (t) Log("PRIMLIST ticks %llu capacity %u max used %u full %llu", (unsigned long long)t, g_primCap.load(), g_primMax.exchange(0), (unsigned long long)c_primFull.exchange(0)); }
     wxr::Stats xs;
     wxr::TakeStats(&xs);
@@ -2650,6 +2701,41 @@ static void BlockNetwork() {
     Log("NET offline: %d of 5 ws2_32 calls blocked for the game process (loopback allowed)", ok);
 }
 
+// Lab probe: a hardware write watch on one address (Dr0, all game threads). `hwbp <hex>` arms it, `hwbpoff` disarms
+// and logs each writing instruction seen (exe RVA) and how often.
+static std::atomic<uintptr_t> g_hwRip[16]{}; static std::atomic<uint32_t> g_hwHits[16]{}; static PVOID g_hwVeh = nullptr;
+static LONG CALLBACK HwVeh(EXCEPTION_POINTERS* e) {
+    if (e->ExceptionRecord->ExceptionCode != EXCEPTION_SINGLE_STEP || !(e->ContextRecord->Dr6 & 1)) return EXCEPTION_CONTINUE_SEARCH;
+    uintptr_t rip = (uintptr_t)e->ContextRecord->Rip;
+    for (int i = 0; i < 16; i++) {
+        uintptr_t v = g_hwRip[i].load();
+        if (v == rip) { g_hwHits[i]++; break; }
+        if (!v) { uintptr_t z = 0; if (g_hwRip[i].compare_exchange_strong(z, rip) || z == rip) { g_hwHits[i]++; break; } }
+    }
+    e->ContextRecord->Dr6 = 0; return EXCEPTION_CONTINUE_EXECUTION;
+}
+static void HwArm(uintptr_t addr) {
+    if (!g_hwVeh) g_hwVeh = AddVectoredExceptionHandler(1, HwVeh);
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0); THREADENTRY32 te{sizeof te}; int n = 0;
+    DWORD me = GetCurrentThreadId(), pid = GetCurrentProcessId();
+    for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te)) {
+        if (te.th32OwnerProcessID != pid || te.th32ThreadID == me) continue;
+        HANDLE t = OpenThread(THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_SUSPEND_RESUME, FALSE, te.th32ThreadID);
+        if (!t) continue;
+        SuspendThread(t); CONTEXT c{}; c.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+        if (GetThreadContext(t, &c)) {
+            c.Dr0 = addr; c.Dr6 = 0;
+            c.Dr7 = addr ? ((c.Dr7 & ~0xF0003ull) | 1ull | (1ull << 16) | (3ull << 18)) : (c.Dr7 & ~0xF0003ull);
+            if (SetThreadContext(t, &c)) n++;
+        }
+        ResumeThread(t); CloseHandle(t);
+    }
+    CloseHandle(snap);
+    Log("HWBP %s %p on %d threads", addr ? "armed" : "off", (void*)addr, n);
+    if (!addr) for (int i = 0; i < 16; i++) if (uintptr_t r = g_hwRip[i].exchange(0))
+        Log("HWBP writer exe+%zx (after the write) hits %u", Rva((uint8_t*)r), g_hwHits[i].exchange(0));
+}
+
 // ---------------------------------------------------------------- commands
 static void Command(const std::string& line) {
     char w[64] = {};
@@ -2661,6 +2747,9 @@ static void Command(const std::string& line) {
     if (c == "lookmatch") { g_lookMatch = (int)a; Log("LAB lookmatch %d", (int)a); }
     if (c == "lookmatchb") { g_lookMatchB = (int)a; Log("LAB paired B look match %d", (int)a); }
     if (c == "modellod") { int32_t* m = (int32_t*)(g_base + 0x4141f80); int o = *m; *m = (int)a; Log("LAB modellod %d -> %d (0 HIGH 1 NORMAL 2 LOW)", o, (int)a); }
+    if (c == "hwbp") { char hx[64] = {}; unsigned long long ad = 0; if (sscanf_s(line.c_str(), "%*s %llx", &ad) == 1) HwArm((uintptr_t)ad); }
+    if (c == "hwbpoff") HwArm(0);
+    if (c == "vigoff") { g_vigOff = a != 0.f; Log("LAB vignette %s (game's limb fade %.4f)", a != 0.f ? "off" : "game's", g_vigGame.load()); }
     if (c == "drawdist") { DrawDistSet(a); Log("LAB drawdist x%.2f (High factor %.3f)", g_drawDistK.load(), g_drawDistF ? *g_drawDistF : 0.f); }
     if (c == "lodscale") { g_lodScale = a > 0 ? a : 1.f; Log("LAB lodscale %.2f (LOD picks last 5 s %llu)", g_lodScale.load(), (unsigned long long)c_lodSel.exchange(0)); }
     if (c == "lodplane") { g_lodPlane = a > 0 ? a : 1.f; Log("LAB lodplane %.2f", g_lodPlane.load()); }
@@ -3130,6 +3219,10 @@ static void InitThread() {
       if (qs && Ini(L"CullProbe", 0)) { MH_STATUS x = MH_CreateHook(qs, (void*)H_qualStep, (void**)&o_qualStep); if (x == MH_OK) x = MH_EnableHook(qs); Log("HOOKED QUAL_STEP exe+%zx %s (lab probe)", Rva(qs), MH_StatusToString(x)); } }
     DrawDistInstall(Need("DRAWDIST_CHAR.site", "8B 0D ?? ?? ?? ?? 44 8B C1 F3 0F 10 25 ?? ?? ?? ?? F3 0F 10 1D", 0, 0),
                     Need("DRAWDIST_OBJ.site", "8B 0D ?? ?? ?? ?? 8B D1 F3 0F 10 05 ?? ?? ?? ?? F3 0F 10 25", 0, 0));
+    { uint8_t* pf = Need("PARAM_FIND.body", "48 89 5C 24 10 57 48 83 EC 20 8B 79 20 4C 8B 59 18 48 8B CA E8", 0, 0);
+      if (pf && Ini(L"ParamProbe", 0)) { MH_STATUS x = MH_CreateHook(pf, (void*)H_paramFind, (void**)&o_paramFind); if (x == MH_OK) x = MH_EnableHook(pf); Log("HOOKED PARAM_FIND exe+%zx %s (lab probe)", Rva(pf), MH_StatusToString(x)); } }
+    VigInstall(Need("LIMB_ENABLE.body", "48 83 EC 28 88 91 AC 00 00 00 84 D2 74 0D F3 0F 10 49 70 0F 57 C0 0F 2F C8 77 08", 0, 0),
+               Need("LIMB_VALUE.body", "F3 0F 11 4C 24 10 48 83 EC 28 F3 0F 11 49 70 4C 8B 89 00 0B 00 00", 0, 0));
     g_slWrapper = Need("SL_WRAPPER.glob", "48 8D 05 ?? ?? ?? ?? 48 83 C4 30 5B C3 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 83 3D ?? ?? ?? ?? FF 75 DE 33 D2 41 B8 ?? ?? ?? ?? 48 8D 1D ?? ?? ?? ?? 48 8B CB E8 ?? ?? ?? ?? E8", 2, 3);
     g_slState = (int32_t*)Need("SL_DLSS_STATE.glob", "8B 0D ?? ?? ?? ?? 85 C9 74 17 83 F9 01 74 09 48 8D 0D", 2, 2);
     g_drawCounter = (int32_t*)Need("VIEW_SETUP.counter", "8B 15 ?? ?? ?? ?? 83 E2 07 48 8B C8 E8 ?? ?? ?? ?? FF 05 ?? ?? ?? ?? 49 8B CC", 2, 2);
@@ -3165,6 +3258,7 @@ static void InitThread() {
     LoadSettings();
     g_restFast = g_set.restFilter == 0;
     DrawDistApplySetting();
+    VigApplySetting();
     g_cineRate = Ini(L"CutsceneRate", 1);
     g_uiDual = Ini(L"UiDual", 1); Log("UIDUAL %d (Rebuilt Stereo: HUD over black and white from the same draw)", g_uiDual.load());
     HookKeyboard();
