@@ -6,6 +6,12 @@ Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
 **Now (2026-12-05, early):** build 77 on RigA (xinput1_4.dll sha256 aac77cc32d10cb5d..., commit f003e7d): build 76 plus the ghosting thread's Test > Rebuilt hair fill (ini RbClose, default On, commit 2c67fc4). Smoke clean at 72 Hz (`evidence/WoLongVR/2026-12-04/b77/smoke.log`): native 3 to 8 ms per draw, Rebuilt 8.3 to 10 ms.
 
+## Build 98 (2026-12-10, xinput1_4.dll sha256 67af8e69b0512c4de1653e8a08480ce4ee4d5f5416f2aa967e3b81f12e158d46, commit 778b5d2, on RigA 12:34 Eastern)
+- Build 97 plus Experimental > Side view fix (test): Off (default) / Wide 90 / Wider 120 / Widest 140, ini SideView, live, saved. Widens the game's own gameplay camera FOV (CCameraDataManager free and lock-on cameras, Lyall's WoLongFix finding) so characters more than about 45 deg to the side of the game camera are still drawn. Game's value put back when Off or during the cutscene screen.
+- RigB: soldier and rest flag glow back with Wider, gone with Off (A/B/A); GPU +0.05 ms or less, 72 Hz held. Behind the game camera is still not covered.
+- Steve to test: Wider at the camp near the rest flag, turn the head so the girl in white sits at the edge of view; Off vs Wider. Then companions in a mission.
+- Credit Lyall's WoLongFix (MIT) in the README at release (camera FOV location, Improve LOD).
+
 ## Build 97 (2026-12-09 late, xinput1_4.dll sha256 4891c54ce69baf530686472eec4d583abdf64f3f8fb8ed34708e8e6bbf482313)
 - Build 96 plus Experimental > Edge pop-in fix (test), Off default, live, ini EdgeCam. On: after the mod builds the culling record, the game's own camera keeps the culling lens (headset width) instead of the flat game's, position and facing unchanged. For anything the game hides from its own camera (Steve: NPCs and torches popping at the sides of view).
 - RigB: no visible change at the night camp (nothing popping there), no cost, no errors. Not verified as a fix.
