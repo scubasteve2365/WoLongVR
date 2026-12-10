@@ -1449,6 +1449,26 @@ static void VigInstall(uint8_t* en, uint8_t* val) {
         && MH_EnableHook(en) == MH_OK && MH_EnableHook(val) == MH_OK) ok = 1;
     Log("VIGNETTE limb darkening setters %s", ok ? "hooked" : "NOT hooked (Vignette row does nothing)");
 }
+// Lab probe (ShaftProbe=1): the post-effect constant setup exe+199afe0 (5th argument = post-effect state; +0x117c
+// SunProjPos vec4 that becomes vLightShaftLightPos). Logs the state pointer and the last SunProjPos per 5 s.
+using PfxFn = uint64_t(__fastcall*)(void*, void*, void*, void*, uint8_t*, void*, void*, void*);
+static PfxFn o_pfx = nullptr; static std::atomic<uint8_t*> g_pfxState{nullptr}; static std::atomic<uint64_t> c_pfx{0};
+static uint64_t __fastcall H_pfx(void* a, void* b, void* c, void* d, uint8_t* st, void* f, void* g, void* h) {
+    c_pfx++; if (st) g_pfxState = st;
+    return o_pfx(a, b, c, d, st, f, g, h);
+}
+// Lab probe (LightProbe=1): the frustum test exe+1652350 as called by light culling (return to exe+1a0079e). Counts
+// light tests and drops per 5 s; lab `lightpass 1` makes every light pass the frustum test (A/B for edge pop).
+using FrustTestFn = bool(__fastcall*)(void*, void*);
+static FrustTestFn o_frustTest = nullptr;
+static std::atomic<int> g_lightPass{0}; static std::atomic<uint64_t> c_lightTest{0}, c_lightDrop{0};
+static bool __fastcall H_frustTest(void* shape, void* fr) {
+    bool r = o_frustTest(shape, fr);
+    if ((uint8_t*)_ReturnAddress() == g_base + 0x1a0079e) {
+        c_lightTest++; if (!r) { c_lightDrop++; if (g_lightPass.load()) return true; }
+    }
+    return r;
+}
 // Lab probe (ParamProbe=1): the shader parameter lookup by name exe+1761ea0 (rcx table, rdx name). Logs each caller
 // that asks for a name with "ignet" in it, with the value the record holds (+0x10).
 using ParamFindFn = uint8_t*(__fastcall*)(void*, const char*);
@@ -2581,6 +2601,8 @@ static void __fastcall StatsMaybe() {
       if (q0 + q1 + q2 + q3) Log("QUALSTEP far %llu middle %llu near %llu other %llu | max distances %.0f %.0f (squared) | drawdist x%.2f",
         (unsigned long long)q0, (unsigned long long)q1, (unsigned long long)q2, (unsigned long long)q3, g_qualNearMax.exchange(0), g_qualFarMax.exchange(0), g_drawDistK.load()); }
     if (o_limbEn) { uint64_t n = c_vigCalls.exchange(0); if (n) Log("VIGSTAT limb fade writes %llu, set to off %llu, game value %.4f", (unsigned long long)n, (unsigned long long)c_vigOver.exchange(0), g_vigGame.load()); }
+    if (o_pfx) { uint8_t* st = g_pfxState.load(); float v[4] = {}; if (st) SafeRead(st + 0x117c, v, 16); Log("SHAFTSTAT setups %llu state %p SunProjPos %.3f %.3f %.3f %.3f", (unsigned long long)c_pfx.exchange(0), (void*)st, v[0], v[1], v[2], v[3]); }
+    if (o_frustTest) Log("LIGHTSTAT frustum tests %llu dropped %llu pass-all %d", (unsigned long long)c_lightTest.exchange(0), (unsigned long long)c_lightDrop.exchange(0), g_lightPass.load());
     if (o_paramFind) Log("PARAMSTAT finds %llu vignette names %llu", (unsigned long long)c_paramFind.exchange(0), (unsigned long long)c_paramVig.exchange(0));
     { uint64_t t = c_primTicks.exchange(0); if (t) Log("PRIMLIST ticks %llu capacity %u max used %u full %llu", (unsigned long long)t, g_primCap.load(), g_primMax.exchange(0), (unsigned long long)c_primFull.exchange(0)); }
     wxr::Stats xs;
@@ -2749,6 +2771,8 @@ static void Command(const std::string& line) {
     if (c == "modellod") { int32_t* m = (int32_t*)(g_base + 0x4141f80); int o = *m; *m = (int)a; Log("LAB modellod %d -> %d (0 HIGH 1 NORMAL 2 LOW)", o, (int)a); }
     if (c == "hwbp") { char hx[64] = {}; unsigned long long ad = 0; if (sscanf_s(line.c_str(), "%*s %llx", &ad) == 1) HwArm((uintptr_t)ad); }
     if (c == "hwbpoff") HwArm(0);
+    if (c == "lightpass") { g_lightPass = (int)a; Log("LAB lightpass %d", (int)a); }
+    if (c == "shaftnow") { uint8_t* st = g_pfxState.load(); float v[4] = {}; if (st) SafeRead(st + 0x117c, v, 16); Log("LAB shaft state %p SunProjPos %.3f %.3f %.3f %.3f", (void*)st, v[0], v[1], v[2], v[3]); }
     if (c == "vigoff") { g_vigOff = a != 0.f; Log("LAB vignette %s (game's limb fade %.4f)", a != 0.f ? "off" : "game's", g_vigGame.load()); }
     if (c == "drawdist") { DrawDistSet(a); Log("LAB drawdist x%.2f (High factor %.3f)", g_drawDistK.load(), g_drawDistF ? *g_drawDistF : 0.f); }
     if (c == "lodscale") { g_lodScale = a > 0 ? a : 1.f; Log("LAB lodscale %.2f (LOD picks last 5 s %llu)", g_lodScale.load(), (unsigned long long)c_lodSel.exchange(0)); }
@@ -3219,6 +3243,11 @@ static void InitThread() {
       if (qs && Ini(L"CullProbe", 0)) { MH_STATUS x = MH_CreateHook(qs, (void*)H_qualStep, (void**)&o_qualStep); if (x == MH_OK) x = MH_EnableHook(qs); Log("HOOKED QUAL_STEP exe+%zx %s (lab probe)", Rva(qs), MH_StatusToString(x)); } }
     DrawDistInstall(Need("DRAWDIST_CHAR.site", "8B 0D ?? ?? ?? ?? 44 8B C1 F3 0F 10 25 ?? ?? ?? ?? F3 0F 10 1D", 0, 0),
                     Need("DRAWDIST_OBJ.site", "8B 0D ?? ?? ?? ?? 8B D1 F3 0F 10 05 ?? ?? ?? ?? F3 0F 10 25", 0, 0));
+    if (Ini(L"LightProbe", 0)) { uint8_t* ft = g_base + 0x1652350;
+      if (BytesAre(0x1652350, "48 89 5C 24 08 48 89 74 24 10 48 89 7C 24 18 55 48 8B EC 48 83 EC 60")) { MH_STATUS x = MH_CreateHook(ft, (void*)H_frustTest, (void**)&o_frustTest); if (x == MH_OK) x = MH_EnableHook(ft); Log("HOOKED LIGHT_FRUSTUM exe+1652350 %s (lab probe)", MH_StatusToString(x)); }
+      else Log("LIGHT_FRUSTUM bytes differ"); }
+    { uint8_t* px = Need("PFX_SETUP.body", "40 55 53 57 41 54 41 55 41 56 41 57 48 8D AC 24 A0 FE FF FF 48 81 EC 60 02 00 00", 0, 0);
+      if (px && Ini(L"ShaftProbe", 0)) { MH_STATUS x = MH_CreateHook(px, (void*)H_pfx, (void**)&o_pfx); if (x == MH_OK) x = MH_EnableHook(px); Log("HOOKED PFX_SETUP exe+%zx %s (lab probe)", Rva(px), MH_StatusToString(x)); } }
     { uint8_t* pf = Need("PARAM_FIND.body", "48 89 5C 24 10 57 48 83 EC 20 8B 79 20 4C 8B 59 18 48 8B CA E8", 0, 0);
       if (pf && Ini(L"ParamProbe", 0)) { MH_STATUS x = MH_CreateHook(pf, (void*)H_paramFind, (void**)&o_paramFind); if (x == MH_OK) x = MH_EnableHook(pf); Log("HOOKED PARAM_FIND exe+%zx %s (lab probe)", Rva(pf), MH_StatusToString(x)); } }
     VigInstall(Need("LIMB_ENABLE.body", "48 83 EC 28 88 91 AC 00 00 00 84 D2 74 0D F3 0F 10 49 70 0F 57 C0 0F 2F C8 77 08", 0, 0),
