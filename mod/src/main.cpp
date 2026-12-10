@@ -814,11 +814,19 @@ static void* __fastcall H_ctor(void* rec, void* alloc, uint8_t* src, float a4, u
         t.rec = r; t.views = g_pairViews; memcpy(t.game, save + 0x10, sizeof t.game);
         memcpy(t.gproj, save + 0xc0, 64); t.gfov = *(float*)(save + 0x148); t.gasp = *(float*)(save + 0x14c);
     }
-    if (touch) memcpy(src, save, sizeof save);
+    const int cw = (touch && vr && g_mode == 1) ? g_camWide.load() : 0;
+    if (touch && cw != 2) memcpy(src, save, sizeof save);  // lab camwide 2: the game camera stays the culling camera (head facing)
+    if (cw == 2) c_camWide++;
+    if (cw == 3) {  // lab camwide 3: game camera facing kept, lens about 152 x 152 degrees
+        float* P = (float*)(src + 0xc0); P[0] = 0.25f; P[1] = 0; P[4] = 0; P[5] = 0.25f; P[8] = 0; P[9] = 0;
+        *(float*)(src + 0x148) = 2.f * std::atan(4.f); *(float*)(src + 0x14c) = 1.f;
+        if (g_camUpdate) g_camUpdate(src, true, false);
+        c_camWide++;
+    }
     // Lab (2026-12-09, Steve: whole NPCs and torches pop at the edge of view): `camwide 1` leaves the game's own camera
     // with the culling camera's lens (+0xc0 projection, +0x148 FOV, +0x14c aspect) after the record is built, position
     // and facing untouched, so systems that cull from the game camera (not the record's frustum) see the headset's width.
-    if (touch && vr && g_mode == 1 && g_camWide.load()) {
+    if (cw == 1) {
         uint8_t* rr = (uint8_t*)r;
         memcpy(src + 0xc0, rr + 0xc0, 64); *(float*)(src + 0x148) = *(float*)(rr + 0x148); *(float*)(src + 0x14c) = *(float*)(rr + 0x14c);
         if (g_camUpdate) g_camUpdate(src, true, false);
