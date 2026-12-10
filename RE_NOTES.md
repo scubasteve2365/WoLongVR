@@ -963,3 +963,22 @@ Steve: objects, NPCs, lights and shadows pop in and out more in VR. Exe 1.0.26.0
 - The gameplay cameras' FOV (degrees): CCameraDataManager pointer at exe+31165e8 (WoLongFix pattern "48 8B ?? ?? 48 8B ?? ?? 48 ?? ?? 74 ?? ..." at exe+f32ff, mov rax,[rip+x] at exe+f32f8), free camera [mgr+0x70]+0x38, lock-on camera [mgr+0x80]+0x34, both 50.0. Found by Lyall's WoLongFix (MIT). Verified live: writing 120 brought the soldier, the girl and the flag glow back, A/B/A/B; picture otherwise the same (only animation and grass sway differ), HUD picture identical.
 - Build 98: Experimental > Side view fix (test), Off / Wide 90 / Wider 120 / Widest 140 (ini SideView 0-3, lab `sideview <deg>`). Written once a frame from FRAMECAM_CTOR call 0 while VR runs and no cutscene screen; the game's value is put back when Off or in a cutscene screen. The flat lens kept for "Shadows fitted to flat view" is narrowed back to the game's FOV. SIDEVIEW stat line every 5 s.
 - Build 98 on RigB: A/B/A at the camp start (camera turned right, soldier about 45 deg left): Off soldier and flag glow missing, 120 both drawn, Off missing again. GPU per draw Off 9.99-10.09 ms, 120 10.09-10.11 ms, 140 10.07-10.17 ms; 72 Hz held (361 submitted per 5 s). Limit: anything behind the game camera (head turned past about 70 deg plus half the lens) is still not covered.
+
+## 2026-12-10 evening (RigB, 72 Hz null, Steve's RigA ini of 2026-12-10, build 99): World scale up to 500 %
+Steve: World scale stops at 300 %, raise it to a safe limit. Exe 1.0.26.0 sha256 43600c45...6fbb. Build 99: menu step limit 0.5 to 5.0 (was 3.0), ini WorldScale accepted 0.25 to 5 (was 4; outside falls back to 1), lab `ws` 0.25 to 6. Why 500 %: eyes 6.3 cm x 5 = 31.5 cm apart; the character about 2.5 m away then sits at the convergence of something 0.5 m away, still easy to fuse. Head movement is multiplied too (10 cm lean = 50 cm of camera), so wall clipping near the character gets likelier above that. tools/b99.sh (menu, sweep), tools/b99b.sh + b99_score.py (ini load, spins, A/B/A), night camp save.
+- Menu: General > World scale from 300 % with 45 presses right: stops at 500 % ("MENU World scale -> 500% (saved)" repeats), ini saved `WorldScale=5.000`. Next launch with that ini: first RBGAP line "eyes 31.50 units apart" = 5 x 6.3, so 5.00 loads.
+- Stereo by script (eye_check.py, both eyes from one frame): vertical mean -0.03 / 0.23 px (Native 3 / 5), 0.04 / 0.00 px (Rebuilt 3 / 5). Near-to-far parallax spread grows with scale as it should (lower-third vs upper-third median: Native 32 -> 45 px, Rebuilt 20 -> 39 px).
+- Pictures at 5x (still and spin, both modes): character whole, no clipping into the cliff behind, no magenta fill, no body copy.
+- Rebuilt gap reach (RbGapReach) is already at its cap 192 texels at 3x (eyes 18.91 units, focal 1124): 3, 4 and 5 all run at 192. Full right-stick spins, character box, both eyes, 32 rebuilt / 32 drawn frames each:
+
+| World scale | side-band edge rebuilt / drawn | body histogram distance |
+|---|---|---|
+| 5 (first) | 1.10 | 0.002 |
+| 3 | 1.09 | 0.003 |
+| 4 | 1.10 | 0.004 |
+| 5 (again) | 1.10 | 0.002 |
+
+  No more smear at 5 than at 3, so g_rbGapMax stays 192 (not raised).
+- Cost, same view, GPU per draw left/right and xr frames per 5 s: Rebuilt 72/72 at 3, 4 and 5 (about 11.1 / 10.0 ms either way). Native A/B/A 3/5/3/5: 9.45-9.57 / 8.10-8.23 ms, 275-277 frames per 5 s at every step (RigB's native is below 72 at this ini at any scale; scale adds nothing). In run 1 native dropped from 58 to 50 fps after spins: that was the new view, not the scale (run 2 A/B/A at one view: no change).
+- Not verified on RigB: comfort, eye strain, how head movement feels at 5x, wall clipping when leaning (the null headset does not move). Steve's headset.
+- Build 99 xinput1_4.dll sha256 818f9173456ae2aff70e8116e10b0413450820f3f26b628475aca38aca325f0e.
