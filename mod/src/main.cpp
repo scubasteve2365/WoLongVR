@@ -770,6 +770,7 @@ using CtorFn = void*(__fastcall*)(void*, void*, uint8_t*, float, uint64_t, uint6
                                   uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
                                   uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 static CtorFn o_ctor;
+static std::atomic<int> g_camWide{0}; static std::atomic<uint64_t> c_camWide{0};
 static void LodPlaneApply(uint8_t* rec);
 static void PrimListSample();
 static void PrimListNote(void* rec);
@@ -813,6 +814,15 @@ static void* __fastcall H_ctor(void* rec, void* alloc, uint8_t* src, float a4, u
         memcpy(t.gproj, save + 0xc0, 64); t.gfov = *(float*)(save + 0x148); t.gasp = *(float*)(save + 0x14c);
     }
     if (touch) memcpy(src, save, sizeof save);
+    // Lab (2026-12-09, Steve: whole NPCs and torches pop at the edge of view): `camwide 1` leaves the game's own camera
+    // with the culling camera's lens (+0xc0 projection, +0x148 FOV, +0x14c aspect) after the record is built, position
+    // and facing untouched, so systems that cull from the game camera (not the record's frustum) see the headset's width.
+    if (touch && vr && g_mode == 1 && g_camWide.load()) {
+        uint8_t* rr = (uint8_t*)r;
+        memcpy(src + 0xc0, rr + 0xc0, 64); *(float*)(src + 0x148) = *(float*)(rr + 0x148); *(float*)(src + 0x14c) = *(float*)(rr + 0x14c);
+        if (g_camUpdate) g_camUpdate(src, true, false);
+        c_camWide++;
+    }
     return r;
 }
 
@@ -2771,6 +2781,7 @@ static void Command(const std::string& line) {
     if (c == "modellod") { int32_t* m = (int32_t*)(g_base + 0x4141f80); int o = *m; *m = (int)a; Log("LAB modellod %d -> %d (0 HIGH 1 NORMAL 2 LOW)", o, (int)a); }
     if (c == "hwbp") { char hx[64] = {}; unsigned long long ad = 0; if (sscanf_s(line.c_str(), "%*s %llx", &ad) == 1) HwArm((uintptr_t)ad); }
     if (c == "hwbpoff") HwArm(0);
+    if (c == "camwide") { g_camWide = (int)a; Log("LAB camwide %d (applied %llu)", (int)a, (unsigned long long)c_camWide.load()); }
     if (c == "lightpass") { g_lightPass = (int)a; Log("LAB lightpass %d", (int)a); }
     if (c == "shaftnow") { uint8_t* st = g_pfxState.load(); float v[4] = {}; if (st) SafeRead(st + 0x117c, v, 16); Log("LAB shaft state %p SunProjPos %.3f %.3f %.3f %.3f", (void*)st, v[0], v[1], v[2], v[3]); }
     if (c == "vigoff") { g_vigOff = a != 0.f; Log("LAB vignette %s (game's limb fade %.4f)", a != 0.f ? "off" : "game's", g_vigGame.load()); }
