@@ -23,6 +23,7 @@ struct Settings {
     int cinSmooth = 2;                // build 83: cutscene smoothing 0 Off, 1 Blend, 2 Motion (live, saved CutsceneSmoothing)
     int cutScreen = 0;                // build 76: in-engine cutscenes, 0 Screen (in a black void), 1 3D (live)
     int rbClose = 1;                  // ghost 74g6: Rebuilt hair fill, 1 On (closed depth radius 2, min 8), 0 Off (live, saved RbClose)
+    int sideView = 0;                 // build 98: 0 Off (default), 1 Wide 90, 2 Wider 120, 3 Widest 140 degrees: the game's own camera angle (test, live, saved SideView)
     int edgeCam = 0;                  // build 97: 0 Off (default), 1 On: the game's own camera keeps the headset's width (test, live, saved EdgeCam)
     int vignette = 0;                 // build 96: 0 Off (default, Steve 2026-12-09), 1 Game's: the game's dark corners (limb darkening) (live, saved Vignette)
     int drawDist = 2;                 // build 95: 0 Game's, 1 1.5x, 2 2x (default), 3 3x, 4 Max 8x on top of Model LOD High (live, saved DrawDistance)
@@ -54,6 +55,7 @@ static void LoadSettings() {
     g_set.shadowDist = (int)IniF(L"ShadowDistance", 0.0f); if (g_set.shadowDist < 0 || g_set.shadowDist > 3) g_set.shadowDist = 0;
     g_set.restFilter = (int)IniF(L"RestFilter", 0.0f) ? 1 : 0;
     g_set.edgeCam = (int)IniF(L"EdgeCam", 0.0f) ? 1 : 0;
+    g_set.sideView = (int)IniF(L"SideView", 0.0f); if (g_set.sideView < 0 || g_set.sideView > 3) g_set.sideView = 0;
     g_set.vignette = (int)IniF(L"Vignette", 0.0f); if (g_set.vignette < 0 || g_set.vignette > 1) g_set.vignette = 0;
     g_set.drawDist = (int)IniF(L"DrawDistance", 2.0f); if (g_set.drawDist < 0 || g_set.drawDist > 4) g_set.drawDist = 2;
     g_set.cutScreen = (int)IniF(L"CutsceneView", 0.0f) ? 1 : 0;
@@ -71,7 +73,7 @@ static void LoadSettings() {
         g_set.menuSize, g_set.menuAcross, g_set.menuHeight, g_set.menuDistance, g_set.menuKey);
 }
 static void SaveSettings() {
-    SaveF(L"Resolution", g_set.resolution); SaveF(L"HudMode", (float)g_set.hudMode); SaveF(L"Dlss", (float)g_set.dlss); SaveF(L"ShadowDistance", (float)g_set.shadowDist); SaveF(L"NavVolume", (float)g_set.navVolume); SaveF(L"HudAim", (float)g_set.hudAim); SaveF(L"RestFilter", (float)g_set.restFilter); SaveF(L"DrawDistance", (float)g_set.drawDist); SaveF(L"Vignette", (float)g_set.vignette); SaveF(L"EdgeCam", (float)g_set.edgeCam); SaveF(L"CutsceneView", (float)g_set.cutScreen); SaveF(L"CutsceneSmoothing", (float)g_set.cinSmooth); SaveF(L"RbClose", (float)g_set.rbClose);
+    SaveF(L"Resolution", g_set.resolution); SaveF(L"HudMode", (float)g_set.hudMode); SaveF(L"Dlss", (float)g_set.dlss); SaveF(L"ShadowDistance", (float)g_set.shadowDist); SaveF(L"NavVolume", (float)g_set.navVolume); SaveF(L"HudAim", (float)g_set.hudAim); SaveF(L"RestFilter", (float)g_set.restFilter); SaveF(L"DrawDistance", (float)g_set.drawDist); SaveF(L"Vignette", (float)g_set.vignette); SaveF(L"EdgeCam", (float)g_set.edgeCam); SaveF(L"SideView", (float)g_set.sideView); SaveF(L"CutsceneView", (float)g_set.cutScreen); SaveF(L"CutsceneSmoothing", (float)g_set.cinSmooth); SaveF(L"RbClose", (float)g_set.rbClose);
     SaveF(L"Picture", (float)g_set.picture); SaveF(L"WorldScale", g_set.worldScale); SaveF(L"DecoupledPitch", (float)g_set.decoupled);
     SaveF(L"HudSize", g_set.hudSize); SaveF(L"HudAcross", g_set.hudAcross); SaveF(L"HudHeight", g_set.hudHeight); SaveF(L"HudDistance", g_set.hudDistance);
     SaveF(L"MenuSize", g_set.menuSize); SaveF(L"MenuAcross", g_set.menuAcross); SaveF(L"MenuHeight", g_set.menuHeight); SaveF(L"MenuDistance", g_set.menuDistance);
@@ -164,6 +166,7 @@ static void Build() {
             {"HUD up / down", Value, "Moves the HUD panel up or down from eye height, in metres."},
             {"HUD distance", Value, "How far the HUD panel stands in front of you, in metres."}}},
         {"Experimental", {
+            {"Side view fix (test)", Value, "Test for people and some lights vanishing at the sides of your view. The game skips drawing characters that are outside its own flat camera view, about 45 degrees to each side, even when the headset can see them. This widens the game's own camera so they stay drawn: Wide, Wider, Widest. Off is the mod as before. In the lab, Wider brought back the girl in white and the soldier at the camp. It cannot cover things behind the game's camera, so very big head turns can still lose them. Takes effect at once. Saved."},
             {"Edge pop-in fix (test)", Value, "Test for things popping in and out at the sides of your view (NPCs, torches). On: the game's own camera is given the headset's full width instead of the flat screen's, for any part of the game that hides things from that camera. Off is the mod as before. No change seen in the lab and no cost; please compare Off and On while turning your head. Takes effect at once. Saved."},
             {"Cutscenes", Value, "How the game's in-engine cutscenes (story scenes and Theater scenes drawn by the game, not the videos) are shown. Screen: on a big screen in a black void, where the HUD sits, like the videos. The game plays them at 30 frames a second, which judders less on a screen, and the cutscene camera cannot make you cross-eyed. 3D: all around you in 3D, at the game's 30 frames a second. Screen is the default. Takes effect at once. Saved."},
             {"Cutscene smoothing", Value, "Cutscenes on the Screen only. The game draws them 30 times a second. Motion (default): the frames in between are made by following how things move, so pans look smooth. Blend: two frames mixed (soft on fast movement). Off: each game frame held until the next (choppy). Takes effect at once. Saved."},
@@ -196,6 +199,7 @@ static void ValueText(const std::string& l, char* out, size_t n) {
     else if (l == "Navigation sound") { if (g_set.navVolume) sprintf_s(out, n, "%d%%", g_set.navVolume); else sprintf_s(out, n, "Off"); }
     else if (l == "Decoupled pitch") sprintf_s(out, n, "%s", g_set.decoupled ? "On" : "Off");
     else if (l == "Rest screen filter") sprintf_s(out, n, "%s", g_set.restFilter ? "Game's" : "Fast");
+    else if (l == "Side view fix (test)") { static const char* k[4] = {"Off", "Wide", "Wider", "Widest"}; sprintf_s(out, n, "%s", k[g_set.sideView]); }
     else if (l == "Edge pop-in fix (test)") sprintf_s(out, n, "%s", g_set.edgeCam ? "On" : "Off");
     else if (l == "Vignette") sprintf_s(out, n, "%s", g_set.vignette ? "Game's" : "Off");
     else if (l == "Draw distance") { static const char* k[5] = {"Game's", "1.5x", "2x", "3x", "Max"}; sprintf_s(out, n, "%s", k[g_set.drawDist]); }
@@ -241,6 +245,7 @@ static void Change(const std::string& l, int dir) {
     else if (l == "Decoupled pitch") g_set.decoupled = g_set.decoupled ? 0 : 1;
     else if (l == "Cutscene smoothing") { g_set.cinSmooth = (g_set.cinSmooth + dir + 3) % 3; wxr::SetCinSmooth(g_set.cinSmooth); }
     else if (l == "Cutscenes") { g_set.cutScreen = g_set.cutScreen ? 0 : 1; Log("MENU cutscenes %s", g_set.cutScreen ? "3D" : "Screen"); }
+    else if (l == "Side view fix (test)") { g_set.sideView = (g_set.sideView + dir + 4) % 4; SideViewApplySetting(); Log("MENU side view fix %d", g_set.sideView); }
     else if (l == "Edge pop-in fix (test)") { g_set.edgeCam ^= 1; g_camWide = g_set.edgeCam; Log("MENU edge pop-in fix %s", g_set.edgeCam ? "on" : "off"); }
     else if (l == "Vignette") { g_set.vignette ^= 1; VigApplySetting(); Log("MENU vignette %s", g_set.vignette ? "game's" : "off"); }
     else if (l == "Draw distance") { g_set.drawDist = (g_set.drawDist + dir + 5) % 5; DrawDistApplySetting(); Log("MENU draw distance %d", g_set.drawDist); }

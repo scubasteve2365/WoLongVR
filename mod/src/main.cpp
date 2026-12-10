@@ -41,7 +41,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 97";
+static const char* kVersion = "build 98";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -355,6 +355,18 @@ static void CullCamera(uint8_t* c, const wxr::Views& v) {
 static std::atomic<bool> g_restFast{true};  // build 74, Performance > Rest screen filter: Fast leaves the filter draw out
 static void DrawDistApplySetting();
 static void VigApplySetting();
+static void SideViewApplySetting();
+static void SideViewTick();
+// Build 98, Experimental > Side view fix (Steve 2026-12-10: the girl in white at the camp vanishes at the edge of view).
+// The game skips drawing characters (and the rest flag's light) once they are about 45 degrees to the side of its own
+// flat camera, whatever the culling record holds (RigB 2026-12-10: camwide 1/2/3 no help; the game camera's FOV raised
+// 50 -> 120 brought them back, A/B/A/B). The gameplay cameras' FOV in degrees lives in CCameraDataManager: free camera
+// +0x70 -> +0x38, lock-on camera +0x80 -> +0x34 (found by Lyall's WoLongFix, MIT, github.com/Lyall/WoLongFix).
+static uint8_t** g_camMgr = nullptr;             // exe global holding the CCameraDataManager pointer
+static std::atomic<float> g_sideDeg{0.f};        // wanted vertical FOV in degrees, 0 = leave the game's
+static std::atomic<uint64_t> c_sideWrites{0}, c_sideFrames{0};
+struct FovSlot { uint8_t* obj = nullptr; float orig = 0.f, wrote = 0.f; };
+static FovSlot g_fovSlot[2];
 static std::atomic<int> g_camWide{0};  // build 97 Experimental > Edge pop-in fix (lab `camwide`)
 #include "menu.inc"
 #include "gpu.inc"
@@ -783,7 +795,7 @@ static void* __fastcall H_ctor(void* rec, void* alloc, uint8_t* src, float a4, u
     g_ctorTotal++;
     g_tidCtor = GetCurrentThreadId();
     uint32_t idx = g_ctorThisFrame++;
-    if (idx == 0) PrimListSample();
+    if (idx == 0) { PrimListSample(); SideViewTick(); }
     if (g_camDump.exchange(false)) {
         Log("CAMDUMP ctor call %u this frame, a4 %.4f a5 %llx", idx, a4, (unsigned long long)a5);
         DumpCamera("source", src);
@@ -813,6 +825,12 @@ static void* __fastcall H_ctor(void* rec, void* alloc, uint8_t* src, float a4, u
         RecViews& t = g_recViews[g_recAt++ & 7];
         t.rec = r; t.views = g_pairViews; memcpy(t.game, save + 0x10, sizeof t.game);
         memcpy(t.gproj, save + 0xc0, 64); t.gfov = *(float*)(save + 0x148); t.gasp = *(float*)(save + 0x14c);
+        // Side view fix: the flat lens kept for "Shadows fitted to flat view" stays the game's own, not the widened one.
+        const float o = g_fovSlot[0].wrote > 0.f ? g_fovSlot[0].orig : 0.f;
+        if (o > 10.f && o < 170.f && t.gfov > o * 0.01745329f + 0.01f && t.gfov < 3.1f) {
+            const float k = std::tan(t.gfov * 0.5f) / std::tan(o * 0.00872665f);
+            t.gproj[0] *= k; t.gproj[5] *= k; t.gfov = o * 0.01745329f;
+        }
     }
     const int cw = (touch && vr && g_mode == 1) ? g_camWide.load() : 0;
     if (touch && cw != 2) memcpy(src, save, sizeof save);  // lab camwide 2: the game camera stays the culling camera (head facing)
@@ -1539,6 +1557,34 @@ static void PrimListSample() {
     c_primTicks++; g_primCap = cap; if (n > g_primMax.load()) g_primMax = n; if (n >= cap) c_primFull++;
 }
 static void VigApplySetting() { g_vigOff = g_set.vignette == 0; }
+static void SideViewApplySetting() { static const float k[4] = {0.f, 90.f, 120.f, 140.f}; g_sideDeg = k[g_set.sideView & 3]; }
+// One camera's FOV field: remember the game's value, write ours while wanted, put the game's back when not.
+static void FovSlotApply(FovSlot& s, uint8_t* obj, int off, float want) {
+    if (obj != s.obj) { s.obj = obj; s.wrote = 0.f; }  // a new camera object holds the game's value
+    if (!obj) return;
+    float* f = (float*)(obj + off);
+    if (want > 0.f) {
+        if (*f != s.wrote) s.orig = *f;
+        if (*f != want) { *f = want; c_sideWrites++; }
+        s.wrote = want;
+    } else if (s.wrote != 0.f) {
+        if (*f == s.wrote) { *f = s.orig; c_sideWrites++; }
+        s.wrote = 0.f;
+    }
+}
+static void SideViewTick() {  // FRAMECAM_CTOR call 0, once a frame
+    if (!g_camMgr) return;
+    const float want = (g_vrOn.load() && !g_cinemaNow.load()) ? g_sideDeg.load() : 0.f;
+    if (want == 0.f && g_fovSlot[0].wrote == 0.f && g_fovSlot[1].wrote == 0.f) return;
+    __try {
+        uint8_t* mgr = *g_camMgr;
+        uint8_t* fc = mgr ? *(uint8_t**)(mgr + 0x70) : nullptr;
+        uint8_t* lc = mgr ? *(uint8_t**)(mgr + 0x80) : nullptr;
+        FovSlotApply(g_fovSlot[0], fc, 0x38, want);
+        FovSlotApply(g_fovSlot[1], lc, 0x34, want);
+        if (want > 0.f) c_sideFrames++;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { g_fovSlot[0] = FovSlot{}; g_fovSlot[1] = FovSlot{}; }
+}
 static void DrawDistApplySetting() { static const float k[5] = {1.f, 1.5f, 2.f, 3.f, 8.f}; DrawDistSet(k[g_set.drawDist < 5 ? g_set.drawDist : 2]); }
 static void LodPlaneApply(uint8_t* rec) {
     float f = g_lodPlane.load(); if (!rec || f == 1.f || f <= 0.f) return;
@@ -2619,6 +2665,7 @@ static void __fastcall StatsMaybe() {
     { uint64_t q0 = c_qual[0].exchange(0), q1 = c_qual[1].exchange(0), q2 = c_qual[2].exchange(0), q3 = c_qual[3].exchange(0);
       if (q0 + q1 + q2 + q3) Log("QUALSTEP far %llu middle %llu near %llu other %llu | max distances %.0f %.0f (squared) | drawdist x%.2f",
         (unsigned long long)q0, (unsigned long long)q1, (unsigned long long)q2, (unsigned long long)q3, g_qualNearMax.exchange(0), g_qualFarMax.exchange(0), g_drawDistK.load()); }
+    { uint64_t f = c_sideFrames.exchange(0); if (f || g_fovSlot[0].wrote != 0.f) Log("SIDEVIEW want %.0f deg, frames %llu, writes %llu, free cam %p game %.1f ours %.1f, lock-on cam %p game %.1f", g_sideDeg.load(), (unsigned long long)f, (unsigned long long)c_sideWrites.exchange(0), g_fovSlot[0].obj, g_fovSlot[0].orig, g_fovSlot[0].wrote, g_fovSlot[1].obj, g_fovSlot[1].orig); }
     if (o_limbEn) { uint64_t n = c_vigCalls.exchange(0); if (n) Log("VIGSTAT limb fade writes %llu, set to off %llu, game value %.4f", (unsigned long long)n, (unsigned long long)c_vigOver.exchange(0), g_vigGame.load()); }
     if (o_pfx) { uint8_t* st = g_pfxState.load(); float v[4] = {}; if (st) SafeRead(st + 0x117c, v, 16); Log("SHAFTSTAT setups %llu state %p SunProjPos %.3f %.3f %.3f %.3f", (unsigned long long)c_pfx.exchange(0), (void*)st, v[0], v[1], v[2], v[3]); }
     if (o_frustTest) Log("LIGHTSTAT frustum tests %llu dropped %llu pass-all %d", (unsigned long long)c_lightTest.exchange(0), (unsigned long long)c_lightDrop.exchange(0), g_lightPass.load());
@@ -2794,6 +2841,7 @@ static void Command(const std::string& line) {
     if (c == "lightpass") { g_lightPass = (int)a; Log("LAB lightpass %d", (int)a); }
     if (c == "shaftnow") { uint8_t* st = g_pfxState.load(); float v[4] = {}; if (st) SafeRead(st + 0x117c, v, 16); Log("LAB shaft state %p SunProjPos %.3f %.3f %.3f %.3f", (void*)st, v[0], v[1], v[2], v[3]); }
     if (c == "vigoff") { g_vigOff = a != 0.f; Log("LAB vignette %s (game's limb fade %.4f)", a != 0.f ? "off" : "game's", g_vigGame.load()); }
+    else if (c == "sideview") { g_sideDeg = a; Log("LAB side view %.0f deg (0 = game's)", a); }
     if (c == "drawdist") { DrawDistSet(a); Log("LAB drawdist x%.2f (High factor %.3f)", g_drawDistK.load(), g_drawDistF ? *g_drawDistF : 0.f); }
     if (c == "lodscale") { g_lodScale = a > 0 ? a : 1.f; Log("LAB lodscale %.2f (LOD picks last 5 s %llu)", g_lodScale.load(), (unsigned long long)c_lodSel.exchange(0)); }
     if (c == "lodplane") { g_lodPlane = a > 0 ? a : 1.f; Log("LAB lodplane %.2f", g_lodPlane.load()); }
@@ -3101,6 +3149,7 @@ static void InitThread() {
 
     uint8_t* ctorA = Need("FRAMECAM_CTOR.call", "4C 8D 85 ?? ?? ?? ?? 48 8D 57 18 48 8B C8 E8 ?? ?? ?? ?? 4C 8B E0", 1, 0xe);
     g_ctorCallSite = Need("FRAMECAM_CTOR.site", "4C 8D 85 ?? ?? ?? ?? 48 8D 57 18 48 8B C8 E8 ?? ?? ?? ?? 4C 8B E0", 0, 0xe);
+    g_camMgr = (uint8_t**)Need("CAMDATA_MGR.global", "48 8B ?? ?? 48 8B ?? ?? 48 ?? ?? 74 ?? 0F ?? ?? 00 48 8B ?? 80 ?? ?? 00 74 ?? 48 83 ?? ?? 48 ?? ?? 75 ?? 48 8B ?? ?? ?? ?? ??", 2, -4);  // WoLongFix (Lyall, MIT) pattern; mov rax,[rip+x] just before it
     uint8_t* ctorB = Need("FRAMECAM_CTOR.body", "0F 28 44 24 20 4C 8D B3 ?? ?? ?? ?? 0F 28 4C 24 30", 0, -0x36);
     uint8_t* viewBegin = Need("VIEW_BEGIN.call", "48 8D 44 24 40 48 89 44 24 28 8B 87 ?? ?? ?? ?? 89 44 24 20 E8", 1, 0x14);
     uint8_t* vsrn = Need("VIEWSETTING_RN.body", "48 8B 82 ?? ?? ?? ?? 33 DB 48 85 C0 74 0C 8B 80", 0, -0x54);
@@ -3309,6 +3358,7 @@ static void InitThread() {
     DrawDistApplySetting();
     VigApplySetting();
     g_camWide = g_set.edgeCam;
+    SideViewApplySetting();
     g_cineRate = Ini(L"CutsceneRate", 1);
     g_uiDual = Ini(L"UiDual", 1); Log("UIDUAL %d (Rebuilt Stereo: HUD over black and white from the same draw)", g_uiDual.load());
     HookKeyboard();
