@@ -6,6 +6,12 @@ Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
 **Now (2026-12-05, early):** build 77 on RigA (xinput1_4.dll sha256 aac77cc32d10cb5d..., commit f003e7d): build 76 plus the ghosting thread's Test > Rebuilt hair fill (ini RbClose, default On, commit 2c67fc4). Smoke clean at 72 Hz (`evidence/WoLongVR/2026-12-04/b77/smoke.log`): native 3 to 8 ms per draw, Rebuilt 8.3 to 10 ms.
 
+## Build 97 (2026-12-09 late, xinput1_4.dll sha256 4891c54ce69baf530686472eec4d583abdf64f3f8fb8ed34708e8e6bbf482313)
+- Build 96 plus Experimental > Edge pop-in fix (test), Off default, live, ini EdgeCam. On: after the mod builds the culling record, the game's own camera keeps the culling lens (headset width) instead of the flat game's, position and facing unchanged. For anything the game hides from its own camera (Steve: NPCs and torches popping at the sides of view).
+- RigB: no visible change at the night camp (nothing popping there), no cost, no errors. Not verified as a fix.
+- Lab probes inside, all off: ParamProbe, LightProbe/lightpass, ShaftProbe/shaftnow, hwbp.
+- Steve to test: where things pop at the edges, turn your head with the row Off and On.
+
 ## Build 96 (2026-12-09, xinput1_4.dll sha256 f68545de5fcc935ab7e67b6986003b848af12b9b614fd0ffcde3ce80d6f22876)
 - Build 95 plus General > Vignette (Off default / Game's), live, ini Vignette (0 Off, 1 Game's). Steve: wants the game's dark corners gone.
 - The vignette is the game's own "limb darkening" (composite parameter LimbDarkenningLinFade, -1 = off), not the mod: the 1.0 public build (86) shows the same dark corners at Steve's night save. Hooks on its two per-frame setters (exe+1b65240 enable, exe+1b65d60 value) write -1 after the game's write while Off. Draw distance row untouched.

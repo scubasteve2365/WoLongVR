@@ -41,7 +41,7 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "build 96";
+static const char* kVersion = "build 97";
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -355,6 +355,7 @@ static void CullCamera(uint8_t* c, const wxr::Views& v) {
 static std::atomic<bool> g_restFast{true};  // build 74, Performance > Rest screen filter: Fast leaves the filter draw out
 static void DrawDistApplySetting();
 static void VigApplySetting();
+static std::atomic<int> g_camWide{0};  // build 97 Experimental > Edge pop-in fix (lab `camwide`)
 #include "menu.inc"
 #include "gpu.inc"
 static uint8_t* g_presentDev = nullptr;  // CDX12GraphicsDevice seen at Present (+0x28f0 queue)
@@ -770,7 +771,7 @@ using CtorFn = void*(__fastcall*)(void*, void*, uint8_t*, float, uint64_t, uint6
                                   uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
                                   uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 static CtorFn o_ctor;
-static std::atomic<int> g_camWide{0}; static std::atomic<uint64_t> c_camWide{0};
+static std::atomic<uint64_t> c_camWide{0};
 static void LodPlaneApply(uint8_t* rec);
 static void PrimListSample();
 static void PrimListNote(void* rec);
@@ -3299,6 +3300,7 @@ static void InitThread() {
     g_restFast = g_set.restFilter == 0;
     DrawDistApplySetting();
     VigApplySetting();
+    g_camWide = g_set.edgeCam;
     g_cineRate = Ini(L"CutsceneRate", 1);
     g_uiDual = Ini(L"UiDual", 1); Log("UIDUAL %d (Rebuilt Stereo: HUD over black and white from the same draw)", g_uiDual.load());
     HookKeyboard();
