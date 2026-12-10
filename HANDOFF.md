@@ -6,6 +6,11 @@ Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
 **Now (2026-12-05, early):** build 77 on RigA (xinput1_4.dll sha256 aac77cc32d10cb5d..., commit f003e7d): build 76 plus the ghosting thread's Test > Rebuilt hair fill (ini RbClose, default On, commit 2c67fc4). Smoke clean at 72 Hz (`evidence/WoLongVR/2026-12-04/b77/smoke.log`): native 3 to 8 ms per draw, Rebuilt 8.3 to 10 ms.
 
+## Build 99 (2026-12-10 evening, xinput1_4.dll sha256 818f9173456ae2aff70e8116e10b0413450820f3f26b628475aca38aca325f0e)
+- Build 98 plus General > World scale now goes up to 500 % (was 300 %). Ini WorldScale accepted up to 5. Nothing else changed.
+- RigB: menu stops at 500 %, ini saves and loads 5.00, stereo clean at 5x (vertical offset about 0), Rebuilt ghost score the same at 3, 4 and 5 (rebuilt gap reach was already at its cap at 3), no extra GPU cost, Rebuilt 72/72. RE_NOTES 2026-12-10 evening.
+- Steve to test: World scale 300, 400, 500 in Native and Rebuilt: comfort, scale feel, clipping when leaning near walls, ghosting near the character. If 500 strains the eyes, say where it stops being comfortable and the cap comes down.
+
 ## Build 98 (2026-12-10, xinput1_4.dll sha256 67af8e69b0512c4de1653e8a08480ce4ee4d5f5416f2aa967e3b81f12e158d46, commit 778b5d2, on RigA 12:34 Eastern)
 - Build 97 plus Experimental > Side view fix (test): Off (default) / Wide 90 / Wider 120 / Widest 140, ini SideView, live, saved. Widens the game's own gameplay camera FOV (CCameraDataManager free and lock-on cameras, Lyall's WoLongFix finding) so characters more than about 45 deg to the side of the game camera are still drawn. Game's value put back when Off or during the cutscene screen.
 - RigB: soldier and rest flag glow back with Wider, gone with Off (A/B/A); GPU +0.05 ms or less, 72 Hz held. Behind the game camera is still not covered.
