@@ -20,6 +20,12 @@ EB Garamond (Georg Duffner, Octavio Pardo)
   https://github.com/octaviopardo/EBGaramond12
   SIL Open Font License 1.1. Shipped as fonts\EBGaramond.ttf.
 
+WoLongFix (Lyall)
+  https://github.com/Lyall/WoLongFix
+  MIT, Copyright (c) 2025 Lyall. Its byte pattern for the game's camera
+  data is built into xinput1_4.dll (Side view fix). Its findings on the
+  level of detail distance guided Draw distance.
+
 The mod menu reads the game's own menu art from your installed game at run time. It is not copied or shipped.
 DLSS comes from the game's own files. Wo Long: Fallen Dynasty belongs to Koei Tecmo Games.
 This mod contains no game files.

@@ -52,8 +52,10 @@ Settings are saved in `WoLongVR.ini` in the game folder.
 |---|---|
 | Snapshot | Saves a picture of both eyes side by side, 3 seconds after you press it, in the game folder's `vrlab_snaps`. Handy for bug reports. |
 | Recenter | Puts the view, the HUD and the menu in front of you again. The headset's own recenter does the same. |
-| World scale | How big the world feels. 100% is the game's own size. |
+| World scale | How big the world feels. 100% is the game's own size, up to 500%. Higher makes the world smaller around you (you feel bigger), lower makes it bigger. |
 | Decoupled pitch | On (default): the camera tilting up or down does not tilt your view; you look up and down with your head. Off: the view tilts with the camera, as in the flat game. |
+| Draw distance | Game's / 1.5x / 2x (default) / 3x / Max. How far away people and objects keep their full detail and stay shown. The headset's wide view shows the edges where things pop in and out; a longer distance moves that further away. Needs the game's Model LOD on High (Graphics Settings). 2x costs about 0.1 ms a frame, Max about 0.25 ms. |
+| Vignette | Off (default) removes the dark ring the game puts around the picture (a camera lens look, worst in dark places). Game's keeps it. Costs nothing. |
 
 ### Performance
 
@@ -83,6 +85,9 @@ The game's HUD sits on its own panel. Fixed (default) keeps it in place in the r
 |---|---|
 | Cutscenes | Screen (default): in-engine cutscenes play on a big 16:9 screen in a black void, like the videos. The game runs them at 30 frames a second, and some cutscene cameras would make you cross-eyed in 3D. 3D: all around you, at the game's 30 frames a second. |
 | Cutscene smoothing | Motion (default): on the Screen, the frames between the game's 30 are made by following how things move, so pans look smooth at the headset's rate. Blend mixes two frames. Off holds each frame. |
+| Side view fix (test) | Off (default) / Wide / Wider / Widest. The game skips drawing characters that are outside its own flat camera view, about 45 degrees to each side, even when the headset can see them, so companions and enemies can vanish at the edges of your view. This widens the game's camera so they stay drawn. Lock-on marks and name labels keep the game's own view, so they stay on target. Things behind the game's camera are still not covered, so very big head turns can lose them. |
+| Edge pop-in fix (test) | Off (default). An earlier try at the same problem; it made no difference in our tests. Use Side view fix instead. |
+| Rebuilt sharpness | Rebuilt Stereo only. Sharp (default) keeps the rebuilt eye about as sharp as the drawn one, at no measurable cost. Soft is a little softer. Sharper is no better than Sharp and a little slower. |
 
 ### Mod Menu
 
@@ -112,6 +117,7 @@ You can change any of them in the game afterwards. To get back to the VR setting
 - In Rebuilt Stereo, glowing flames and some thin branches can look slightly doubled while you turn quickly. Native has none of this.
 - With a PS5 DualSense, turn Steam Input on for the game. The mod is tested with Xbox style pads.
 - Online play is blocked by the mod and was never tested.
+- Clouds and sky now line up between the eyes on headsets with off-centre lenses (Pimax, Quest). To do this each eye's picture is drawn 7 % wider, which costs a little speed.
 
 ## Building from source
 
@@ -137,5 +143,6 @@ The build puts `xinput1_4.dll`, `openxr_loader.dll` and `fonts\EBGaramond.ttf` i
 - OpenXR loader by the Khronos Group (Apache 2.0).
 - EB Garamond font by Georg Duffner and Octavio Pardo (SIL Open Font License).
 - stb_image by Sean Barrett (public domain).
+- Lyall's [WoLongFix](https://github.com/Lyall/WoLongFix) (MIT): where the game keeps its camera field of view (Side view fix) and the level of detail distance it stretches (Draw distance). Its byte pattern for the camera data is used under its MIT licence; the rest is Wo Long VR's own code.
 
 Wo Long VR is a fan mod. It is not made or approved by Koei Tecmo or Team Ninja.
