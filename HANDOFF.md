@@ -6,6 +6,11 @@ Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
 **Now (2026-12-05, early):** build 77 on RigA (xinput1_4.dll sha256 aac77cc32d10cb5d..., commit f003e7d): build 76 plus the ghosting thread's Test > Rebuilt hair fill (ini RbClose, default On, commit 2c67fc4). Smoke clean at 72 Hz (`evidence/WoLongVR/2026-12-04/b77/smoke.log`): native 3 to 8 ms per draw, Rebuilt 8.3 to 10 ms.
 
+## Build 100 (2026-12-10, xinput1_4.dll sha256 014cd7e19ce51d917df57d9e24957f4c61bf0f9ab3743db9274578e83adb3412)
+- Build 99 plus: with Side view fix on, lock-on marks and name labels keep the game's own camera angle (hook exe+13742b0, the camera the game builds for them). Steve, build 99: markers felt off with Widest.
+- RigB: label back to its Off position with Widest on (A/B/A/B, cave save); camp soldier still drawn; no cost, 72 Hz.
+- Steve to test: Side view fix Widest in a fight: lock-on marks on the enemy, companions at the edge.
+
 ## Build 99 (2026-12-10 evening, xinput1_4.dll sha256 818f9173456ae2aff70e8116e10b0413450820f3f26b628475aca38aca325f0e)
 - Build 98 plus General > World scale now goes up to 500 % (was 300 %). Ini WorldScale accepted up to 5. Nothing else changed.
 - RigB: menu stops at 500 %, ini saves and loads 5.00, stereo clean at 5x (vertical offset about 0), Rebuilt ghost score the same at 3, 4 and 5 (rebuilt gap reach was already at its cap at 3), no extra GPU cost, Rebuilt 72/72. RE_NOTES 2026-12-10 evening.
