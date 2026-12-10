@@ -364,7 +364,9 @@ static void SideViewTick();
 // +0x70 -> +0x38, lock-on camera +0x80 -> +0x34 (found by Lyall's WoLongFix, MIT, github.com/Lyall/WoLongFix).
 static uint8_t** g_camMgr = nullptr;             // exe global holding the CCameraDataManager pointer
 static std::atomic<float> g_sideDeg{0.f};        // wanted vertical FOV in degrees, 0 = leave the game's
-static std::atomic<uint64_t> c_sideWrites{0}, c_sideFrames{0};
+static std::atomic<uint64_t> c_sideWrites{0}, c_sideFrames{0}, c_sideNarrow{0};
+static std::atomic<int> g_sideNarrow{0};
+static std::atomic<uint8_t*> g_lastSrc{nullptr};  // lab `sidenarrow`: after the record, the game camera gets the game's own FOV back (lock-on marks)
 struct FovSlot { uint8_t* obj = nullptr; float orig = 0.f, wrote = 0.f; };
 static FovSlot g_fovSlot[2];
 static std::atomic<int> g_camWide{0};  // build 97 Experimental > Edge pop-in fix (lab `camwide`)
@@ -795,7 +797,7 @@ static void* __fastcall H_ctor(void* rec, void* alloc, uint8_t* src, float a4, u
     g_ctorTotal++;
     g_tidCtor = GetCurrentThreadId();
     uint32_t idx = g_ctorThisFrame++;
-    if (idx == 0) { PrimListSample(); SideViewTick(); }
+    if (idx == 0) { PrimListSample(); SideViewTick(); g_lastSrc = src; }
     if (g_camDump.exchange(false)) {
         Log("CAMDUMP ctor call %u this frame, a4 %.4f a5 %llx", idx, a4, (unsigned long long)a5);
         DumpCamera("source", src);
@@ -834,6 +836,15 @@ static void* __fastcall H_ctor(void* rec, void* alloc, uint8_t* src, float a4, u
     }
     const int cw = (touch && vr && g_mode == 1) ? g_camWide.load() : 0;
     if (touch && cw != 2) memcpy(src, save, sizeof save);  // lab camwide 2: the game camera stays the culling camera (head facing)
+    if (idx == 0 && g_sideNarrow.load() && g_fovSlot[0].wrote > 0.f) {
+        const float o = g_fovSlot[0].orig, cur = *(float*)(src + 0x148);
+        if (o > 10.f && o < 170.f && cur > o * 0.01745329f + 0.01f && cur < 3.1f) {
+            const float k = std::tan(cur * 0.5f) / std::tan(o * 0.00872665f);
+            float* P = (float*)(src + 0xc0); P[0] *= k; P[5] *= k; *(float*)(src + 0x148) = o * 0.01745329f;
+            if (g_camUpdate) g_camUpdate(src, true, false);
+            c_sideNarrow++;
+        }
+    }
     if (cw == 2) c_camWide++;
     if (cw == 3) {  // lab camwide 3: game camera facing kept, lens about 152 x 152 degrees
         float* P = (float*)(src + 0xc0); P[0] = 0.25f; P[1] = 0; P[4] = 0; P[5] = 0.25f; P[8] = 0; P[9] = 0;
@@ -2665,7 +2676,7 @@ static void __fastcall StatsMaybe() {
     { uint64_t q0 = c_qual[0].exchange(0), q1 = c_qual[1].exchange(0), q2 = c_qual[2].exchange(0), q3 = c_qual[3].exchange(0);
       if (q0 + q1 + q2 + q3) Log("QUALSTEP far %llu middle %llu near %llu other %llu | max distances %.0f %.0f (squared) | drawdist x%.2f",
         (unsigned long long)q0, (unsigned long long)q1, (unsigned long long)q2, (unsigned long long)q3, g_qualNearMax.exchange(0), g_qualFarMax.exchange(0), g_drawDistK.load()); }
-    { uint64_t f = c_sideFrames.exchange(0); if (f || g_fovSlot[0].wrote != 0.f) Log("SIDEVIEW want %.0f deg, frames %llu, writes %llu, free cam %p game %.1f ours %.1f, lock-on cam %p game %.1f", g_sideDeg.load(), (unsigned long long)f, (unsigned long long)c_sideWrites.exchange(0), g_fovSlot[0].obj, g_fovSlot[0].orig, g_fovSlot[0].wrote, g_fovSlot[1].obj, g_fovSlot[1].orig); }
+    { uint64_t f = c_sideFrames.exchange(0); if (f || g_fovSlot[0].wrote != 0.f) Log("SIDEVIEW src %p narrowed %llu, want %.0f deg, frames %llu, writes %llu, free cam %p game %.1f ours %.1f, lock-on cam %p game %.1f", (void*)g_lastSrc.load(), (unsigned long long)c_sideNarrow.exchange(0), g_sideDeg.load(), (unsigned long long)f, (unsigned long long)c_sideWrites.exchange(0), g_fovSlot[0].obj, g_fovSlot[0].orig, g_fovSlot[0].wrote, g_fovSlot[1].obj, g_fovSlot[1].orig); }
     if (o_limbEn) { uint64_t n = c_vigCalls.exchange(0); if (n) Log("VIGSTAT limb fade writes %llu, set to off %llu, game value %.4f", (unsigned long long)n, (unsigned long long)c_vigOver.exchange(0), g_vigGame.load()); }
     if (o_pfx) { uint8_t* st = g_pfxState.load(); float v[4] = {}; if (st) SafeRead(st + 0x117c, v, 16); Log("SHAFTSTAT setups %llu state %p SunProjPos %.3f %.3f %.3f %.3f", (unsigned long long)c_pfx.exchange(0), (void*)st, v[0], v[1], v[2], v[3]); }
     if (o_frustTest) Log("LIGHTSTAT frustum tests %llu dropped %llu pass-all %d", (unsigned long long)c_lightTest.exchange(0), (unsigned long long)c_lightDrop.exchange(0), g_lightPass.load());
@@ -2802,6 +2813,7 @@ static LONG CALLBACK HwVeh(EXCEPTION_POINTERS* e) {
     }
     e->ContextRecord->Dr6 = 0; return EXCEPTION_CONTINUE_EXECUTION;
 }
+static int g_hwRw = 1;  // 1 write watch, 3 read or write (lab `hwbprw`)
 static void HwArm(uintptr_t addr) {
     if (!g_hwVeh) g_hwVeh = AddVectoredExceptionHandler(1, HwVeh);
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0); THREADENTRY32 te{sizeof te}; int n = 0;
@@ -2813,7 +2825,7 @@ static void HwArm(uintptr_t addr) {
         SuspendThread(t); CONTEXT c{}; c.ContextFlags = CONTEXT_DEBUG_REGISTERS;
         if (GetThreadContext(t, &c)) {
             c.Dr0 = addr; c.Dr6 = 0;
-            c.Dr7 = addr ? ((c.Dr7 & ~0xF0003ull) | 1ull | (1ull << 16) | (3ull << 18)) : (c.Dr7 & ~0xF0003ull);
+            c.Dr7 = addr ? ((c.Dr7 & ~0xF0003ull) | 1ull | ((uint64_t)g_hwRw << 16) | (3ull << 18)) : (c.Dr7 & ~0xF0003ull);
             if (SetThreadContext(t, &c)) n++;
         }
         ResumeThread(t); CloseHandle(t);
@@ -2837,10 +2849,12 @@ static void Command(const std::string& line) {
     if (c == "modellod") { int32_t* m = (int32_t*)(g_base + 0x4141f80); int o = *m; *m = (int)a; Log("LAB modellod %d -> %d (0 HIGH 1 NORMAL 2 LOW)", o, (int)a); }
     if (c == "hwbp") { char hx[64] = {}; unsigned long long ad = 0; if (sscanf_s(line.c_str(), "%*s %llx", &ad) == 1) HwArm((uintptr_t)ad); }
     if (c == "hwbpoff") HwArm(0);
+    if (c == "hwbprw") { unsigned long long ad = 0; if (sscanf_s(line.c_str(), "%*s %llx", &ad) == 1) { g_hwRw = 3; HwArm((uintptr_t)ad); g_hwRw = 1; } }
     if (c == "camwide") { g_camWide = (int)a; Log("LAB camwide %d (applied %llu)", (int)a, (unsigned long long)c_camWide.load()); }
     if (c == "lightpass") { g_lightPass = (int)a; Log("LAB lightpass %d", (int)a); }
     if (c == "shaftnow") { uint8_t* st = g_pfxState.load(); float v[4] = {}; if (st) SafeRead(st + 0x117c, v, 16); Log("LAB shaft state %p SunProjPos %.3f %.3f %.3f %.3f", (void*)st, v[0], v[1], v[2], v[3]); }
     if (c == "vigoff") { g_vigOff = a != 0.f; Log("LAB vignette %s (game's limb fade %.4f)", a != 0.f ? "off" : "game's", g_vigGame.load()); }
+    else if (c == "sidenarrow") { g_sideNarrow = (int)a; Log("LAB side narrow %d", (int)a); }
     else if (c == "sideview") { g_sideDeg = a; Log("LAB side view %.0f deg (0 = game's)", a); }
     if (c == "drawdist") { DrawDistSet(a); Log("LAB drawdist x%.2f (High factor %.3f)", g_drawDistK.load(), g_drawDistF ? *g_drawDistF : 0.f); }
     if (c == "lodscale") { g_lodScale = a > 0 ? a : 1.f; Log("LAB lodscale %.2f (LOD picks last 5 s %llu)", g_lodScale.load(), (unsigned long long)c_lodSel.exchange(0)); }
