@@ -11,6 +11,7 @@ Updated 2026-12-03. Phase 2 (gate passed on build 13).
 - RigB: no visible change at the night camp (nothing popping there), no cost, no errors. Not verified as a fix.
 - Lab probes inside, all off: ParamProbe, LightProbe/lightpass, ShaftProbe/shaftnow, hwbp.
 - Steve to test: where things pop at the edges, turn your head with the row Off and On.
+- Steve 2026-12-10: Vignette fixed. Edge row did nothing: companions still vanish at the edge, some archers invisible, Draw distance Max. RigB: camp NPCs stay drawn with the game camera facing the head or given a 150 deg lens, 30 to 70 deg head turn, both eyes (lab camwide 2/3, not on the menu). Cause not found. Asked Steve: Native vs Rebuilt where it happens, plus a Snapshot. The 2026-12-10 hang dump is the old 12-05 one, no new hang.
 
 ## Build 96 (2026-12-09, xinput1_4.dll sha256 f68545de5fcc935ab7e67b6986003b848af12b9b614fd0ffcde3ce80d6f22876)
 - Build 95 plus General > Vignette (Off default / Game's), live, ini Vignette (0 Off, 1 Game's). Steve: wants the game's dark corners gone.
