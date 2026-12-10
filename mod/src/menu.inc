@@ -48,7 +48,7 @@ static void LoadSettings() {
     g_set.menuHeight = IniF(L"MenuHeight", -0.15f); g_set.menuDistance = IniF(L"MenuDistance", 1.4f);
     g_set.menuKey = (int)IniF(L"MenuKey", (float)VK_INSERT);
     g_set.picture = (int)IniF(L"Picture", (float)GetPrivateProfileIntW(L"Probe", L"Picture", 0, IniPath().c_str())); if (g_set.picture < 0 || g_set.picture > 2) g_set.picture = 0;
-    g_set.worldScale = IniF(L"WorldScale", 1.0f); if (g_set.worldScale < 0.25f || g_set.worldScale > 4.f) g_set.worldScale = 1.f;
+    g_set.worldScale = IniF(L"WorldScale", 1.0f); if (g_set.worldScale < 0.25f || g_set.worldScale > 5.f) g_set.worldScale = 1.f;
     g_set.decoupled = (int)IniF(L"DecoupledPitch", 1.0f);
     g_set.hudAim = (int)IniF(L"HudAim", 1.0f);
     g_set.navVolume = (int)IniF(L"NavVolume", 20.0f); if (g_set.navVolume < 0 || g_set.navVolume > 100) g_set.navVolume = 20;
@@ -240,7 +240,7 @@ static float Step(float v, float st, int dir, float lo, float hi) { return Clamp
 static void Change(const std::string& l, int dir) {
     if (l == "Resolution") g_set.resolution = Step(g_set.resolution, 0.05f, dir, 0.5f, 2.0f);
     else if (l == "DLSS") g_set.dlss = (g_set.dlss + dir + 6) % 6;
-    else if (l == "World scale") g_set.worldScale = Step(g_set.worldScale, 0.05f, dir, 0.5f, 3.0f);
+    else if (l == "World scale") g_set.worldScale = Step(g_set.worldScale, 0.05f, dir, 0.5f, 5.0f);
     else if (l == "Navigation sound") g_set.navVolume = std::max(0, std::min(100, g_set.navVolume + dir * 10));
     else if (l == "Decoupled pitch") g_set.decoupled = g_set.decoupled ? 0 : 1;
     else if (l == "Cutscene smoothing") { g_set.cinSmooth = (g_set.cinSmooth + dir + 3) % 3; wxr::SetCinSmooth(g_set.cinSmooth); }
