@@ -6,6 +6,12 @@ Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
 **Now (2026-12-05, early):** build 77 on RigA (xinput1_4.dll sha256 aac77cc32d10cb5d..., commit f003e7d): build 76 plus the ghosting thread's Test > Rebuilt hair fill (ini RbClose, default On, commit 2c67fc4). Smoke clean at 72 Hz (`evidence/WoLongVR/2026-12-04/b77/smoke.log`): native 3 to 8 ms per draw, Rebuilt 8.3 to 10 ms.
 
+## 1.1 (2026-12-10, released, xinput1_4.dll sha256 f3963c5c104e624cbe1580b09d16a52c9547d7b4c6ce3d1e852333dc8dcffbdf, zip WoLongVR-1.1.zip sha256 c77345fc95159053e723c606141888a73782461219ed56fb85131ec8938aa8ed)
+- Build 100 plus version text "1.1" (only source change, kVersion in main.cpp). Steve said publish after build 100 kept the lock-on marks right. Build 100 source rebuilt first: identical to the handed-off dll except the two link timestamps (4 bytes).
+- README: Draw distance, Vignette, Side view fix, Edge pop-in fix, Rebuilt sharpness, World scale to 500 %, sky fix note; Lyall's WoLongFix credited (README, THIRD-PARTY-NOTICES, licences\WoLongFix-LICENSE.txt in the zip; its camera data byte pattern is in the dll). Menu pictures in docs\ not refreshed (General and Experimental pictures show the 1.0 rows).
+- Smoke on RigB (tools/smoke11.sh, fort, Native, 72 Hz null): log "WoLongVR 1.1", 58 hooks matched once, 360 ticks per 5 s, eye_check vertical mean 0.16 px, near/far parallax spread the right way. Installer install and uninstall tested on a clean folder.
+- Release notes: build/release/notes-1.1.md. Stage build/release/WoLongVR (git-ignored).
+
 ## Build 100 (2026-12-10, xinput1_4.dll sha256 014cd7e19ce51d917df57d9e24957f4c61bf0f9ab3743db9274578e83adb3412)
 - Build 99 plus: with Side view fix on, lock-on marks and name labels keep the game's own camera angle (hook exe+13742b0, the camera the game builds for them). Steve, build 99: markers felt off with Widest.
 - RigB: label back to its Off position with Widest on (A/B/A/B, cave save); camp soldier still drawn; no cost, 72 Hz.
