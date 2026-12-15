@@ -206,6 +206,12 @@ SIGS = [
     ('STATIC_CASTER.flagA', '80 3D ?? ?? ?? ?? 00 74 0C 41 80 BD ?? ?? ?? ?? 00 40 0F 94 C7', 26405935, ('glob', 2, 7, 49678737)),
     ('STATIC_CASTER.flagB', '80 3D ?? ?? ?? ?? 00 B9 ?? ?? ?? ?? 0F 45 F9 EB 02 33 C9 40 88 BD', 26405977, ('glob', 2, 7, 51291699)),
     ('STATIC_CASTER.list', '80 B8 ?? ?? ?? ?? 00 74 40 48 8B 07 F3 0F 10 80', 26522807, None),
+    ('MOVEINTERACT_UPDATE.body', 'F3 41 0F 10 71 40 F3 41 0F 5C 71 44 0F 2F FE 0F 83 ?? ?? ?? ??', 6967847, ('func', 231, 6967616)),
+    ('MOVEINTERACT_UPDATE.elapsed', 'F3 0F 10 6E 08 48 8B 44 24 60 F3 0F 58 68 44 F3 0F 11 68 44', 6968431, ('func', 815, 6967616)),
+    ('MOVEINTERACT_UPDATE.call', '48 83 F9 0A 75 ?? 48 8D 1D ?? ?? ?? ?? 48 89 5D 10 48 8D 05 ?? ?? ?? ?? 48 89 45 10 48 8D 4D 10 E8 ?? ?? ?? ??', 7498272, ('call', 32, 6967616)),
+    ('MOVEINTERACT_DATA.call', '33 C0 48 89 44 24 60 48 89 44 24 68 48 8D 54 24 60 48 8B CF E8 ?? ?? ?? ?? 90 33 C0 48 89 45 90 48 89 45 98 48 8D 55 90 48 8B CF E8', 6967703, ('call', 20, 5614992)),
+    ('MOVE_TIMESTEP.build', '48 8B 12 48 8B 02 49 8B 0E F3 0F 10 81 ?? ?? ?? ?? F3 0F 58 40 14 48 89 55 C0', 7196752, ('func', 96, 7196656)),
+    ('LADDER_UPDATE.rung', '0F 28 F7 F3 41 0F 5C B6 ?? ?? ?? ?? 0F 28 C6 F3 0F 10 15 ?? ?? ?? ?? F3 0F 5E C2 F3 0F 2C C0', 6970051, ('func', 1395, 6968656)),
 ]
 
 # name, RTTI type name, vtable slot, expected function rva

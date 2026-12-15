@@ -41,7 +41,11 @@
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 
-static const char* kVersion = "1.1";
+static const char* kVersion = "1.2";  // 1.2 = lab 108: move fix (106, camjump) + Theater cutscene rules (cutscene-hold) + game brightness (104, bright)
+static int g_moveLog = 0, g_camPosLog = 0;  // build 106: lab-only extra logging ([Probe] MoveLog, CamPos)
+#include <atomic>
+static std::atomic<int> g_moveFix{0};
+static std::atomic<int> g_miCalls{0}, g_miFixes{0}, g_miBig{0};
 static FILE* g_log = nullptr;
 static std::mutex g_logLock;
 static ULONGLONG g_t0 = 0;
@@ -148,6 +152,9 @@ static FrustumFn g_frustum = nullptr;
 
 static std::atomic<bool> g_camDump{false}, g_ctl{false}, g_freeze{false};
 static std::atomic<bool> g_freezeLab{false};
+static std::atomic<int> g_hudBack{50};  // lab 106: HUD see-through percent that means gameplay is back (1.1 and 102: 30; a Theater scene overlay reached 41-42 %, gameplay 54-66 %)
+static std::atomic<int> g_hudSecsMs{1500};  // lab 107: how long the HUD must stay up to end a cutscene (1.1: 1.5 s)
+static std::atomic<int> g_cineHold{1};  // build 102: 0 = 1.1 rule (12 s cap under a void, renewals while armed ignored), 1 = hold for the whole void, renewals count
 static std::atomic<int> g_cineRate{1}; static std::atomic<bool> g_cineNow{false}; static int g_gameRateWant = 0;  // build 75 cutscene rate
 static std::atomic<float> g_eye{0.f}, g_seq{0.f}, g_slotOff{0.f};
 static std::atomic<int> g_slot{0};
@@ -294,6 +301,20 @@ static void HeadCamera(uint8_t* c, int e, const wxr::Views& vIn) {
     if (dist < 1e-3f) return;
     for (auto& x : F) x /= dist;
     if (e == 0) g_camPitch = std::asin(std::fmax(-1.f, std::fmin(1.f, F[1])));
+    if (e == 0) {  // lab probe (ladder / flag rest jumps): read only. Look-at point moving > 2.5 m between two left-eye cameras.
+        static float lastT[3] = {0, 0, 0}; static bool have = false; static ULONGLONG lastLog = 0;
+        const float dx = T[0] - lastT[0], dy = T[1] - lastT[1], dz = T[2] - lastT[2];
+        const float step = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (have && step > 250.f && GetTickCount64() - lastLog > 200) {
+            lastLog = GetTickCount64();
+            uint8_t* app = App();
+            Log("CAMJUMP look-at moved %.0f cm in one camera (%.0f, %.0f, %.0f) -> (%.0f, %.0f, %.0f), eye %.0f cm from it, rate %d%s",
+                step, lastT[0], lastT[1], lastT[2], T[0], T[1], T[2], dist, app ? *(int*)(app + 0x484) : -1, cinema ? ", cutscene screen" : "");
+        }
+        static ULONGLONG lastPos = 0;  // lab: where the look-at point is, once a second (route and rest checks)
+        if (g_camPosLog && GetTickCount64() - lastPos > 1000) { lastPos = GetTickCount64(); Log("CAMPOS look-at (%.0f, %.0f, %.0f) eye %.0f cm", T[0], T[1], T[2], dist); }
+        lastT[0] = T[0]; lastT[1] = T[1]; lastT[2] = T[2]; have = true;
+    }
     if (float a = cinema ? 0.f : g_aimComp.load()) {  // head aiming: the camera turned with the head; take that turn back out of the view
         float ca = std::cos(-a), sa = std::sin(-a), nx = F[0] * ca + F[2] * sa, nz = -F[0] * sa + F[2] * ca;
         F[0] = nx; F[2] = nz;
@@ -370,6 +391,7 @@ static std::atomic<uint8_t*> g_lastSrc{nullptr};  // lab `sidenarrow`: after the
 struct FovSlot { uint8_t* obj = nullptr; float orig = 0.f, wrote = 0.f; };
 static FovSlot g_fovSlot[2];
 static std::atomic<int> g_camWide{0};  // build 97 Experimental > Edge pop-in fix (lab `camwide`)
+static std::atomic<int> g_eyeFinal{1};  // build 104, game brightness (see EyeFinalCopy)
 #include "menu.inc"
 #include "gpu.inc"
 static uint8_t* g_presentDev = nullptr;  // CDX12GraphicsDevice seen at Present (+0x28f0 queue)
@@ -2383,8 +2405,12 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
             // loading card, video) or when the game asks for a higher rate; the stale value is then ignored.
             static bool armed = false, sawOff = false; static ULONGLONG armedAt = 0;
             auto arm = [&]() { armed = true; sawOff = false; armedAt = GetTickCount64(); };
+            const int holdRule = g_cineHold.load();
             if (cur > 0 && cur != lastWritten && cur != g_gameRateWant) { Log("RATE the game asks for %d ticks a second", cur); g_gameRateWant = cur; if (cur <= 40) arm(); else armed = false; }
             else if (cur > 0 && cur != lastWritten && cur <= 40 && !armed) { Log("RATE the game asks for %d ticks a second again", cur); arm(); }
+            // Build 102 (a player's 1.1 log: "RATE game frame rate 30 -> 72" with no "asks for" line): a fresh write of a scene
+            // rate while a scene is already armed was overwritten silently. Now it renews the scene (new start time) and is logged.
+            else if (cur > 0 && cur != lastWritten && cur <= 40 && armed && holdRule) { Log("RATE the game asks for %d ticks a second again while a scene is armed: renewed", cur); arm(); }
             // Build 79: a pre-made video (drawn into the UI, so the void is up) keeps the headset rate: it plays by the clock,
             // and at 30 ticks it showed fewer frames (Steve, build 77: the first Theater video not at full speed).
             const bool video = wxr::VoidNow();
@@ -2394,14 +2420,18 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
             // scene has no HUD (RigB: 0 % UI, 0 % see-through), gameplay has it (minimap, bars: 54 to 65 % see-through).
             static bool prevVideo = false, prevVideoHold = false;
             const float hudSoft = wxr::HudCoverageSoft();
+            const float hudBack = g_hudBack.load() / 100.0f;
             // build 85: a void (video, card, menu) inside a scene no longer ends it; when the void clears, the HUD decides:
             // HUD up = gameplay (scene over), no HUD = the scene goes on (Theater entry 2: in-engine, a full-screen video, in-engine again)
-            if (armed && !video && prevVideo && hudSoft > 0.30f) { armed = false; Log("RATE the void cleared onto gameplay (HUD %.0f%%): %s", hudSoft * 100, sawOff ? "cutscene over" : "no cutscene"); }
+            if (armed && !video && prevVideo && hudSoft > hudBack) { armed = false; Log("RATE the void cleared onto gameplay (HUD %.0f%%): %s", hudSoft * 100, sawOff ? "cutscene over" : "no cutscene"); }
             else if (armed && !video && prevVideo && sawOff) Log("RATE the void cleared with no HUD (%.0f%%): the cutscene goes on", hudSoft * 100);
             if (armed && video && !prevVideo && sawOff) Log("RATE a video or card inside the cutscene: screen off until it clears");
             if (armed && !video) sawOff = true;
             { static ULONGLONG hudSince = 0;  // the HUD back for 1.5 s during a cutscene: gameplay again (a scene that ends without a card)
-              if (armed && !video && sawOff && hudSoft > 0.30f) { if (!hudSince) hudSince = GetTickCount64(); else if (GetTickCount64() - hudSince > 1500) { armed = false; Log("RATE cutscene over (the HUD is back, %.0f%%)", hudSoft * 100); } }
+              { static ULONGLONG stretchAt = 0; static float peak = 0;  // lab 107 probe: every stretch of HUD above 30 % inside a scene, with its length and peak
+                if (armed && !video && sawOff && hudSoft > 0.30f) { if (!stretchAt) { stretchAt = GetTickCount64(); peak = 0; } if (hudSoft > peak) peak = hudSoft; }
+                else if (stretchAt) { Log("RATE probe: HUD above 30%% for %.1f s inside a scene, peak %.0f%%", (GetTickCount64() - stretchAt) / 1000.0, peak * 100); stretchAt = 0; } }
+              if (armed && !video && sawOff && hudSoft > hudBack) { if (!hudSince) hudSince = GetTickCount64(); else if (GetTickCount64() - hudSince > (ULONGLONG)g_hudSecsMs.load()) { armed = false; Log("RATE cutscene over (the HUD is back, %.0f%%)", hudSoft * 100); } }
               else hudSince = 0; }
             prevVideo = video;
             const bool cine = armed && g_cineRate.load() && g_mode == 1 && g_gameRateWant > 0 && g_gameRateWant <= 40 && g_gameRateWant < want && !video;
@@ -2416,7 +2446,13 @@ static uint64_t __fastcall H_tick(uint8_t* worker, void* a2, void* a3, void* a4)
             // the void (or the request), then the headset rate again (a menu after the scene, a long pre-made video by the clock).
             static ULONGLONG voidSince = 0; if (video && !prevVideoHold) voidSince = GetTickCount64(); prevVideoHold = video;
             const ULONGLONG holdFrom = voidSince > armedAt ? voidSince : armedAt;
-            const bool hold = armed && video && g_cineRate.load() && g_mode == 1 && g_gameRateWant > 0 && g_gameRateWant <= 40 && g_gameRateWant < want && GetTickCount64() - holdFrom < 12000;
+            // Build 102 (a player's 1.1 log: the 12 s ran out under a void at 665.7 s and 742.1 s, the rest of a tick-driven part
+            // then ran at 72, 2.4x, audio ahead): CutsceneHold 1 keeps the scene rate for the whole void. Safety cap 300 s for a
+            // menu left open after a scene (Theater writes its menu rate itself; gameplay ends the scene when the HUD is back).
+            const ULONGLONG capMs = holdRule ? 300000 : 12000;
+            const bool holdBase = armed && video && g_cineRate.load() && g_mode == 1 && g_gameRateWant > 0 && g_gameRateWant <= 40 && g_gameRateWant < want;
+            const bool hold = holdBase && GetTickCount64() - holdFrom < capMs;
+            { static bool capLogged = false; if (holdBase && !hold && !capLogged) { capLogged = true; Log("RATE the scene rate hold under a void ran out after %llu s (rule %d)", (unsigned long long)(capMs / 1000), holdRule); } if (!holdBase) capLogged = false; }
             wxr::SetRateHold(hold);
             if (cine || hold) want = g_gameRateWant;
             { const bool scr = cine && g_set.cutScreen == 0; if (scr != g_cinemaNow.load()) { g_cinemaNow = scr; wxr::SetCinema(scr); } }
@@ -2545,6 +2581,46 @@ static void __fastcall StatsMaybe();
 // frame's command list itself, so a copy queued at its entry ran before the frame's own commands and took the picture
 // of two draws earlier (one tick late; HOOK_MAP fifth pass). At the swap chain's Present every command of the draw is
 // on the queue ahead of the mod's copy.
+// Build 104 (2026-12-14): the game's Screen Brightness. The game applies it in its last output pass (run 306, the second
+// CHdrOutputRenderNode, after the final layout node), which writes the back buffer. The eye pictures were saved before the
+// final layout node (UI split), so brightness never reached the headset. With GameBrightness on, at Present the back
+// buffer (that same draw's 3D picture, the UI already taken out and the picture put back by the UI callback, then the
+// game's output pass) is copied over the eye's saved picture before it is sent or used for Rebuilt Stereo.
+// Ini [Settings] GameBrightness (1 on, default; 0 off), lab `eyefinal 0/1`.
+static std::atomic<uint64_t> c_eyeFinal{0}, c_eyeFinalSkip{0};
+static ID3D12CommandAllocator* g_efAlloc[8] = {}; static ID3D12GraphicsCommandList* g_efList = nullptr;
+static ID3D12Fence* g_efFence = nullptr; static uint64_t g_efVal = 0, g_efDone[8] = {}; static int g_efAt = 0;
+static bool EyeFinalCopy(ID3D12CommandQueue* q, ID3D12Resource* bb, ID3D12Resource* dst) {
+    if (!q || !bb || !dst) return false;
+    D3D12_RESOURCE_DESC a = bb->GetDesc(), b = dst->GetDesc();
+    static bool logged = false;
+    if (!logged) { logged = true; Log("BRIGHT back buffer %llux%u format %d, saved eye picture %llux%u format %d: %s", a.Width, a.Height, (int)a.Format, b.Width, b.Height, (int)b.Format,
+        (a.Width == b.Width && a.Height == b.Height && a.Format == b.Format) ? "eye pictures taken after the game's output pass" : "they differ, game brightness not applied"); }
+    if (a.Width != b.Width || a.Height != b.Height || a.Format != b.Format) { c_eyeFinalSkip++; return false; }
+    if (!g_efList) {
+        ID3D12Device* dev = nullptr; if (FAILED(bb->GetDevice(__uuidof(ID3D12Device), (void**)&dev))) return false;
+        bool ok = SUCCEEDED(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), (void**)&g_efFence));
+        for (int i = 0; ok && i < 8; i++) ok = SUCCEEDED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, __uuidof(ID3D12CommandAllocator), (void**)&g_efAlloc[i]));
+        if (ok) ok = SUCCEEDED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, g_efAlloc[0], nullptr, __uuidof(ID3D12GraphicsCommandList), (void**)&g_efList));
+        if (ok) g_efList->Close();
+        dev->Release();
+        if (!ok) { Log("BRIGHT copy list could not be made"); g_eyeFinal = 0; return false; }
+    }
+    int s = g_efAt;
+    if (g_efFence->GetCompletedValue() < g_efDone[s]) { c_eyeFinalSkip++; return false; }
+    g_efAt = (s + 1) % 8;
+    g_efAlloc[s]->Reset(); g_efList->Reset(g_efAlloc[s], nullptr);
+    D3D12_RESOURCE_BARRIER br{}; br.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; br.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    br.Transition.pResource = bb; br.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT; br.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    g_efList->ResourceBarrier(1, &br);
+    g_efList->CopyResource(dst, bb);  // dst stays in COPY_DEST, as the saved pictures are kept
+    std::swap(br.Transition.StateBefore, br.Transition.StateAfter);
+    g_efList->ResourceBarrier(1, &br);
+    g_efList->Close(); ID3D12CommandList* ls[] = {g_efList}; q->ExecuteCommandLists(1, ls);
+    q->Signal(g_efFence, ++g_efVal); g_efDone[s] = g_efVal;
+    c_eyeFinal++;
+    return true;
+}
 static void SubmitDraw(uint8_t* dev) {
     g_crumb = 10;
     if (dev) gpu::End(*(ID3D12CommandQueue**)(dev + 0x28f0), g_drawEye >= 0 && g_drawEye <= 2 ? g_drawEye : 3);
@@ -2575,6 +2651,7 @@ static void SubmitDraw(uint8_t* dev) {
                 const wxr::Views& vEye = (g_viewsTravel && lag < 12) ? g_viewRing[no & 15] : viewsNow;
                 if (eyeNow == 0) (hud ? c_pHud : c_pNoHud)++;
                 c_pSaved++;
+                if (g_eyeFinal.load()) EyeFinalCopy(q, bb, g_saveTex[eyeNow]);
                 if (wxr::GhostPhase() >= 1) {  // ghost 74g7: Ghost capture labels (draw, lag, eye drawn, camera yaw); nothing while idle
                     const RbDrawMats& r = g_rbDrawRing[no & 15]; const float* m = r.no == no ? r.vp[eyeNow] : g_rbVP[eyeNow];
                     bool ok = g_rbHaveVP; float yaw = ok ? atan2f(m[3], m[11]) * 57.29578f : 0.f;  // forward ~ the clip w column
@@ -2760,6 +2837,7 @@ static void __fastcall StatsMaybe() {
                      QpcMs((int64_t)(t_hist.exchange(0) / n)), QpcMs((int64_t)(t_eff.exchange(0) / n))); }
         Log("CPU window thread per draw: left exec %.2f ms (max %.2f), right exec %.2f ms (max %.2f) | game present %.2f ms, of it DXGI Present %.2f ms | left eye Presents kept off the desktop %llu", e0, mx0, e1, mx1, pr, dx, (unsigned long long)c_presentSkipped.exchange(0)); }
       { uint64_t cf = c_cursorFix.exchange(0); if (cf) Log("CURSOR %llu reads corrected (cursor held at the screen edge)", (unsigned long long)cf); }
+      Log("BRIGHT game brightness %s: eye pictures taken after the output pass %llu, skipped %llu", g_eyeFinal.load() ? "on" : "off", (unsigned long long)c_eyeFinal.exchange(0), (unsigned long long)c_eyeFinalSkip.exchange(0));
       Log("PATHS eye pictures from the saved copy %llu, one picture for both eyes %llu, straight from the back buffer %llu | pairs with HUD %llu without %llu",
           (unsigned long long)c_pSaved.exchange(0), (unsigned long long)c_pMono.exchange(0), (unsigned long long)c_pDirect.exchange(0),
           (unsigned long long)c_pHud.exchange(0), (unsigned long long)c_pNoHud.exchange(0));
@@ -2824,6 +2902,33 @@ static hostent* WSAAPI H_ghbn(const char* host) {
     WSASetLastError(WSAHOST_NOT_FOUND);
     return nullptr;
 }
+#ifdef WOLONGVR_LAB  // lab builds only (define WOLONGVR_LAB); release builds leave the save-account probe out
+// Lab probe (2026-12-12, Aoye glare): [Probe] SpoofAccount=<Steam account id>. A player's save is encrypted for his own
+// Steam account (header +0x10 = account id) and the game reads saves from Savedata\<account id>. With this set, ISteamUser
+// GetSteamID (vtable slot 2, hidden return pointer) reports that account id, so the game opens that player's save folder.
+// Lab only, never in a release ini; changes nothing outside this process.
+namespace spoof {
+  static uint32_t g_id = 0; static std::atomic<int> calls{0};
+  using GetId = uint64_t* (__fastcall*)(void*, uint64_t*); static GetId oGetId = nullptr;
+  static uint64_t* __fastcall HGetId(void* self, uint64_t* out) {
+    uint64_t* r = oGetId(self, out); int n = ++calls;
+    if (out && g_id) { uint64_t was = *out; *out = (was & 0xFFFFFFFF00000000ull) | g_id;
+      if (n <= 8) Log("SPOOF GetSteamID call %d from %p: account %u -> %u", n, _ReturnAddress(), (uint32_t)was, g_id); }
+    return r; }
+  using FindUser = void* (__cdecl*)(int, const char*); static FindUser oFind = nullptr;
+  static void* __cdecl HFind(int h, const char* ver) {
+    void* p = oFind(h, ver);
+    if (p && ver && !strncmp(ver, "SteamUser0", 10) && !oGetId) { void* f = (*(void***)p)[2];
+      MH_STATUS st = MH_CreateHook(f, (void*)HGetId, (void**)&oGetId); if (st == MH_OK) st = MH_EnableHook(f);
+      Log("SPOOF hooked %s GetSteamID %p %s", ver, f, MH_StatusToString(st)); }
+    return p; }
+  static void Install(uint32_t id) {
+    g_id = id; HMODULE m = GetModuleHandleW(L"steam_api64.dll"); if (!m) m = LoadLibraryW(L"steam_api64.dll");
+    void* t = m ? (void*)GetProcAddress(m, "SteamInternal_FindOrCreateUserInterface") : nullptr;
+    MH_STATUS st = t ? MH_CreateHook(t, (void*)HFind, (void**)&oFind) : MH_ERROR_FUNCTION_NOT_FOUND; if (st == MH_OK) st = MH_EnableHook(t);
+    Log("SPOOF account %u (lab probe) FindOrCreateUserInterface hook %s", id, MH_StatusToString(st)); }
+}
+#endif  // WOLONGVR_LAB
 static void BlockNetwork() {
     HMODULE ws = LoadLibraryW(L"ws2_32.dll");
     struct { const char* n; void* d; void** o; } h[] = {{"connect", (void*)H_connect, (void**)&o_connect},
@@ -2883,6 +2988,9 @@ static void Command(const std::string& line) {
     if (n < 1) return;
     std::string c = w;
     uint8_t* app = App();
+    if (c == "hudsecs") { g_hudSecsMs = (int)a; Log("LAB hudsecs %d ms", (int)a); }
+    if (c == "hudback") { g_hudBack = (int)a; Log("LAB hudback %d %% (the HUD level that ends a cutscene; 1.1 used 30)", (int)a); }
+    if (c == "cinehold") { g_cineHold = (int)a; Log("LAB cinehold %d (0 = 1.1 rule, 1 = hold for the whole void)", (int)a); }
     if (c == "lookmatch") { g_lookMatch = (int)a; Log("LAB lookmatch %d", (int)a); }
     if (c == "lookmatchb") { g_lookMatchB = (int)a; Log("LAB paired B look match %d", (int)a); }
     if (c == "modellod") { int32_t* m = (int32_t*)(g_base + 0x4141f80); int o = *m; *m = (int)a; Log("LAB modellod %d -> %d (0 HIGH 1 NORMAL 2 LOW)", o, (int)a); }
@@ -2903,6 +3011,8 @@ static void Command(const std::string& line) {
     if (c == "lodinfo") { const float* cp = *(const float**)(g_base + 0x3118b50);
         Log("LODINFO model_lod %d shadow_q %d shadow_dist %d | pos@3118b50 %.1f %.1f %.1f", *(int32_t*)(g_base + 0x4141f80),
             *(int32_t*)(g_base + 0x4141f58), *(int32_t*)(g_base + 0x4141f5c), cp ? cp[0] : 0.f, cp ? cp[1] : 0.f, cp ? cp[2] : 0.f); }
+    if (c == "movefix") { g_moveFix = (int)a; Log("LAB movefix %d (calls %d, fixes %d, big %d)", (int)a, g_miCalls.load(), g_miFixes.load(), g_miBig.load()); }
+    if (c == "eyefinal") { g_eyeFinal = (int)a; Log("LAB eyefinal %d", (int)a); }  // build 104 (own if)
     if (c == "symlens") { g_symLens = (int)a; Log("LAB symlens %d", (int)a); }
     if (c == "fakelens") { float t[4] = {}; int k = sscanf_s(line.c_str(), "%*s %f %f %f %f", &t[0], &t[1], &t[2], &t[3]);
         if (k == 4) { memcpy(g_fakeLens, t, sizeof t); g_fakeLensOn = 1; } else g_fakeLensOn = 0;
@@ -3122,6 +3232,40 @@ static void CommandThread() {
     }
 }
 
+// Lab 104 (pass 15): CMoveInteract update (exe+6a5140) through its one call site exe+726a40. The game slides the character to an
+// interaction spot by (target - pos) / (duration - elapsed) * step each tick; at 72/90 Hz the float step sum can stop ~1e-6
+// short of duration and the next tick divides by that dust (fling). MoveFix 1: when 0 < left < 1 % of a step, step = left.
+struct MoveStep { void* ctx; float step; float step2; };
+using MoveInteractFn = void(__fastcall*)(void*, MoveStep*, uint8_t*);
+static MoveInteractFn o_moveInteract = nullptr;
+static bool MiRead(uint8_t* ch, float* dur, float* el, uint8_t* act, uint8_t** dataOut) {
+    __try {
+        if (!ch) return false;
+        uint8_t* data = *(uint8_t**)(ch + (ch[0x5a9] ? 0x1a0 : 0x460));
+        if (!data) return false;
+        *act = data[0x28] | (data[0x29] << 1); *dur = *(float*)(data + 0x40); *el = *(float*)(data + 0x44); *dataOut = data;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+static void __fastcall H_moveInteract(void* self, MoveStep* ts, uint8_t* ch) {
+    MoveStep local = *ts;
+    float dur = 0, el = 0; uint8_t act = 0; uint8_t* data = nullptr;
+    const bool ok = MiRead(ch, &dur, &el, &act, &data);
+    const float rem = dur - el;
+    const int n = ++g_miCalls;
+    bool fixed = false;
+    if (ok && act && rem > 0.f && rem < local.step * 0.01f && g_moveFix.load()) { local.step = rem; local.step2 = rem; fixed = true; ++g_miFixes; }
+    static ULONGLONG last = 0; static int perWin = 0;
+    const ULONGLONG now = GetTickCount64();
+    if (now - last > 1000) { last = now; perWin = 0; }
+    const float mult = rem > 0.f ? ts->step / rem : 0.f;
+    if (mult > 100.f) ++g_miBig;
+    if (fixed || mult > 100.f || (ok && act && el == 0.f && perWin < 4) || (g_moveLog && perWin < 12)) { ++perWin;
+        Log("%s char %p data %p ok %d act %d dur %.7f elapsed %.7f left %.9f step %.9f (step2 %.9f) mult %.1f used %.9f call %d",
+            fixed ? "MOVEFIX FIX" : (mult > 100.f ? "MOVEINTERACT BIG" : "MOVEINTERACT"), ch, data, ok, act, dur, el, rem, ts->step, ts->step2, mult, local.step, n); }
+    o_moveInteract(self, &local, ch);
+}
+
 // ---------------------------------------------------------------- start
 // Call-site hook: point one call's rel32 at a jump stub placed within 2 GB of it. The callee itself stays untouched.
 static uint8_t* NearAlloc(uint8_t* near_) {
@@ -3177,6 +3321,9 @@ static void InitThread() {
     pso::HookCreate();
     if (Ini(L"BlockNetwork", 1)) BlockNetwork();
     else Log("NET not blocked (ini)");
+#ifdef WOLONGVR_LAB
+    if (int sp = Ini(L"SpoofAccount", 0)) spoof::Install((uint32_t)sp);
+#endif
     ULONGLONG start = GetTickCount64();
     uint8_t* m = nullptr;
     while (Scan(probe, &m) != 1) {
@@ -3318,6 +3465,11 @@ static void InitThread() {
       if (ai) HookCall("AIM_INPUT", ai, (void*)H_aimInput, (void**)&o_aimInput); }
     { uint8_t* sf = Need("SHADOW_FIT.call", "48 8B 8C C1 ?? ?? ?? ?? 89 54 24 20 48 8B D6 E8", 0, 15);
       if (sf) HookCall("SHADOW_FIT", sf, (void*)H_shadowFit, (void**)&o_shadowFit); else g_fix8 &= ~32; }
+    { g_moveFix = Ini(L"MoveFix", 1);  // build 106: on by default (90 Hz fling fix)
+      g_moveLog = Ini(L"MoveLog", 0); g_camPosLog = Ini(L"CamPos", 0);
+      uint8_t* mi = Need("MOVEINTERACT_UPDATE.call", "48 83 F9 0A 75 ?? 48 8D 1D ?? ?? ?? ?? 48 89 5D 10 48 8D 05 ?? ?? ?? ?? 48 89 45 10 48 8D 4D 10 E8 ?? ?? ?? ??", 0, 32);
+      if (mi) HookCall("MOVEINTERACT_UPDATE", mi, (void*)H_moveInteract, (void**)&o_moveInteract);
+      Log("MOVEFIX %d (finishes an interaction slide left a hair short at 72/90 Hz)", g_moveFix.load()); }
 
     if (Ini(L"ShadowProbes", 0)) { uint8_t* bs = Need("BAKED_SETUP.call", "48 8B 52 08 48 8B CB E8 ?? ?? ?? ?? 48 8B 83 ?? ?? ?? ?? 48 85 C0", 0, 7);
       uint8_t* bd = Need("BAKED_DRAW.call", "48 8D 95 ?? ?? ?? ?? 48 8B CB E8 ?? ?? ?? ?? 48 8B 03 48 8B CB FF 90", 0, 10);
@@ -3419,6 +3571,9 @@ static void InitThread() {
     g_camWide = g_set.edgeCam;
     SideViewApplySetting();
     g_cineRate = Ini(L"CutsceneRate", 1);
+    g_cineHold = Ini(L"CutsceneHold", 1);
+    g_hudBack = Ini(L"CutsceneHudBack", 50);
+    g_hudSecsMs = Ini(L"CutsceneHudMs", 1500);
     g_uiDual = Ini(L"UiDual", 1); Log("UIDUAL %d (Rebuilt Stereo: HUD over black and white from the same draw)", g_uiDual.load());
     HookKeyboard();
     if (Ini(L"VR", 1)) {

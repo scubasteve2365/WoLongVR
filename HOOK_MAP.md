@@ -1411,6 +1411,20 @@ Still open: who fills the caster pick boxes at mapper +0x12b0 (not found again, 
 
 Sigcheck: 200 of 200.
 
+## Fifteenth pass (2026-12-14): 90 Hz flings the character (CMoveInteract)
+
+Full answer: `re/q15_tickrate/ANSWER.md`. The interaction slide divides by the time left with only a `<= 0` stop; at 72/90 Hz the
+frame step (60/rate) is not exact in binary and the sum can stop a hair short. Run-time check: lab build 105 (RE_NOTES 2026-12-15).
+
+| Name | What it is | Address | Signature | Proven or assumed |
+|---|---|---|---|---|
+| `MOVEINTERACT_UPDATE.body` | `character::CMoveInteract` update: per tick `(target - pos) / (duration - elapsed) * step`, then `elapsed += step` | match exe+6a5227, function exe+6a5140 | `F3 41 0F 10 71 40 F3 41 0F 5C 71 44 0F 2F FE 0F 83 ?? ?? ?? ??` | Verified live (lab 105): flag rest uses it, duration 30 frames, step 0.666666687 at 90 Hz |
+| `MOVEINTERACT_UPDATE.elapsed` | `elapsed += step` in the same function | match exe+6a546f | `F3 0F 10 6E 08 48 8B 44 24 60 F3 0F 58 68 44 F3 0F 11 68 44` | Static |
+| `MOVEINTERACT_UPDATE.call` | The one call site (move type 10); hooked at match+0x20 (exe+726a40), rcx object, rdx timestep {ctx, step, step2}, r8 character | match exe+726a20 | `48 83 F9 0A 75 ?? 48 8D 1D ?? ?? ?? ?? 48 89 5D 10 48 8D 05 ?? ?? ?? ?? 48 89 45 10 48 8D 4D 10 E8 ?? ?? ?? ??` | Verified live (lab 105 call-site hook) |
+| `MOVEINTERACT_DATA.call` | Getter exe+55ad90 for the interaction data (character +0x1a0 / pending +0x460, flag +0x5a9); data +0x28/+0x29 active, +0x2c yaw, +0x30 target, +0x40 duration, +0x44 elapsed | match exe+6a5197 | `33 C0 48 89 44 24 60 48 89 44 24 68 48 8D 54 24 60 48 8B CF E8 ?? ?? ?? ?? 90 33 C0 48 89 45 90 48 89 45 98 48 8D 55 90 48 8B CF E8` | Offsets verified live (+0x28/+0x29 = 1/1, +0x40 = 30, +0x44 counts up) |
+| `MOVE_TIMESTEP.build` | Builds the move timestep (frame context +0x14 = dt*60) | match exe+6dd050, function exe+6dcff0 | `48 8B 12 48 8B 02 49 8B 0E F3 0F 10 81 ?? ?? ?? ?? F3 0F 58 40 14 48 89 55 C0` | Unit verified live: step 0.666666687 at 90, 0.833333313 at 72 (frames) |
+| `LADDER_UPDATE.rung` | `CMoveInteractLadder` update (rung snap), not rate sensitive | match exe+6a5ac3, function exe+6a5550 | `0F 28 F7 F3 41 0F 5C B6 ?? ?? ?? ?? 0F 28 C6 F3 0F 10 15 ?? ?? ?? ?? F3 0F 5E C2 F3 0F 2C C0` | Static |
+
 ## Checking the signatures
 
 On RigB:

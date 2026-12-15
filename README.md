@@ -113,7 +113,10 @@ You can change any of them in the game afterwards. To get back to the VR setting
 
 - Video cutscenes and loading cards show on the HUD panel, with black around them.
 - In-engine cutscenes run at the game's own 30 frames a second, as in the flat game, so they play at the right speed, on a screen with motion smoothing. Turning your head stays smooth at the headset's rate.
-- Cutscenes have been checked through the start of the story and in the Theater. If a later cutscene plays too fast or stays on the screen after it ends, open and close the pause menu, and please report it with the log (`WoLongVR.log` in the game folder).
+- Cutscenes with a video or a loading card in the middle now play at normal speed all the way through (1.2). All 55 base-game cutscenes in the Theater were timed against the flat game on our lab PC; they match within 1 %, except one scene whose last 5 seconds (a bright sky) run a little fast. Cutscenes from the add-ons were not tested. If a cutscene plays too fast or stays on the screen after it ends, open and close the pause menu, and please report it with the log (`WoLongVR.log` in the game folder).
+- The game's own **Screen Brightness** (game options) now changes the picture in the headset (1.2). Before, it only changed the flat window.
+- At headset rates other than 60 or 72 Hz (for example 90 Hz), climbing a ladder or resting at a flag could throw you across the map. Fixed in 1.2.
+- These three 1.2 fixes are on by default. To turn one off, add a line to `WoLongVR.ini` under `[Probe]` (make the section if it is missing): `CutsceneHold=0` (the 1.1 cutscene rule), `MoveFix=0` (ladders and flags), or under `[Settings]`: `GameBrightness=0`. `CutsceneHudBack` (default 50) is how much of the screen the game's HUD must cover for a cutscene to count as over.
 - In Rebuilt Stereo, glowing flames and some thin branches can look slightly doubled while you turn quickly. Native has none of this.
 - With a PS5 DualSense, turn Steam Input on for the game. The mod is tested with Xbox style pads.
 - Online play is blocked by the mod and was never tested.

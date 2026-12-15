@@ -56,6 +56,7 @@ static void LoadSettings() {
     g_set.restFilter = (int)IniF(L"RestFilter", 0.0f) ? 1 : 0;
     g_set.edgeCam = (int)IniF(L"EdgeCam", 0.0f) ? 1 : 0;
     g_set.sideView = (int)IniF(L"SideView", 0.0f); if (g_set.sideView < 0 || g_set.sideView > 3) g_set.sideView = 0;
+    g_eyeFinal = (int)IniF(L"GameBrightness", 1.0f) ? 1 : 0; Log("SETTINGS game brightness %s (GameBrightness)", g_eyeFinal.load() ? "on" : "off");
     g_set.vignette = (int)IniF(L"Vignette", 0.0f); if (g_set.vignette < 0 || g_set.vignette > 1) g_set.vignette = 0;
     g_set.drawDist = (int)IniF(L"DrawDistance", 2.0f); if (g_set.drawDist < 0 || g_set.drawDist > 4) g_set.drawDist = 2;
     g_set.cutScreen = (int)IniF(L"CutsceneView", 0.0f) ? 1 : 0;

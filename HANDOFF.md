@@ -2,9 +2,43 @@
 
 Updated 2026-12-03. Phase 2 (gate passed on build 13).
 
+**Now (2026-12-15, evening):** 1.2 released (Steve: booted in his headset, 3D fine, "create a release and publish it"). xinput1_4.dll sha256 339ec4e7238594bc9ee8b6febd03c25db6a2a04a1faf0d8861c34ebfbf929f82, zip WoLongVR-1.2.zip sha256 1f666a7804c3d5409132a5ab387ad3f70cf58a56906a75b7e5923bfaaea161c1. 1.2 = lab 108 + version text, save-account probe compiled only with WOLONGVR_LAB. Pushed to GitHub main as one release commit on top of 1.1 (lab history stays local). Notes build/release/notes-1.2.md. Smoke on RigB (smoke108.sh, fort, Native, 72 Hz null): log "WoLongVR 1.2", 59 hooks once, 360 ticks per 5 s, game speed 1.00, eye check vertical mean 0.012 px, near -8 / far -43 px. Installer unchanged from 1.1 (identical bat). Not yet checked in a headset: cutscene, brightness and 90 Hz fixes.
+
+**Now (2026-12-15, afternoon):** lab 108 on RigA (deployed 09:14 RigB clock, dll sha256 a9a75210..., commit 79d913c on main, local only; smoke on RigB clean, RE_NOTES). Steve tests: story cutscene with a video in the middle at normal speed with audio in sync, game Screen Brightness changes the headset picture, 90 Hz ladders and flag rests do not teleport, judder on videos inside scenes. Lab 108 = build 106 move fix (camjump) + Theater cutscene rules (cutscene-hold: CutsceneHold 1, CutsceneHudBack 50) + game brightness (bright, lab 104). Next numbered build for RigA carries all three.
+
+**Now (2026-12-15):** build 106 (1.1 test 106) on RigA, deployed 07:13 Eastern. xinput1_4.dll sha256 48354c723062cae7... (branch camjump, local only). 1.1 plus the 90 Hz move fix (on by default): the game's interaction slide (flag rest, likely ladders, CMoveInteract) divided by a time left of about 0.00001 at 90 Hz and flung the character; the fix finishes that last step. Steve: set Virtual Desktop to 90 Hz, climb ladders and rest at Battle Flags; nobody should be flung; the log shows MOVEFIX lines. Player test zip dist\WoLongVR_1.1_test106_movefix.zip (sha256 3b3b5ed6...). Ladder not verified on RigB. RE_NOTES 2026-12-14/15.
+
 **Now (2026-12-05, morning):** build 78 on RigA (xinput1_4.dll sha256 0eb8434930f3cbaf..., commit 52d5e40). Build 77 froze on RigA at the first VR frame (Rebuilt Stereo from the ini); not reproduced on RigB with Steve's ini. Build 78 = 77 + ghost 99098fc + a freeze watchdog ("WATCHDOG ... step N" in the log). If it freezes again: riga_logs, read the WATCHDOG line. Presets as build 77.
 
 **Now (2026-12-05, early):** build 77 on RigA (xinput1_4.dll sha256 aac77cc32d10cb5d..., commit f003e7d): build 76 plus the ghosting thread's Test > Rebuilt hair fill (ini RbClose, default On, commit 2c67fc4). Smoke clean at 72 Hz (`evidence/WoLongVR/2026-12-04/b77/smoke.log`): native 3 to 8 ms per draw, Rebuilt 8.3 to 10 ms.
+
+## Theater timing, night of 2026-12-15 (lab only, nothing handed off)
+- **Steve decided (2026-12-15 13:43 UTC): leave entry 24, ship the theater lab 106 rules** (CutsceneHold 1, CutsceneHudBack 50, CutsceneHudMs 1500 as defaults). Known limit: entry 24 at 72 ticks for its last ~5 s. Untested: DLC entries, video judder at 30 ticks. Theater lab 106/107 are not the handed-off build 106 (move fix, camjump).
+- All 55 base-game Theater entries timed flat, on 1.1 and on lab 102; the ones that were off re-timed on labs 106 and 107. Full table and causes in RE_NOTES 2026-12-15. Kept: `evidence\WoLongVR\keep\theater_*_20261215.*`.
+- 1.1 wrong: 24, 26, 28, 31, 47, 51 (5 to 43 % short, the scene ran at 72 ticks part of the time). Videos fine on every build. 22 and 44 looked off but a flat re-run matched the mod.
+- Lab 102 (CutsceneHold 1) fixes 26, 28, 31, 51. Lab 106 (CutsceneHudBack 50) also fixes 47. Entry 24 stays 6.5 % short: its last 9 s are a bright sky the HUD measure reads as 54 % HUD. Lab 107 adds CutsceneHudMs (how long the HUD must stay up); at 30 s entry 24 is right, but that is too long for gameplay. Open decision for Steve, options in RE_NOTES.
+- Builds (branch cutscene-hold in worktree `C:\VRLab\games\WoLongVR_theater`, local commits, not pushed): 102 1f74b38a..., 106 59c48f78..., 107 c29ba14c....
+- RigB restored: game folder has the other thread's lab dll 4080aa99... and its ini, RigB's own system save is back (the unlocked one is in `C:\VRLab\backups\WoLongVR_system_save_theater_unlocked_20261212`).
+- Not testable here: the 21 add-on entries (RigB's account has no DLC); whether videos held at 30 ticks look juddery in a headset.
+
+## Theater speed check (2026-12-12, lab only, paused by Steve, nothing handed off)
+- Steve: unlock every Theater entry on RigB, time each for speed. Paused 18:18 UTC (Rayman needs RigB); Steve will queue it, likely overnight.
+- Unlock works: 55 base-game entries (21 add-on ones need DLC). `tools/theater_unlock.py fill 0` in the Theater list, or copy `C:\VRLab\backups\WoLongVR_system_save_theater_unlocked_20261212\SYSTEMSAVEDATA00` into RigB's Savedata\242422380. RigB's own system save is restored now.
+- Speed measure: game scene frame counter (CTheaterMode +0xe8, 30 a second when right), `tools/theater_all.py`, `theater_table.py`. Flat done for entries 1-44 (RE_NOTES 2026-12-12).
+- Lab build 102 (branch cutscene-hold, xinput1_4.dll sha256 ce6745936dd13c93f6abb7a8ac40363414ca5eae787cff261b9f56e2eddf39c1, not run yet): ini CutsceneHold 1 (default) keeps the scene rate under a void for the whole void (300 s safety cap) and treats a fresh 30 from the game while armed as a renewed scene (logged "renewed"); CutsceneHold 0 / lab `cinehold 0` = the 1.1 rule.
+- RigB game folder has the 1.1 dll (f3963c5c...). Null driver left at 72 Hz.
+- Next (overnight): theater_start.sh, then theater_all.py flat 45 55 44; 1.1 all 55; build 102 all 55 (copy WoLongVR.log into each run folder as mod.log); table; then decide CutsceneHold default.
+
+## Game brightness fix (2026-12-14, lab build 104, branch bright, lab only, nothing handed off)
+- Players: the game's Screen Brightness does nothing in the headset. Confirmed: the game applies it in its last output pass (second CHdrOutputRenderNode), after the mod saves the eye pictures.
+- Fix: after the saved eye picture is used, copy the final back buffer (brightness applied, HUD still out) into the eye texture. Ini GameBrightness (default 1), lab `eyefinal 0/1`. dll sha256 4080aa991dde395d7f743b6070e735505e43cdb21c7de154c05d89831595d0c7, commit 43ab655, worktree C:\VRLab\games\WoLongVR_bright.
+- RigB, Rebuilt Stereo, night camp, eye mean: brightness 0 / 50 / 100 = 20 / 42 / 60 with fix, 42 / 42 / 42 without. Default 50 unchanged.
+- Not checked: Native mode, HDR (copy skipped when formats differ), cost of the extra copy, headset. Waiting on Steve for a hand-off yes/no.
+
+## Aoye glare report (2026-12-12, lab only, nothing handed off)
+- A player's video: picture washes out pink-white when the camera is pressed against Aoye's body. Not reproduced: his save opens on RigB only with the lab probe [Probe] SpoofAccount=<player id> (saves are keyed to the Steam account), then the game refuses it because it needs three DLCs RigB's account does not have. RE_NOTES 2026-12-12.
+- Lab build 101 (1.1 + SpoofAccount probe, off unless in the ini) is in RigB's game folder; RigA unchanged (1.1). Steve's RigB saves restored from `C:\VRLab\backups\WoLongVR_saves_20261212_aoye`.
+- Needs: a base-game save near Aoye, or the DLCs on RigB's account. Then flat vs VR at the same spot.
 
 ## 1.1 (2026-12-10, released, xinput1_4.dll sha256 f3963c5c104e624cbe1580b09d16a52c9547d7b4c6ce3d1e852333dc8dcffbdf, zip WoLongVR-1.1.zip sha256 c77345fc95159053e723c606141888a73782461219ed56fb85131ec8938aa8ed)
 - Build 100 plus version text "1.1" (only source change, kVersion in main.cpp). Steve said publish after build 100 kept the lock-on marks right. Build 100 source rebuilt first: identical to the handed-off dll except the two link timestamps (4 bytes).
